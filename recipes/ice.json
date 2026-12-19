@@ -1,0 +1,9 @@
+{
+  "id": "ice",
+  "description": "A frozen world. A belt of open water at the equator, ice sheets everywhere else.",
+  "seed": "white-silence",
+  "oceanFraction": 0.6,
+  "equatorTempC": 3,
+  "poleTempC": -70,
+  "wetness": 0.35
+}

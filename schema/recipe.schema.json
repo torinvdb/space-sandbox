@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Planet recipe",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "default": "planet",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+    },
+    "description": {
+      "type": "string",
+      "default": ""
+    },
+    "seed": {
+      "type": "string",
+      "default": "first-light"
+    },
+    "radiusKm": {
+      "type": "number",
+      "default": 6371,
+      "minimum": 200,
+      "maximum": 100000
+    },
+    "oceanFraction": {
+      "type": "number",
+      "default": 0.68,
+      "minimum": 0,
+      "maximum": 0.95
+    },
+    "reliefKm": {
+      "type": "number",
+      "default": 6,
+      "minimum": 0.5,
+      "maximum": 30
+    },
+    "plates": {
+      "type": "integer",
+      "default": 14,
+      "minimum": 2,
+      "maximum": 40
+    },
+    "continentalShare": {
+      "type": "number",
+      "default": 0.4,
+      "minimum": 0,
+      "maximum": 1
+    },
+    "age": {
+      "type": "number",
+      "default": 0.4,
+      "minimum": 0,
+      "maximum": 1
+    },
+    "atmosphere": {
+      "type": "string",
+      "default": "standard",
+      "enum": [
+        "none",
+        "thin",
+        "standard",
+        "thick"
+      ]
+    },
+    "equatorTempC": {
+      "type": "number",
+      "default": 28,
+      "minimum": -250,
+      "maximum": 1500
+    },
+    "poleTempC": {
+      "type": "number",
+      "default": -30,
+      "minimum": -270,
+      "maximum": 1500
+    },
+    "wetness": {
+      "type": "number",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1
+    },
+    "axialTiltDeg": {
+      "type": "number",
+      "default": 23.5,
+      "minimum": 0,
+      "maximum": 90
+    },
+    "craters": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 1
+    }
+  }
+}

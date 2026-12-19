@@ -1,0 +1,57 @@
+/* The studio's terminal look for the full-screen viewers: system, planet and ground.
+   Loaded after each page's own styles, and only touches their panels and text. */
+:root {
+  --cyan: #5ff0ff;
+  --amber: #ffb040;
+  --ink: #cdf7ff;
+  --dim: #6fa5b1;
+  --line: rgba(95, 240, 255, 0.18);
+  --bracket: rgba(95, 240, 255, 0.75);
+  --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', 'Cascadia Mono', Menlo, Consolas, monospace;
+}
+html, body { font: 12px/1.45 var(--mono); color: var(--ink); }
+body::after { content: ''; position: fixed; inset: 0; z-index: 50; pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 3px); }
+body::before { content: ''; position: fixed; inset: 10px; z-index: 49; pointer-events: none;
+  background:
+    linear-gradient(var(--bracket), var(--bracket)) top left / 28px 1px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) top left / 1px 28px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) top right / 28px 1px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) top right / 1px 28px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) bottom left / 28px 1px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) bottom left / 1px 28px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) bottom right / 28px 1px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) bottom right / 1px 28px no-repeat; }
+#panel, .card {
+  border-radius: 0 !important; border: 1px solid var(--line) !important;
+  background:
+    linear-gradient(var(--bracket), var(--bracket)) top left / 10px 1px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) top left / 1px 10px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) top right / 10px 1px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) top right / 1px 10px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) bottom left / 10px 1px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) bottom left / 1px 10px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) bottom right / 10px 1px no-repeat,
+    linear-gradient(var(--bracket), var(--bracket)) bottom right / 1px 10px no-repeat,
+    rgba(2, 14, 20, 0.78) !important;
+  box-shadow: 0 0 24px rgba(95, 240, 255, 0.08);
+}
+#panel { top: 22px !important; left: 22px !important; }
+#info { top: 22px !important; right: 22px !important; }
+h1, #panel h1 { font-size: 12px !important; font-weight: 600 !important; letter-spacing: 0.2em; text-transform: uppercase; color: var(--ink); }
+label { font-size: 10px !important; letter-spacing: 0.16em; text-transform: uppercase; color: var(--dim) !important; }
+a, a.studio-link { color: var(--cyan) !important; text-decoration: none; }
+a:hover { text-shadow: 0 0 8px rgba(95, 240, 255, 0.6); }
+button { border-radius: 0 !important; background: rgba(95, 240, 255, 0.06) !important; border: 1px solid rgba(95, 240, 255, 0.36) !important; color: var(--ink) !important;
+  font: 10px var(--mono) !important; letter-spacing: 0.14em; text-transform: uppercase; padding: 5px 9px !important; }
+button:hover { background: rgba(95, 240, 255, 0.18) !important; text-shadow: 0 0 8px rgba(95, 240, 255, 0.7); }
+select { border-radius: 0; background: rgba(0, 10, 14, 0.8); color: var(--ink); border: 1px solid rgba(95, 240, 255, 0.3); font: 11px var(--mono); padding: 3px 4px; }
+input[type=range] { accent-color: var(--cyan); }
+input[type=checkbox] { accent-color: var(--cyan); }
+td:first-child { color: var(--dim) !important; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; }
+td { color: var(--cyan); }
+#note { font: 10px var(--mono) !important; letter-spacing: 0.14em; text-transform: uppercase; color: rgba(160, 230, 245, 0.7) !important; left: 24px !important; bottom: 22px !important; }
+.label { font: 10px var(--mono) !important; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink) !important; border-left: 1px solid rgba(95, 240, 255, 0.6); padding-left: 5px; }
+.label.moon { color: var(--dim) !important; border-left-color: rgba(95, 240, 255, 0.25); }
+.label.selected { color: var(--amber) !important; border-left-color: var(--amber); }
+#clock { color: var(--cyan) !important; }

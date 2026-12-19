@@ -1,0 +1,13 @@
+{
+  "id": "lava",
+  "description": "A world in a tight orbit around its star. Molten lowlands glow through a dark crust; the highlands are baked rock.",
+  "seed": "ember",
+  "oceanFraction": 0,
+  "age": 0.1,
+  "reliefKm": 5,
+  "plates": 18,
+  "atmosphere": "thin",
+  "equatorTempC": 1100,
+  "poleTempC": 820,
+  "wetness": 0
+}

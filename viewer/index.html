@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>space-sandbox</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05060a; color: #dfe4ee; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 230px; padding: 12px 14px; background: rgba(12, 15, 24, 0.78); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; backdrop-filter: blur(6px); }
+  #panel h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
+  label { display: block; margin: 8px 0 2px; font-size: 12px; color: #aab3c5; }
+  input[type=range], select { width: 100%; }
+  a { color: #9fc0ff; }
+  #note { position: fixed; bottom: 12px; left: 12px; font-size: 12px; color: #8b94a8; }
+  #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.5s; }
+  #error { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: 40px; text-align: center; font-size: 16px; }
+</style>
+<link rel="stylesheet" href="hud.css">
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="panel">
+  <h1><a class="studio-link" href="./" title="Back to the studio">Studio</a> / Planet</h1>
+  <div class="row"><a class="studio-link" id="holoLink" href="./" title="The same planet on the holo table">Switch to holo view</a></div>
+  <script>document.getElementById('holoLink').addEventListener('click', (e) => { const v = new URLSearchParams(location.search).get('planet'); if (v) { e.currentTarget.href = './#/planet/' + v; localStorage.setItem('view', 'holo'); } });</script>
+  <label for="planet">Planet</label><select id="planet"></select>
+  <label for="sun">Sun direction</label><input id="sun" type="range" min="-180" max="180" value="-40">
+  <label for="season">Sun height</label><input id="season" type="range" min="-60" max="60" value="18">
+  <label for="air">Air density</label><input id="air" type="range" min="0" max="400" value="100">
+  <label for="airHeight">Air height (10 is true scale)</label><input id="airHeight" type="range" min="10" max="150" value="80">
+  <label for="clouds">Clouds and storms</label><input id="clouds" type="range" min="0" max="100" value="45">
+  <label for="relief">Relief shading</label><input id="relief" type="range" min="0" max="60" value="22">
+  <label for="exposure">Exposure</label><input id="exposure" type="range" min="20" max="300" value="100">
+  <label><input id="spin" type="checkbox" checked> Weather moves</label>
+  <label><a id="back" href="system.html">Back to the star system</a></label>
+</div>
+<div id="note">Drag to turn. Scroll to zoom. Right drag to move the sun.</div>
+<div id="fade"></div>
+<div id="error"></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

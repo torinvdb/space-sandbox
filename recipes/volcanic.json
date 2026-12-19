@@ -1,0 +1,13 @@
+{
+  "id": "volcanic",
+  "description": "A young, violent world. Tall raw mountain belts, shallow hot seas, thick air.",
+  "seed": "forge",
+  "oceanFraction": 0.35,
+  "age": 0,
+  "reliefKm": 10,
+  "plates": 24,
+  "atmosphere": "thick",
+  "equatorTempC": 55,
+  "poleTempC": 20,
+  "wetness": 0.3
+}

@@ -1,0 +1,13 @@
+{
+  "id": "desert",
+  "description": "A hot, dry world. Small salt seas in the deepest basins, old worn highlands, almost no rain.",
+  "seed": "long-noon",
+  "oceanFraction": 0.08,
+  "wetness": 0.08,
+  "equatorTempC": 46,
+  "poleTempC": 2,
+  "age": 0.8,
+  "atmosphere": "thin",
+  "continentalShare": 0.7,
+  "craters": 0.12
+}
