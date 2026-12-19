@@ -1,0 +1,69 @@
+---
+name: take-pictures
+description: Save pictures and clips of star systems, planets and ground patches with no browser window, using the shot command. Use when someone wants images, a thumbnail, a comparison or a short clip.
+---
+
+# Take pictures
+
+Goal: PNG files that show what was asked, taken by the tool itself.
+
+## Before you start
+
+`shot` needs Playwright and its Chromium. If `space-sandbox doctor` reports it missing, run `npm install --no-save playwright` and `npx playwright install chromium`. With no GPU it renders on the software renderer: a system or planet picture takes a few seconds, a ground picture one to two minutes.
+
+## A star system
+
+`space-sandbox shot <system> --out system.png`
+
+| Option | Meaning |
+| --- | --- |
+| `--focus <body>` | Body to look at, such as `f` or `h1`. Default: the star |
+| `--dist <au>` | Camera distance in AU from the focus |
+| `--yaw`, `--pitch` | Camera angles in radians |
+| `--day <n>` | Days since the start, to move bodies along their orbits |
+| `--mode gravity` | N-body gravity instead of Kepler orbits |
+| `--boost <px>` | Smallest body size on screen, so far planets stay visible |
+
+## A planet
+
+`space-sandbox shot <planet> --out planet.png`. A world in a system is `<system>/<body>`, such as `sunlike/f`.
+
+| Option | Meaning |
+| --- | --- |
+| `--lon`, `--lat` | Point under the camera, in degrees |
+| `--dist` | Distance in planet radii. 3.2 shows the whole globe, 1.1 is low orbit |
+| `--sun`, `--sunh` | Sun direction and height in degrees |
+| `--clouds 0..100`, `--air` | Cloud amount and air density percent |
+| `--airheight` | 10 is true scale. The default 80 stretches the air so it shows |
+| `--size WxH` | Picture size, such as `1920x1080` |
+
+## A patch of ground
+
+Bake the patch first (`skills/review-ground`), then `space-sandbox shot <planet> --region <name> --out ground.png`.
+
+| Option | Meaning |
+| --- | --- |
+| `--x`, `--z` | Metres east and south of the patch centre |
+| `--h` | Eye height above ground or water. Negative goes under water |
+| `--yaw`, `--pitch` | View angles in degrees |
+| `--hour 4..20` | Time of day |
+| `--clouds`, `--rain`, `--wind` | Weather, 0 to 100 |
+| `--frames <n> --fps <n>` | A run of numbered pictures for a clip |
+
+Turn frames into a video with ffmpeg if it is installed:
+
+```
+space-sandbox shot temperate --region grassland --out wind.png --wind 70 --frames 48 --fps 12
+ffmpeg -framerate 12 -i wind-%03d.png -pix_fmt yuv420p wind.mp4
+```
+
+## Good defaults
+
+- Whole planet: `--dist 3.2 --sunh 15 --sun -40`. Night side lights: `--sun 140`.
+- Eye height on land: `--h 1.8`. Over the trees: `--h 150 --pitch -20`. Under the sea: `--h -3 --pitch -5`.
+- A comparison: keep every camera option the same and change one recipe field, then bake and shoot again.
+
+## Rules
+
+- Look at every picture before you describe it. If you cannot see images, report the file paths and say you did not check them.
+- Pictures are written only where `--out` says. Do not overwrite files the person made.

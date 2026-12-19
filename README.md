@@ -324,7 +324,19 @@ Map formats are documented at the top of `src/store.ts` and `src/regionstore.ts`
 
 ## AI agents
 
-Point the agent at `AGENTS.md`. The `skills/` folder has step by step skills in the SKILL.md format: write a recipe from a brief, review a planet, review a patch of ground. They call only the commands above and name no model or vendor.
+Point the agent at this repository, or at `AGENTS.md`. The `skills/` folder has step by step skills in the SKILL.md format, and `.agents/skills` and `.claude/skills` link to it for tools that look there.
+
+| Skill | What it does |
+| --- | --- |
+| `get-started` | Install, run `doctor`, bake the demo, open the viewers |
+| `concept-to-recipe` | Write a planet recipe from a description |
+| `build-star-system` | Write and bake a star system, change single bodies |
+| `review-planet` | Check a baked planet against its brief |
+| `review-ground` | Bake and check a patch of ground or sea floor |
+| `take-pictures` | Save pictures and clips with no browser window |
+| `explain-physics` | Explain a body's gravity, density, air and make-up from its numbers |
+
+They call only the commands above and name no model or vendor.
 
 ## Status
 

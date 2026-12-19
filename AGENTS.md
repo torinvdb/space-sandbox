@@ -2,6 +2,22 @@
 
 Instructions for any coding agent, and a fair summary for people.
 
+## Using it
+
+If you were pointed here to use the tool rather than change it, start with `skills/get-started/SKILL.md`. It installs, runs `doctor`, bakes the demo and opens the viewer.
+
+| Skill | Use it to |
+| --- | --- |
+| `skills/get-started` | Install, check the machine, bake the demo, open the viewers |
+| `skills/concept-to-recipe` | Turn a description of a planet into a recipe and bake it |
+| `skills/build-star-system` | Write and bake a star system, change single bodies with `edits` |
+| `skills/review-planet` | Check a baked planet against its brief |
+| `skills/review-ground` | Bake and check a patch of ground or sea floor |
+| `skills/take-pictures` | Save pictures and clips with no browser window |
+| `skills/explain-physics` | Explain gravity, density, air and make-up from the baked numbers |
+
+Skills are plain SKILL.md files. `.agents/skills` and `.claude/skills` link to `skills/` so tools that look in those folders find them.
+
 ## Commands
 
 | Command | What it does |
