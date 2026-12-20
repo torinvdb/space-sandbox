@@ -307,12 +307,15 @@ async function shot(planetArg: string | undefined, args: string[]) {
     const paths = [process.cwd(), ...(process.env.NODE_PATH ?? '').split(':').filter(Boolean)];
     playwright = require(require.resolve('playwright', { paths }));
   } catch { fail('shot needs Playwright, which is not installed.', 'npm install --no-save playwright && npx playwright install chromium'); }
-  const { server, port } = await startViewer(dirname(dir), 0);
+  // Keep system.json in scope for the same composition and starlight as the viewer.
+  const system = dirname(dirname(dir));
+  const world = !systemAt && basename(dirname(dir)) === 'worlds' && existsSync(join(system, 'system.json'));
+  const { server, port } = await startViewer(world ? dirname(system) : dirname(dir), 0);
   const [w, h] = (option(args, '--size') ?? '1280x800').split('x').map(Number);
   if (!(w > 0 && h > 0)) fail('--size must look like 1280x800.');
   const deg = (name: string, fallback: number) => (Number(option(args, name) ?? fallback) * Math.PI) / 180;
   const query = new URLSearchParams({
-    planet: basename(dir), ui: '0', offscreen: '1', t: option(args, '--time') ?? '40',
+    planet: world ? `${basename(system)}/worlds/${basename(dir)}` : basename(dir), ui: '0', offscreen: '1', t: option(args, '--time') ?? '40',
     lon: String(deg('--lon', 20)), lat: String(deg('--lat', 15)), dist: option(args, '--dist') ?? '3.2',
     sun: option(args, '--sun') ?? '-40', season: option(args, '--sunh') ?? '18',
     relief: option(args, '--relief') ?? '22',

@@ -65,7 +65,7 @@ Open the printed address. The studio lists every system, planet and place under 
 
 Side panels open with the four key numbers for the selected body, then tabs: Overview, Interior, Air, Elements, Places and System on a system page; Surface, Recipe and Places on a planet page. Editors group their controls the same way (Star, Planets, Name and seed; Basics, Shape, Climate, Make-up). The open tab is kept while you move between bodies. Less used actions sit under More.
 
-Every view has a Holo / Rendered switch in its bottom right corner, and V flips between them. The studio remembers the last choice. In the system editor, Rendered shows the last bake under that name, so bake again to see changes rendered. The full-screen viewers have a link back to the holo view.
+Use the Holo / Rendered switch or press V to change views. See [Studio navigation](docs/studio/README.md) and [Local files](docs/files/README.md) for project and export controls. The studio remembers the last choice. In the system editor, Rendered shows the last bake under that name, so bake again to see changes rendered. The full-screen viewers have a link back to the holo view.
 
 On the holo table, drag to turn, scroll to zoom and click a planet to select it. Planet holograms are built from the baked height and biome maps: land, sea, ice and molten ground each have a colour, and the highest ground shows as spikes. The full-screen viewers keep their rendered look with the same terminal panels.
 

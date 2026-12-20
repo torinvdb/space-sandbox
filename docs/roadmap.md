@@ -18,7 +18,8 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - The globe is baked on the processor at up to a few hundred cells per cube face edge. One cell is tens of kilometres wide.
 - The planet view and the ground view are two pages. There is no continuous descent yet, and a ground patch must be baked by command first.
 - A ground patch ends at its edge. Beyond it the country is drawn as plain ground in the patch's average colour, with no hills.
-- Plants are still simple up close: leaves are flat cards carrying a drawn twig, and there are three variants of each kind. Under a closed canopy the forest is dark.
+- Shading smooths cliff normals and suggests talus and channels. Grid steps in the outline and tall single-cell river banks remain in the mesh. The cliff shadow offset can soften contact at a narrow ledge.
+- There are three variants per kind. Dark areas remain beneath closed canopies.
 - Water moves by a shallow-water model on the patch grid, 5 m to a cell. Rivers are held near their baked level by springs, and rain runs off far faster than real rain. There are no breaking waves, splashes or waterfalls.
 - Clouds are one layer of volumes. There is no high cirrus, and no rain shafts under single clouds. March steps show as a fine dither, most at low `quality`.
 - Lightning has bolts and lights the clouds and ground, but makes no sound and casts no shadows.
@@ -30,6 +31,7 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - N-body mode uses a fixed step tied to the shortest orbit. Very close passes can still lose accuracy.
 - Worlds in a system bake at 128 cells per face edge by default, so one cell is 50 to 100 km. Bake the system with `--size 256` for finer coasts and rivers.
 - Animals follow fixed paths: fish, turtles and birds circle, crabs scuttle to and fro, jellyfish drift. They do not flee, feed or steer round obstacles, and none are stored in the patch.
+- Up to eight close beetles plant their feet on the rendered triangles. Legs stretch with the foot targets. Contact shadows use a soft footprint. The switch back to the simple walking mesh at 5.5 m from the spawn centre is abrupt and depends on the last instance refresh.
 - Vents, deep fish and most reef pieces are placed by the viewer around the eye, not baked, so they differ from the baked sheet.
 - The view from under the water surface is an approximation: Snell's window and the mirror outside it are drawn from the sky picture, not from the scene above.
 - The sea floor map is per baked cell, tens of kilometres wide. A patch takes the kind of its centre cell.
@@ -39,7 +41,7 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - Wind is one direction and speed for the patch, with gusts on top. It does not flow round hills or through gaps. Waves all come from that wind and the swell lags it by about half a minute.
 - Under water, sun shafts are shadowed with the sun's shadow map from above the water, so shadows fall along the unbent sun direction.
 - Erosion strength depends a little on resolution.
-- Real leaves are drawn within 35 m only. A broadleaf tree at that range is about 67,000 triangles, so a dense forest on a slow graphics card may need the range lowered (`TREE_RANGE` in `viewer/ground.js`). Trees change from leaves to leaf cards at that distance with no blend.
+- Tree leaves fade to cards from 24 to 32 m. Near broadleaf trees use about 57,000 triangles each. Both meshes are submitted in a narrow band around the fade. Understory and the switch to distant crown masses still use hard thresholds.
 - The studio's holograms are drawn from a 192 by 96 resample of the baked globe, about 200 km a cell on an Earth-sized world. They show where land, sea and ice are, not fine detail. Use "Real view" for the rendered globe.
 - The holo table draws orbits flat, with distances on a log scale so inner and outer planets both show. Inclinations are left out. The rendered 3D view uses true scale.
 

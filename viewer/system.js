@@ -159,7 +159,7 @@ async function chooseSystem(id) {
   for (const b of order) {
     if (state.system !== system) return;
     try {
-      const world = await loadPlanet(device, `${id}/worlds/${b.id}`);
+      const world = await loadPlanet(device, `${id}/worlds/${b.id}`, 1, b.composition?.elements);
       state.worlds.set(b.id, {
         world,
         bind: device.createBindGroup({
@@ -592,7 +592,8 @@ function frame(now) {
   if (lines) device.queue.writeBuffer(lineBuffer, 0, lineData, 0, lines * 5);
 
   window.__frames = (window.__frames || 0) + 1;
-  if (!context) { state.pending = { draws, lines }; return; }
+  state.pending = { draws, lines };
+  if (!context) return;
   render(context.getCurrentTexture().createView(), tonePipeline, toneBind, draws, lines);
 }
 

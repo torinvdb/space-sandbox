@@ -55,3 +55,7 @@ td { color: var(--cyan); }
 .label.moon { color: var(--dim) !important; border-left-color: rgba(95, 240, 255, 0.25); }
 .label.selected { color: var(--amber) !important; border-left-color: var(--amber); }
 #clock { color: var(--cyan) !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  body::after { display: none; }
+}

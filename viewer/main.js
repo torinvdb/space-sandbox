@@ -1,3 +1,4 @@
+import { surfaceInfo } from './materials.js';
 // The interactive viewer. Plain WebGPU, no libraries.
 import { loadPlanet } from './data.js';
 import { SHADER } from './shader.js';
@@ -66,15 +67,12 @@ function starColour(kelvin) {
 
 async function choose(id) {
   // Four colour texels to a baked cell: smooth coasts and drawn rivers.
-  const planet = await loadPlanet(device, id, num('detail', 4));
+  const surface = await surfaceInfo(id);
+  const planet = await loadPlanet(device, id, num('detail', 4), surface.elements);
   state.planet = planet;
   // A world in a star system is lit by its own star.
   const system = id.includes('/worlds/') ? id.split('/worlds/')[0] : null;
-  let kelvin = num('star', 5772);
-  if (system && !params.has('star')) {
-    const info = await fetch(`data/${system}/system.json`).then((r) => (r.ok ? r.json() : null));
-    if (info) kelvin = info.star.temperatureK;
-  }
+  const kelvin = num('star', surface.kelvin ?? 5772);
   state.sunColour = starColour(kelvin);
   // Our eyes adapt to the star's colour: keep the brightest channel and soften the tint.
   state.sunColour = state.sunColour.map((v) => 0.2 + 0.8 * v);

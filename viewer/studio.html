@@ -11,7 +11,7 @@
 <div class="nebula"></div>
 <div id="app">
   <header>
-    <a class="brand" href="#/">
+    <a aria-label="Space Sandbox library" class="brand" href="#/">
       <svg viewBox="0 0 32 32" aria-hidden="true">
         <circle cx="16" cy="13" r="6.5" fill="none" stroke="#5ff0ff" stroke-width="1.4"/>
         <ellipse cx="16" cy="13" rx="6.5" ry="2.4" fill="none" stroke="#5ff0ff" stroke-opacity="0.6"/>
@@ -21,23 +21,62 @@
       </svg>
       Space Sandbox <small>Holo studio</small>
     </a>
-    <nav>
-      <a href="#/" data-nav="library">Library</a>
-      <a href="#/new/system" data-nav="system">New system</a>
-      <a href="#/new/planet" data-nav="planet">New planet</a>
-      <a href="#/elements" data-nav="elements">Elements</a>
+    <nav aria-label="Studio">
+      <a href="#/" data-nav="library" data-glyph="library">Library</a>
+      <a href="#/new/system" data-nav="system" data-glyph="system">New system</a>
+      <a href="#/new/planet" data-nav="planet" data-glyph="planet">New planet</a>
+      <a href="#/elements" data-nav="elements" data-glyph="elements">Elements</a>
     </nav>
     <div class="spacer"></div>
-    <div class="readout"><span><span class="lamp"></span>Local node</span><span>T <b id="clock">--:--:--</b></span></div>
-    <button class="btn quiet" id="jobsButton" type="button"><span id="jobsDot"></span><span id="jobsLabel">Bakes</span></button>
+    <label class="theme-choice" data-glyph="theme" title="Choose the studio colour scheme"><select id="theme" aria-label="Studio theme">
+      <option value="visor">Visor</option><option value="observatory">Observatory</option><option value="archive">Archive</option>
+    </select></label>
+    <button id="clean" data-glyph="clean" title="Toggle studio controls. Escape returns to the studio." class="btn" aria-pressed="false" hidden><span>Clean view</span></button>
+    <button class="btn" id="fileButton" data-glyph="file" title="Open or save an editable project" aria-haspopup="dialog">File</button>
+    <button class="btn" id="exportButton" data-glyph="export" title="Prepare a still, map or turntable" aria-haspopup="dialog" disabled>Export</button>
+    <button class="btn quiet" id="jobsButton" data-glyph="bake" title="Check bake progress" aria-controls="jobs" aria-expanded="false" type="button"><span id="jobsDot"></span><span id="jobsLabel">Bakes</span></button>
   </header>
-  <main id="view"></main>
+  <div id="trail"></div>
+  <main id="view" tabindex="-1"></main>
   <footer><span class="prompt" id="prompt">/</span><span id="counts"></span><span class="spacer"></span><span>No network. Everything runs on this machine.</span></footer>
 </div>
+<dialog id="files" aria-labelledby="fileTitle">
+  <div class="head"><h1 id="fileTitle">File</h1><button class="btn" id="closeFile">Close</button></div>
+  <section id="projects">
+    <h2>Editable project</h2>
+    <p id="projectName"></p>
+    <div class="actions">
+      <button class="btn primary" id="saveProject" data-glyph="save" title="Save editable JSON">Save project</button>
+      <button class="btn" id="openProject" data-glyph="open" title="Import a project or recipe as a separate draft">Open project</button>
+      <input id="upload" type="file" accept=".json,application/json" hidden>
+    </div>
+    <p>Open a project or recipe JSON as a separate draft. Your library changes only when you bake. Limit 256 KiB.</p>
+    <p>Save the system to keep its hierarchy. Saving a body creates a standalone planet. Regions and baked data are excluded.</p>
+  </section>
+  <section id="outputs" hidden>
+    <h2 id="scope"></h2>
+    <div class="form">
+      <div class="field"><label for="product"><span id="outputGlyph"></span>Output</label><select id="product"></select></div>
+      <div class="field"><label for="resolution">Resolution</label><select id="resolution"></select></div>
+    </div>
+    <p id="formatInfo"></p>
+    <canvas id="proof" hidden></canvas>
+    <progress id="progress" max="1" hidden></progress>
+    <div class="actions">
+      <button class="btn primary" id="generate">Prepare export</button>
+      <button class="btn" id="cancelExport" hidden>Cancel</button>
+      <button class="btn primary" id="download" data-glyph="download" title="Keep the prepared output" hidden><span>Download</span></button>
+    </div>
+  </section>
+  <div class="actions" id="directory" hidden>
+    <button class="btn" id="folder" data-glyph="open" title="Choose where to write files"><span>Choose folder</span></button><button class="btn" id="forget" hidden>Use downloads</button>
+  </div>
+  <p id="fileStatus" role="status"></p>
+</dialog>
 <div id="boot"><pre id="bootText"></pre></div>
 <div id="jobs" class="panel"></div>
 <div class="tip" id="tip"></div>
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 <script type="module" src="studio.js"></script>
 </body>
 </html>

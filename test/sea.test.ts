@@ -47,7 +47,7 @@ describe('sea floor', () => {
 });
 
 describe('viewer models', () => {
-  const tiles = new Set([-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16, -17, -18, -20, -21, -22, -23, -24]);
+  const tiles = new Set([-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15, -16, -17, -18, -20, -21, -22, -23, -24, -25]);
   it('builds every kind, variant and level of detail with sound numbers', () => {
     for (let kind = 0; kind < KINDS.length; kind++) for (let variant = 0; variant < VARIANTS; variant++) for (let lod = 0; lod < 3; lod++) {
       const data = buildPlant(kind, variant, lod);

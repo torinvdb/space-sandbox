@@ -1,3 +1,5 @@
+import { footRest } from './beetle.js';
+
 // Plant and rock models, grown by code.
 //
 // Every plant is a set of tapered tubes (trunk, branches, stems) and leaves.
@@ -21,6 +23,7 @@
 //   geometry whose outline the shader cuts (broad, needle spray, narrow, frond),
 //   -8 swims, -11 flies (birds), -12 walks, -13 drifts (jellyfish), -14 flutters
 //   (insects); -16, -17 and -18 drift, swim and flutter while glowing.
+//   -24 palm frond, -25 close beetle with planted feet.
 // Sway is how far wind bends a vertex. Sea life moves with the swell instead:
 // its sway is 2 plus the swell's reach. On animals sway marks the limbs
 // (wings, legs, flippers, tentacles) that move.
@@ -58,6 +61,18 @@ const perp = (d) => norm(Math.abs(d[1]) < 0.9 ? cross(d, [0, 1, 0]) : cross(d, [
 function turn(v, axis, angle) {
   const c = Math.cos(angle), s = Math.sin(angle);
   return add(add(mul(v, c), mul(cross(axis, v), s)), mul(axis, dot(axis, v) * (1 - c)));
+}
+
+// The viewer refreshes instance buckets only after a short walk. Keep both
+// models available across that margin. The shader uses the current eye each frame.
+export const TREE_FADE = [24, 32];
+export const PICK_STEP = 2.5;
+const nearTree = [0], bothTrees = [0, 1], cardTree = [1], distantTree = [2];
+export function treeLevels(distance) {
+  if (distance >= 300) return distantTree;
+  if (distance <= TREE_FADE[0] - PICK_STEP) return nearTree;
+  if (distance >= TREE_FADE[1] + PICK_STEP) return cardTree;
+  return bothTrees;
 }
 
 const TILE_COLS = 4, TILE_ROWS = 2;
@@ -203,7 +218,9 @@ function leafRow(m, r, cfg, at, count, from, heart, crown, sway) {
     if (Math.abs(dot(face, d)) > 0.97) face = perp(d);
     const len = cfg.leafLen * (0.7 + 0.6 * r()) * (1 - 0.3 * Math.max(0, t - 0.85) / 0.15);
     const depth = Math.min(1, Math.hypot(...sub(o.p, heart)) / crown);
-    const col = mul(cfg.leaf, 0.78 + 0.44 * r());
+    const tone = 0.78 + 0.44 * r();
+    const young = t * t;
+    const col = mul([cfg.leaf[0] * (0.8 + 0.55 * young), cfg.leaf[1] * (0.93 + 0.26 * young), cfg.leaf[2]], tone);
     leafBlade(m, o.p, d, face, len, cfg.leafWidth ?? 0.5, tile, col, sway, 0.3 + 0.7 * depth, cfg.leafSegs ?? 2, cfg.fold ?? 0.3, cfg.curl ?? 0.25);
   }
 }
@@ -224,7 +241,9 @@ function leafShoot(m, r, cfg, start, dir, heart, height) {
 /** Grows one branch and, through it, everything that hangs off it. */
 function grow(m, r, cfg, start, dir, length, radius, level, q, heart, height) {
   const top = level >= cfg.levels - q;
-  const segs = level === 0 ? (q === 0 ? 9 : q === 1 ? 5 : 3) : q === 0 ? 5 : 3;
+  const woody = cfg.barkTile !== -7 && q < 2;
+  const trunkSegments = [9, 5, 3];
+  const segs = level === 0 ? (woody ? 10 : trunkSegments[q]) : (woody || q === 0 ? 5 : 3);
   const path = [{ p: start, r: radius }];
   let p = start, d = dir;
   for (let i = 1; i <= segs; i++) {
@@ -236,7 +255,14 @@ function grow(m, r, cfg, start, dir, length, radius, level, q, heart, height) {
   }
   // The trunk spreads where it meets the ground.
   if (level === 0 && q < 2) { path[0].r *= 1.75; path[1].r *= 1.12; }
-  const sides = level === 0 ? (q === 0 ? 10 : q === 1 ? 5 : 3) : level === 1 ? (q === 0 ? 5 : 3) : 3;
+  // Widen the collar inside the parent and carry the flare past the fork.
+  if (woody && level === 1) {
+    path[0].r *= 1.55;
+    path[1].r *= 1.08;
+  }
+  const trunkSides = woody ? [16, 7] : [10, 5, 3];
+  const branchSides = level === 1 && q === 0 ? (woody ? 8 : 5) : 3;
+  const sides = level === 0 ? trunkSides[q] : branchSides;
   if (!(q === 2 && level > 0) && !(q === 1 && level > 1)) {
     m.tube(path, sides, cfg.bark, cfg.barkTile ?? -1, (pt) => { const h = Math.max(0, pt[1] / height); return (cfg.marine ? 2 : 0) + h * h * cfg.sway; });
   }
@@ -256,7 +282,11 @@ function grow(m, r, cfg, start, dir, length, radius, level, q, heart, height) {
       const side = turn(perp(o.d), o.d, spin);
       const cd = norm(add(mul(o.d, Math.cos(lean)), mul(side, Math.sin(lean))));
       const shrink = cfg.shape === 'cone' && level === 0 ? 1.15 - 0.95 * t : cfg.shape === 'round' && level === 0 ? 0.75 + 0.5 * Math.sin(Math.PI * Math.min(1, (t - from) / (1 - from) * 0.9 + 0.1)) : 1;
-      grow(m, r, cfg, o.p, cd, length * cfg.ratio[level] * shrink * (0.8 + 0.4 * r()), Math.max(0.006, o.r * 0.62), level + 1, q, heart, height);
+      // Give each limb its own stream. Omitting a shoot at distance must not
+      // change the next limb's position, angle or length.
+      const limb = woody ? rng(Math.floor(r() * 4294967296)) : r;
+      const reach = woody && level === 0 ? 0.68 + 0.64 * r() : 0.8 + 0.4 * r();
+      grow(m, limb, cfg, o.p, cd, length * cfg.ratio[level] * shrink * reach, Math.max(0.006, o.r * 0.62), level + 1, q, heart, height);
     }
   }
   if (cfg.leaves && level >= cfg.leafLevel - (q > 0 ? 1 : 0)) {
@@ -313,14 +343,24 @@ function tree(cfg, seed, q) {
   const heart = [0, height * cfg.heart, 0];
   const lean = [(r() - 0.5) * cfg.lean, 1, (r() - 0.5) * cfg.lean];
   grow(m, r, cfg, [0, -0.15, 0], norm(lean), height * cfg.trunk, cfg.girth * height, 0, q, heart, height);
-  return m.done();
+  const vertices = m.done();
+  // Apply one continuous bend field to wood, shoots and leaves. Shared points
+  // get the same flexibility even where a twig meets its parent.
+  if (cfg.barkTile !== -7) {
+    for (let i = 0; i < vertices.length; i += VERTEX_FLOATS) {
+      const h = Math.max(0, vertices[i + 1] / height);
+      const reach = Math.hypot(vertices[i], vertices[i + 2]) / height;
+      vertices[i + 12] = Math.min(1.8, cfg.sway * (h * h + 3 * reach * h));
+    }
+  }
+  return vertices;
 }
 
 const TREES = {
   0: { // broadleaf: wide round crown
     height: 15, trunk: 0.72, girth: 0.02, levels: 3, children: [7, 4, 3], start: [0.32, 0.3, 0.3], angle: [1.05, 0.85, 0.8], ratio: [0.5, 0.55, 0.5],
     lift: [0.02, 0.14, 0.1, 0.05], wobble: 0.28, lean: 0.12, shape: 'round', heart: 0.66, crown: 0.42, sway: 0.16,
-    leaves: 19, masses: 2, massSize: 0.75, shoots: 11, shoot: 0.6, perShoot: 12, leafLen: 0.3, leafWidth: 0.55, leafSegs: 1, leafAngle: 0.95, fold: 0.25, curl: 0.2, leafLevel: 2, leafSize: 1.5, leafLift: 0.25, leafTile: 0, leaf: [0.085, 0.165, 0.035], bark: [0.105, 0.085, 0.065],
+    leaves: 19, masses: 2, massSize: 0.75, shoots: 10, shoot: 0.6, perShoot: 11, leafLen: 0.3, leafWidth: 0.55, leafSegs: 1, leafAngle: 0.95, fold: 0.25, curl: 0.2, leafLevel: 2, leafSize: 1.5, leafLift: 0.25, leafTile: 0, leaf: [0.085, 0.165, 0.035], bark: [0.105, 0.085, 0.065],
   },
   1: { // conifer: straight trunk, drooping whorls
     height: 19, trunk: 1.0, girth: 0.014, levels: 2, children: [34, 4], start: [0.16, 0.25], angle: [1.65, 0.9], ratio: [0.26, 0.45],
@@ -1118,11 +1158,62 @@ function dragonfly(variant, q) {
   }
   return m.done();
 }
+/** Close beetles use tile -25. A positive sway value encodes a foot
+ * number and the fraction of its displacement carried by this ring. */
+function closeBeetle(variant) {
+  const m = new Mesh();
+  const dark = [0.021, 0.014, 0.012], leg = [0.065, 0.035, 0.019];
+  const pigment = [[0.025, 0.032, 0.044], [0.035, 0.235, 0.097], [0.56, 0.055, 0.024]][variant];
+  const shell = ([x, y, z]) => {
+    const spot = variant === 2 && Math.sin(x * 300) * Math.sin(z * 300) > 0.5;
+    return spot ? dark : mul(pigment, Math.min(1, y * 35));
+  };
+  ball(m, [-0.008, 0.019, 0], [0.033, 0.014, 0.024], dark, -25, 0, 6, 14);
+  ball(m, [0.022, 0.022, 0], [0.015, 0.015, 0.021], mul(pigment, 0.47), -25, 0, 9, 18);
+  ball(m, [0.039, 0.018, 0], [0.011, 0.01, 0.013], dark, -25, 0, 7, 14);
+  // Cut a shallow groove along the centre of the two wing covers.
+  const cover = m.v.length;
+  ball(m, [-0.011, 0.023, 0], [0.032, 0.018, 0.026], shell, -25, 0, 18, 48);
+  for (let j = cover; j < m.v.length; j += VERTEX_FLOATS) {
+    const z = m.v[j + 2];
+    m.v[j + 1] -= 0.002 * Math.exp(-((z / 0.0014) ** 2));
+    m.v[j + 6] = m.v[j] + 0.011;
+    m.v[j + 7] = z;
+    m.v[j + 13] = 0.95;
+  }
+  for (const s of [-1, 1]) {
+    ball(m, [0.041, 0.022, s * 0.0105], [0.004, 0.004, 0.003], [0.009, 0.007, 0.005], -25, 0, 5, 9);
+    m.tube([{ p: [0.043, 0.02, s * 0.007], r: 0.0016 }, { p: [0.054, 0.027, s * 0.015], r: 0.001 },
+      { p: [0.066, 0.024, s * 0.026], r: 0.0007 }, { p: [0.071, 0.021, s * 0.029], r: 0.0014 }], 5, leg, -25, () => 0);
+    m.tube([{ p: [0.045, 0.015, s * 0.006], r: 0.003 }, { p: [0.054, 0.014, s * 0.004], r: 0.0006 }], 5, dark, -25, () => 0);
+  }
+  for (let i = 0; i < 6; i++) {
+    const [x, z] = footRest(i);
+    const joints = [
+      { p: [x * 0.46 + 0.006, 0.016, z * 0.22], r: 0.0036 },
+      { p: [x * 0.63, 0.014, z * 0.53], r: 0.003 },
+      { p: [x * 0.89, 0.025, z * 0.78], r: 0.0026 },
+      { p: [x, 0.003, z * 0.93], r: 0.0016 },
+      { p: [x, 0.001, z], r: 0.0013 },
+    ];
+    const start = m.v.length;
+    m.tube(joints, 6, leg, -25, () => 0);
+    for (let j = start; j < m.v.length; j += VERTEX_FLOATS) {
+      const weight = [0, 0.16, 0.47, 1, 1][Math.round(m.v[j + 7] / 0.7)];
+      m.v[j + 12] = 2 * (i + 1) + weight;
+      m.v[j + 6] = x;
+      m.v[j + 7] = z;
+    }
+  }
+  return m.done();
+}
+
 /** A beetle, nose along +x, with six legs marked to move. */
 function beetle(variant, q) {
+  if (q === 0) return closeBeetle(variant);
   const m = new Mesh();
   const shell = variant === 2 ? (p) => (Math.sin(p[0] * 300) * Math.sin(p[2] * 300) > 0.6 ? [0.02, 0.02, 0.02] : [0.75, 0.08, 0.04]) : [[0.03, 0.03, 0.035], [0.06, 0.3, 0.12]][variant];
-  ball(m, [0, 0.022, 0], [0.035, 0.018, 0.025], shell, -12, 0, 3, q === 0 ? 7 : 4);
+  ball(m, [0, 0.022, 0], [0.035, 0.018, 0.025], shell, -12, 0, 3, 7);
   ball(m, [0.04, 0.018, 0], [0.012, 0.01, 0.012], [0.03, 0.03, 0.03], -12, 0, 2, 4);
   for (const s of [-1, 1]) for (const x of [0.02, 0.0, -0.02]) {
     m.tube([{ p: [x, 0.015, s * 0.02], r: 0.003 }, { p: [x + 0.004, 0.022, s * 0.038], r: 0.0025 }, { p: [x + 0.008, 0.0, s * 0.05], r: 0.002 }], 3, [0.03, 0.03, 0.03], -12, (p) => (Math.abs(p[2]) > 0.025 ? 1 : 0));

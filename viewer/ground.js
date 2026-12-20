@@ -1,6 +1,8 @@
+import { beetlePose, MAX_BEETLES, POSE_FLOATS, SCALE } from './beetle.js';
 // The ground-level view. Plain WebGPU, no libraries.
-import { buildLeafSheet, buildPlant, KINDS, VARIANTS, VENT_TOP, VERTEX_FLOATS } from './flora.js';
+import { buildLeafSheet, buildPlant, KINDS, PICK_STEP, treeLevels, VARIANTS, VENT_TOP, VERTEX_FLOATS } from './flora.js';
 import { buildCloudNoise } from './cloud-noise.js';
+import { buildMaterials, surfaceInfo } from './materials.js';
 import { CHUNK, loadRegion } from './ground-data.js';
 import { createWaterSim } from './water-sim.js';
 import { stepWeather, weatherAt } from './weather.js';
@@ -49,16 +51,34 @@ const [sceneModule, shadowModule, skyModule, cloudShadowModule, postModule] = aw
 const BOTH = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
 const texEntry = (binding, sampleType) => ({ binding, visibility: BOTH, texture: { sampleType } });
 const vol = (binding) => ({ binding, visibility: BOTH, texture: { sampleType: 'float', viewDimension: '3d' } });
+const footData = new Float32Array(MAX_BEETLES * POSE_FLOATS);
+const footTargets = device.createBuffer({ size: footData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const footBuffer = device.createBuffer({ size: footData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+const footEntry = { binding: 21, resource: { buffer: footBuffer } };
+const footLayout = { binding: 21, visibility: BOTH, buffer: { type: 'read-only-storage' } };
+const compute = GPUShaderStage.COMPUTE;
+const gaitLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: compute, buffer: {} }, { binding: 1, visibility: compute, sampler: {} },
+  ...[3, 5, 6, 7].map(binding => ({ binding, visibility: compute, texture: { sampleType: binding === 3 ? 'unfilterable-float' : 'float' } })),
+  { binding: 22, visibility: compute, buffer: { type: 'storage' } }, { binding: 23, visibility: compute, buffer: {} },
+] });
+const gait = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [gaitLayout] }),
+  compute: { module: sceneModule, entryPoint: 'placeFeet' } });
 const lightLayout = device.createBindGroupLayout({ entries: [
+  footLayout,
   { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
   texEntry(3, 'unfilterable-float'), texEntry(4, 'unfilterable-float'), texEntry(11, 'float'),
 ] });
 const mainLayout = device.createBindGroupLayout({ entries: [
+  { binding: 24, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+  footLayout,
   { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
   { binding: 2, visibility: BOTH, sampler: { type: 'comparison' } },
   texEntry(3, 'unfilterable-float'), texEntry(4, 'unfilterable-float'), texEntry(5, 'float'), texEntry(6, 'float'), texEntry(7, 'float'), texEntry(8, 'float'),
   texEntry(9, 'float'), texEntry(10, 'depth'), texEntry(11, 'float'), texEntry(12, 'float'),
   texEntry(13, 'float'), vol(16), vol(17),
+  { binding: 19, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } },
+  { binding: 20, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
 ] });
 // The cloud shadow bake reads only the noise volumes.
 const volumeLayout = device.createBindGroupLayout({ entries: [
@@ -182,11 +202,21 @@ async function choose(name) {
   state.water = params.get('flow') === '0' || region.recipe.atmosphere === 'none' ? null : createWaterSim(device, region);
   state.soaked = false;
   const waterLevel = state.water ? state.water.level : t.water, waterFlow = state.water ? state.water.flow : t.flow;
+  state.gaitBind = device.createBindGroup({ layout: gaitLayout, entries: [
+    { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler },
+    { binding: 3, resource: view(t.height) }, { binding: 5, resource: view(t.normal) },
+    { binding: 6, resource: view(t.splatA) }, { binding: 7, resource: view(t.splatB) },
+    { binding: 22, resource: { buffer: footBuffer } }, { binding: 23, resource: { buffer: footTargets } },
+  ] });
   state.lightBind = device.createBindGroup({ layout: lightLayout, entries: [
+    footEntry,
     { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 3, resource: view(t.height) },
     { binding: 4, resource: view(waterLevel) }, { binding: 11, resource: view(leafTex) },
   ] });
   state.mainBind = device.createBindGroup({ layout: mainLayout, entries: [
+    { binding: 24, resource: view(t.landform) },
+    footEntry,
+    { binding: 19, resource: materials.tiles }, { binding: 20, resource: { buffer: materials.palette } },
     { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 2, resource: shadowSampler },
     { binding: 3, resource: view(t.height) }, { binding: 4, resource: view(waterLevel) }, { binding: 5, resource: view(t.normal) },
     { binding: 6, resource: view(t.splatA) }, { binding: 7, resource: view(t.splatB) }, { binding: 8, resource: view(t.misc) },
@@ -269,6 +299,7 @@ for (const id of ['hour', 'clouds', 'rain', 'wind', 'haze', 'mist', 'exposure'])
 if (params.get('auto') === '1') $('auto').checked = true;
 if (params.get('ui') === '0') { $('panel').style.display = 'none'; $('note').style.display = 'none'; }
 if (params.has('h') && (num('h', 1.7) > 3 || num('h', 1.7) < 0)) $('walk').checked = false;
+const materials = await buildMaterials(device, (await surfaceInfo(planetId)).elements);
 await choose(firstRegion);
 
 // ---- Moving about ----------------------------------------------------------
@@ -315,7 +346,7 @@ function hash(a, b) {
   return (h >>> 0) / 4294967296;
 }
 const FAR = num('far', 2600);
-const TREE_RANGE = [35, 300, FAR], UNDER_RANGE = [35, 110, 260], ROCK_RANGE = [60, 250, 1500];
+const UNDER_RANGE = [35, 110, 260], ROCK_RANGE = [60, 250, 1500];
 const QUALITY = num('quality', 1);
 const OFF = new Set((params.get('off') ?? '').split(','));
 /** The vent chimney in grid square (a, b) of a vent field, if it has one. */
@@ -517,7 +548,15 @@ function placeAnimals(region, buckets, seaLife) {
       around(4, 14, 34, (a, b, x, z, d, r) => {
         const k = coverAt(x, z);
         if (r(0) > 0.22 || !(k === 2 || k === 3 || k === 4) || depth(x, z) > -0.05) return;
-        raw(39, Math.floor(r(1) * 3), 0, x, 0, z, 1.6, r(2) * 6.28, (r(3) < 0.5 ? -1 : 1) * (0.05 + 0.05 * r(4)), 1, 0.25 + 0.4 * r(5));
+        const variant = Math.floor(r(1) * 3), angle = r(2) * 6.28;
+        const speed = (r(3) < 0.5 ? -1 : 1) * (0.05 + 0.05 * r(4)), radius = 0.25 + 0.4 * r(5);
+        if (d < 3 + PICK_STEP && state.beetles.length < MAX_BEETLES) {
+          const slot = state.beetles.length;
+          state.beetles.push({ x, z, angle, speed, radius });
+          raw(39, variant, 0, x, slot, z, SCALE, angle, speed, 1, 0);
+        } else {
+          raw(39, variant, 1, x, 0, z, SCALE, angle, speed, 1, radius);
+        }
       });
       // Crabs on sandy shores.
       around(5, 25, 35, (a, b, x, z, d, r) => {
@@ -543,7 +582,7 @@ function pickPlants(fwd) {
     const key = modelIndex(kind, variant % VARIANTS, lod);
     let b = buckets.get(key);
     if (!b) { b = []; buckets.set(key, b); }
-    b.push(x, y, z, scale, Math.sin(turn), Math.cos(turn), tint, 0);
+    b.push(x, y, z, scale, Math.sin(turn), Math.cos(turn), tint, kind < 7 && lod < 2 ? (lod === 0 ? 1 : -1) : 0);
   };
   // Schools of fish over a living sea floor, each circling its own centre. They are
   // laid out on a 40 m grid around the eye from a hash, so they stay put as it moves.
@@ -572,6 +611,7 @@ function pickPlants(fwd) {
       }
     }
   }
+  state.beetles = [];
   if (!OFF.has('animals')) placeAnimals(region, buckets, seaLife);
   if (!OFF.has('clutter') && state.y - region.heightAt(state.x, state.z) < 40) placeClutter(region, buckets);
   const half = region.size / 2;
@@ -580,7 +620,7 @@ function pickPlants(fwd) {
   for (let cj = 0; cj < side; cj++) for (let ci = 0; ci < side; ci++) {
     const mx = (ci + 0.5) * CHUNK - half - state.x, mz = (cj + 0.5) * CHUNK - half - state.z;
     const d = Math.hypot(mx, mz);
-    if (d > TREE_RANGE[2] + CHUNK) continue;
+    if (d > FAR + CHUNK) continue;
     // Skip squares behind the eye or well off to the side.
     if (d > CHUNK * 1.6 && !lookingDown && (mx * fx + mz * fz) / d < 0.42) continue;
     const c = cj * side + ci;
@@ -589,12 +629,17 @@ function pickPlants(fwd) {
       const p = order[s], kind = look[p * 4];
       const x = place[p * 4], y = place[p * 4 + 1], z = place[p * 4 + 2];
       const dist = Math.hypot(x - state.x, z - state.z, y - state.y);
-      const range = kind < 7 ? TREE_RANGE : kind === 11 ? ROCK_RANGE : UNDER_RANGE;
-      if (dist > range[2]) continue;
+      const range = kind === 11 ? ROCK_RANGE : UNDER_RANGE;
+      if (dist > (kind < 7 ? FAR : range[2])) continue;
       // Past the middle distance, draw every other bush: the ground colour carries the rest.
       if (kind >= 7 && kind !== 11 && dist > range[1] * 1.4 && (p & 1)) continue;
-      const lod = dist < range[0] ? 0 : dist < range[1] ? 1 : 2;
-      put(kind, look[p * 4 + 1], lod, x, y, z, place[p * 4 + 3], (look[p * 4 + 2] / 255) * 6.283, look[p * 4 + 3] / 255);
+      const variant = look[p * 4 + 1], scale = place[p * 4 + 3];
+      const turn = (look[p * 4 + 2] / 255) * 6.283, tint = look[p * 4 + 3] / 255;
+      if (kind < 7) {
+        for (const lod of treeLevels(dist)) put(kind, variant, lod, x, y, z, scale, turn, tint);
+      } else {
+        put(kind, variant, dist < range[0] ? 0 : dist < range[1] ? 1 : 2, x, y, z, scale, turn, tint);
+      }
     }
   }
   // Grass and flowers are not stored. They grow around the eye from the ground cover.
@@ -660,7 +705,7 @@ function pickPlants(fwd) {
   }
   device.queue.writeBuffer(state.instanceBuffer, 0, data);
   state.draws = draws;
-  window.__drawn = { plants: total / 8, triangles: draws.reduce((s, d) => s + (d.model.vertices / 3) * d.count, 0) };
+  window.__drawn = { draws: draws.length, plants: total / 8, triangles: draws.reduce((s, d) => s + (d.model.vertices / 3) * d.count, 0) };
 }
 
 // Sunlight left after its path through the air, as the ground receives it.
@@ -861,7 +906,7 @@ function frame(now) {
 
   // Choose plants again only after moving or turning a little.
   const lp = state.lastPick;
-  if (!lp || Math.hypot(lp.x - state.x, lp.z - state.z, lp.y - state.y) > 2.5 || Math.abs(lp.yaw - state.yaw) > 0.06 || Math.abs(lp.pitch - state.pitch) > 0.1) {
+  if (!lp || Math.hypot(lp.x - state.x, lp.z - state.z, lp.y - state.y) > PICK_STEP || Math.abs(lp.yaw - state.yaw) > 0.06 || Math.abs(lp.pitch - state.pitch) > 0.1) {
     pickPlants(fwd);
     state.lastPick = { x: state.x, y: state.y, z: state.z, yaw: state.yaw, pitch: state.pitch };
   }
@@ -873,6 +918,18 @@ function frame(now) {
     state.soaked = true;
   }
   const encoder = device.createCommandEncoder();
+  if (state.beetles.length) {
+    state.beetles.forEach((b, i) => beetlePose(b, state.time, footData, i * POSE_FLOATS));
+    footData[3] = state.beetles.length;
+    device.queue.writeBuffer(footTargets, 0, footData, 0, state.beetles.length * POSE_FLOATS);
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(gait);
+    pass.setBindGroup(0, state.gaitBind);
+    pass.dispatchWorkgroups(state.beetles.length);
+    pass.end();
+  } else {
+    encoder.clearBuffer(footBuffer, 0, 16);
+  }
   const skyKey = [hour, haze, Math.round(state.y / 50), air.density].join();
   if (skyKey !== state.skyKey) {
     state.skyKey = skyKey;

@@ -12,7 +12,7 @@ const TAU = Math.PI * 2;
 const CYAN = [95, 240, 255];
 const AMBER = [255, 176, 64];
 const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
-const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const matchMediaMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---- Shared frame loop ---------------------------------------------------------------
 
@@ -80,7 +80,8 @@ export function globePoints(map, step = 1) {
 
 // ---- The holo table ---------------------------------------------------------------------
 
-export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
+export function createHolo(canvas, { mini = false, interactive = !mini, manual = false } = {}) {
+  const reduced = manual || matchMediaMotion;
   const ctx = canvas.getContext('2d');
   const layer = document.createElement('canvas');
   const lctx = layer.getContext('2d');
@@ -92,8 +93,8 @@ export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
   const sparks = Array.from({ length: mini ? 30 : 140 }, (_, i) => ({ a: (i * 2.399) % TAU, r: 0.15 + ((i * 0.618) % 1) * 0.6, y: (i * 0.377) % 1.2, v: 0.04 + ((i * 0.41) % 1) * 0.08, hue: i % 5 }));
 
   function resize() {
-    const r = canvas.getBoundingClientRect();
-    h.dpr = Math.min(2, devicePixelRatio || 1) * (mini ? 0.9 : 1);
+    const r = manual ? canvas : canvas.getBoundingClientRect();
+    h.dpr = manual ? 1 : Math.min(2, devicePixelRatio || 1) * (mini ? 0.9 : 1);
     h.W = Math.max(1, Math.round(r.width * h.dpr)); h.H = Math.max(1, Math.round(r.height * h.dpr));
     canvas.width = layer.width = h.W; canvas.height = layer.height = h.H;
     // Scanline pattern for the hologram layer.
@@ -101,8 +102,8 @@ export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
     const pc = p.getContext('2d'); pc.fillStyle = 'rgba(0,0,0,0.5)'; pc.fillRect(0, 0, 1, Math.max(1, Math.round(h.dpr)));
     h.stripes = lctx.createPattern(p, 'repeat');
   }
-  const ro = new ResizeObserver(resize); ro.observe(canvas);
-  const io = new IntersectionObserver((e) => { h.visible = e[0].isIntersecting; }); io.observe(canvas);
+  const ro = new ResizeObserver(resize); if (!manual) ro.observe(canvas);
+  const io = new IntersectionObserver((e) => { h.visible = e[0].isIntersecting; }); if (!manual) io.observe(canvas);
   resize();
 
   // Camera ------------------------------------------------------------------------------
@@ -266,7 +267,7 @@ export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
     const sc = h.scene;
     const Y = 0.6, R = 0.4;
     const s = h.dpr;
-    h.spin += dt * (reduced ? 0.05 : 0.16);
+    if (!reduced) h.spin += dt * 0.16;
     const tilt = ((sc.info?.tiltDeg ?? 23.5) * Math.PI) / 180 * 0.6;
     const cs = Math.cos(h.spin), ss = Math.sin(h.spin), ct = Math.cos(tilt), st = Math.sin(tilt);
     // Direction from the planet's centre to the eye, for the near side.
@@ -385,10 +386,10 @@ export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
 
   /** Callouts with leader lines from the hologram's edge. */
   function callouts(labels, Y, R) {
-    if (!proj(0, Y, 0)) return;
+    if (h.W < 640 * h.dpr || !proj(0, Y, 0)) return;
     const [cx, cy, d] = P, pr = px(R, d), s = h.dpr;
     ctx.save();
-    ctx.font = `${Math.round(11 * s)}px ui-monospace, Menlo, Consolas, monospace`;
+    ctx.font = `${Math.round(12 * s)}px ui-monospace, Menlo, Consolas, monospace`;
     ctx.textBaseline = 'middle';
     labels.forEach((l, i) => {
       const right = i % 2 === 0, row = Math.floor(i / 2);
@@ -509,17 +510,17 @@ export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
       const lx = sx + pr + 12 * s, ly = sy - pr - 10 * s;
       ctx.strokeStyle = rgba(on ? AMBER : CYAN, on ? 0.9 : 0.45); ctx.lineWidth = s;
       ctx.beginPath(); ctx.moveTo(sx + pr * 0.7, sy - pr * 0.7); ctx.lineTo(lx - 4 * s, ly); ctx.lineTo(lx + (on || hov ? 70 : 18) * s, ly); ctx.stroke();
-      ctx.font = mono(on ? 12 : 11); ctx.textAlign = 'left';
+      ctx.font = mono(12); ctx.textAlign = 'left';
       ctx.fillStyle = on ? rgba(AMBER, 1) : 'rgba(210,252,255,0.9)';
       ctx.fillText(p.id.toUpperCase(), lx, ly - 8 * s);
-      if (on || hov) {
-        ctx.font = mono(10); ctx.fillStyle = rgba(CYAN, 0.85);
+      if ((on || hov) && lx + 180 * s < h.W) {
+        ctx.font = mono(12); ctx.fillStyle = rgba(CYAN, 0.85);
         ctx.fillText(`${p.kind === 'rocky' ? 'ROCKY' : p.kind === 'gas giant' ? 'GAS GIANT' : 'ICE GIANT'}  ${p.orbit.a.toFixed(2)} AU`, lx, ly + 9 * s);
         ctx.fillText(`${p.massEarth < 10 ? p.massEarth.toFixed(2) : Math.round(p.massEarth)} EARTHS  ${Math.round(p.surfaceK - 273.15)} °C`, lx, ly + 22 * s);
       }
     }
     // Zone labels on the near side of the plane.
-    ctx.font = mono(10); ctx.textAlign = 'center';
+    ctx.font = mono(12); ctx.textAlign = 'center';
     const near = Math.atan2(ez, ex);
     const tag = (r, text, col) => { if (proj(Math.cos(near) * r, Y, Math.sin(near) * r)) { ctx.fillStyle = col; ctx.fillText(text, P[0], P[1] + 12 * s); } };
     tag(scale((sys.zones.habitableInner + sys.zones.habitableOuter) / 2), 'HABITABLE ZONE', 'rgba(90,255,170,0.85)');
@@ -531,8 +532,9 @@ export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
   h.draw = (now) => {
     const dt = Math.min(0.1, h.last ? (now - h.last) / 1000 : 0.016);
     h.last = now;
-    const t = now - h.t0;
+    const t = reduced ? 0 : now - h.t0;
     if (!h.scene) return;
+    canvas.sceneReady = true;
     if (!h.dragging && interactive && !reduced) h.yaw += dt * 0.012;
     camera();
     h.after = null;
@@ -542,9 +544,9 @@ export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
     if (h.scene.kind === 'planet') planet(t, dt); else if (h.scene.kind === 'system') system(t, dt);
     // Scanlines and a slow bright band over the hologram, then add it on top of the table.
     lctx.save();
-    lctx.globalCompositeOperation = 'destination-out';
-    lctx.fillStyle = h.stripes; lctx.fillRect(0, 0, h.W, h.H);
     if (!reduced) {
+      lctx.globalCompositeOperation = 'destination-out';
+      lctx.fillStyle = h.stripes; lctx.fillRect(0, 0, h.W, h.H);
       lctx.globalCompositeOperation = 'source-atop';
       const band = ((t * 0.00012) % 1.4 - 0.2) * h.H;
       const g = lctx.createLinearGradient(0, band - 40 * h.dpr, 0, band + 40 * h.dpr);
@@ -558,7 +560,7 @@ export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
     ctx.drawImage(layer, 0, 0);
     ctx.restore();
     // Labels go on last, unstriped, so the text stays sharp.
-    h.after?.();
+    if (!manual && !document.body.classList.contains('clean')) h.after?.();
   };
 
   // Input ------------------------------------------------------------------------------------
@@ -597,9 +599,10 @@ export function createHolo(canvas, { mini = false, interactive = !mini } = {}) {
     if (!h.userPitch) h.pitch = scene.kind === 'system' ? 0.52 : mini ? 0.32 : 0.3;
     if (scene.kind === 'planet' && scene.map && scene.map !== h.scene?.map) h.points = globePoints(scene.map, mini ? 2 : 1);
     h.scene = scene;
+    canvas.sceneReady = false;
   };
   h.destroy = () => { live.delete(h); ro.disconnect(); io.disconnect(); };
-  start(h);
+  if (!manual) start(h);
   return h;
 }
 

@@ -1,3 +1,4 @@
+import { mineralTints } from './materials.js';
 // Loads a baked planet and turns its maps into two cube textures for the viewer.
 //   colour   rgba8: surface colour, alpha 1 for water, 0.5 for ice, 0.25 for molten rock, 0 for land
 //   shape    rgba16float: ground slope as a world-space vector, alpha is rain from 0 to 1
@@ -37,7 +38,7 @@ function faceDirection(face, u, v) {
   return [x * inv, y * inv, z * inv];
 }
 
-function cellOfDirection(n, x, y, z) {
+export function cellOfDirection(n, x, y, z) {
   const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
   let face, u, v;
   if (ax >= ay && ax >= az) { if (x > 0) { face = 0; u = -z / ax; v = y / ax; } else { face = 1; u = z / ax; v = y / ax; } }
@@ -80,7 +81,7 @@ async function loadMap(base, entry, Type) {
 
 const isWater = (kind) => kind === 0 || kind === 11;
 
-function colourOf(maps, recipe, c, drawRivers) {
+export function colourOf(maps, recipe, c, drawRivers, tint) {
   const h = maps.height[c], kind = maps.biome[c];
   if (kind === 0) {
     const sea = mix([58, 150, 172], [4, 16, 48], Math.sqrt(clamp01(-h / 4000)));
@@ -95,6 +96,13 @@ function colourOf(maps, recipe, c, drawRivers) {
     col = mix(col, [124, 112, 100], clamp01((h - 2200) / 2500) * 0.8);
     if (maps.temp[c] < -300) col = mix(col, [236, 240, 245], clamp01((-300 - maps.temp[c]) / 600));
   }
+  // Restrict the tint to exposed minerals and dry soil.
+  const mineral = kind === 9 || kind === 18 ? tint.rock : kind === 6 || kind === 15 ? tint.sand : null;
+  const soil = kind === 7 || kind === 10 || kind === 17;
+  if (mineral || soil) {
+    const gain = mineral ?? tint.soil;
+    col = col.map((v, i) => v * gain[i]);
+  }
   if (drawRivers) {
     const big = (maps.flow[c] * 6371) / recipe.radiusKm;
     if (kind !== 1 && kind !== 9 && kind !== 6 && kind < 14 && big > 260) col = mix(col, RIVER, clamp01((big - 260) / 500) * 0.75 + 0.2);
@@ -103,7 +111,9 @@ function colourOf(maps, recipe, c, drawRivers) {
 }
 
 /** Loads a baked planet. detail is how many colour texels each baked cell gets along an edge. */
-export async function loadPlanet(device, id, detail = 1) {
+export async function loadPlanet(device, id, detail = 1, elements) {
+  const minerals = mineralTints(elements);
+  const tint = Object.fromEntries(Object.entries(minerals).map(([key, rgb]) => [key, rgb.map((v) => v ** (1 / 2.2))]));
   const base = `data/${id}`;
   const [manifest, recipe] = await Promise.all([fetch(`${base}/manifest.json`).then((r) => r.json()), fetch(`${base}/recipe.json`).then((r) => r.json())]);
   const n = manifest.faceSize, m = manifest.maps;
@@ -126,7 +136,7 @@ export async function loadPlanet(device, id, detail = 1) {
   const cellCol = new Float32Array(cells * 3), wet = new Float32Array(cells);
   const scale = 6371 / recipe.radiusKm;
   for (let c = 0; c < cells; c++) {
-    const col = colourOf(maps, recipe, c, D === 1);
+    const col = colourOf(maps, recipe, c, D === 1, tint);
     cellCol[c * 3] = col[0]; cellCol[c * 3 + 1] = col[1]; cellCol[c * 3 + 2] = col[2];
     wet[c] = isWater(maps.biome[c]) ? 1 : 0;
   }

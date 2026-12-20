@@ -1,3 +1,6 @@
+import { MAX_BEETLES } from './beetle.js';
+import { TREE_FADE } from './flora.js';
+
 // Shaders for the ground-level view: sky, terrain, water, plants and rain.
 //
 // Sky: single scattering with Rayleigh and Mie terms after Nishita et al.
@@ -590,7 +593,7 @@ struct PIn {
 };
 struct POut {
   @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1) nrm: vec3f, @location(2) uv: vec2f,
-  @location(3) col: vec3f, @location(4) misc: vec3f, @location(5) sky: vec3f,
+  @location(3) col: vec3f, @location(4) misc: vec3f, @location(5) sky: vec3f, @location(6) @interpolate(flat) fade: vec2f,
 };
 // A map value under a point (ground height or water level), read straight from the texture.
 fn mapUnder(tex: texture_2d<f32>, xz: vec2f) -> f32 {
@@ -637,16 +640,20 @@ fn leafCut(tile: f32, uv: vec2f, fw: vec2f) -> Cut {
   if (tile == -20.0 || tile == -22.0) {
     let narrow = tile == -22.0;
     var w = pow(sin(PI * pow(v, select(0.62, 0.8, narrow))), select(0.8, 0.55, narrow));
-    if (!narrow) { w *= 1.0 - 0.07 * fract(v * 19.0); }
+    // The petiole widens into the blade. Resolve serrations only up close.
+    let detail = 1.0 - smoothstep(0.015, 0.09, fw.y);
+    let teeth = fract((v + 0.015 * uv.x) * 17.0);
+    if (!narrow) { w *= 0.96 + detail * (0.04 - 0.09 * teeth + 0.035 * sin(25.0 * v)); }
+    w = mix(0.045, w, smoothstep(0.055, 0.18, v));
     let d = w - a;
     o.keep = d >= 0.0;
     o.rim = 1.0 - smoothstep(0.0, 0.14, d);
     let mid = 1.0 - smoothstep(0.03, 0.06 + fw.x * 1.5, a);
     // Side veins leave the midrib slanting toward the tip.
-    let lat = (v - a * 0.42) * select(8.0, 11.0, narrow);
+    let lat = (v - a * (0.25 + 0.12 * a) + uv.x * 0.035) * select(8.0, 11.0, narrow);
     let dl = abs(fract(lat + 0.5) - 0.5);
     let side = (1.0 - smoothstep(0.035, 0.07 + fw.y * 10.0, dl)) * smoothstep(0.04, 0.12, a) * (1.0 - smoothstep(0.75, 0.95, a / max(w, 0.01)));
-    o.vein = max(mid, side * 0.55);
+    o.vein = max(mid, side * 0.66) * (1.0 - smoothstep(0.05, 0.22, fw.y));
     return o;
   }
   let needles = tile == -21.0;
@@ -755,7 +762,39 @@ fn lean(p: vec3f, off0: vec3f, h: f32) -> vec3f {
   let drop = min(reach * reach / max(2.0 * h, 0.05), h * 0.8);
   return p + vec3f(off.x, -drop, off.z);
 }
+@group(0) @binding(21) var<storage, read> poses: array<vec4f>;
+
+fn beetleFrame(base: u32) -> mat3x3f {
+  let heading = poses[base + 1u];
+  let f = heading.xyz;
+  let side = vec3f(-f.z, 0, f.x);
+  // Average the front and rear pairs, removing each foot's swing height.
+  var h: array<f32, 6>;
+  for (var i = 0u; i < 6u; i++) {
+    let foot = poses[base + i + 2u];
+    h[i] = foot.y - foot.w;
+  }
+  let pitch = (h[0] + h[3] - h[2] - h[5]) / 0.237;
+  let roll = (h[3] + h[4] + h[5] - h[0] - h[1] - h[2]) / 0.474 + heading.w;
+  let up = normalize(vec3f(0, 1, 0) - f * pitch - side * roll);
+  let right = normalize(cross(f, up));
+  return mat3x3f(cross(up, right), up, right);
+}
+
+fn beetlePoint(in: PIn) -> vec3f {
+  let base = u32(in.place.y) * 8u;
+  let frame = beetleFrame(base);
+  let centre = poses[base].xyz;
+  let p = centre + frame * (in.pos * in.place.w);
+  if (in.misc.y == 0.0) { return p; }
+  let joint = u32(in.misc.y * 0.5);
+  let weight = in.misc.y - f32(joint * 2u);
+  let rest = centre + frame * (vec3f(in.uv.x, 0, in.uv.y) * in.place.w);
+  return p + weight * (poses[base + 1u + joint].xyz - rest);
+}
+
 fn plantPoint(in: PIn) -> vec3f {
+  if (in.misc.x == -25.0) { return beetlePoint(in); }
   if (animal(in.misc.x)) { return animalPoint(in); }
   if (in.misc.x == -9.0) { return puffPoint(in); }
   let s = in.turn.x; let c = in.turn.y;
@@ -791,16 +830,50 @@ fn plantPoint(in: PIn) -> vec3f {
   let push = (w * w * 0.6 + w * 0.15) * g + w * (0.12 + 0.3 * u.airflow.w) * rock;
   let along = vec3f(u.windDir.x, 0.0, u.windDir.y);
   let across = vec3f(-u.windDir.y, 0.0, u.windDir.x);
-  let off = (along * push + across * (w * 0.12 * side * g)) * in.misc.y * sqrt(tall);
+  // Delay the outer branches relative to the trunk. The field varies smoothly
+  // along a limb, including the junction with its parent.
+  var bend = push;
+  if (in.turn.w != 0.0) {
+    let reach = length(in.pos.xz);
+    let lag = dot(in.pos.xz, vec2f(0.61, -0.42)) - 0.38 * in.pos.y;
+    let branch = sin(t * rate * 1.45 + phase + lag) + 0.32 * sin(t * rate * 2.42 + lag * 1.7);
+    bend += w * g * 0.54 * smoothstep(0.2, 2.8, reach) * branch;
+  }
+  let off = (along * bend + across * (w * 0.12 * side * g)) * in.misc.y * sqrt(tall);
   p = lean(p, off, max(p.y, 0.05));
   if (in.misc.x >= -0.5 || in.misc.x == -2.0 || bladeTile(in.misc.x)) {
     // Leaves and blades flutter, faster and harder in a gust.
+    if (bladeTile(in.misc.x)) {
+      // The leaf base rides the twig. Flex the free end and twist the edges.
+      let tip = in.uv.y;
+      let wave = t * (8.0 + 2.0 * sin(phase)) + dot(in.pos, vec3f(3.1, 1.7, -2.4)) + phase;
+      let flap = sin(wave) + 0.38 * sin(wave * 1.73) * in.uv.x;
+      let lengthScale = select(0.045, 0.15, in.misc.x == -24.0);
+      let lift = vec3f(-across.x * 0.42, 1.0, -across.z * 0.42);
+      return p + in.place.xyz + lift * (flap * tip * tip * lengthScale * min(w*g, 1.4) * tall);
+    }
     let f = 5.5 + 5.0 * w * g;
     p += vec3f(sin(t * f + p.x * 5.0 + phase), 0.35 * cos(t * f * 0.83 + p.z * 4.0), cos(t * f * 0.91 + p.y * 6.0 + phase)) * (0.03 * w * g * in.misc.y);
   }
   return p + in.place.xyz;
 }
+// turn.w is +1 on near trees and -1 on their cards. Animal paths and
+// vent smoke use this component for other purposes.
+fn treeFade(in: PIn) -> vec2f {
+  if (in.turn.w == 0.0 || animal(in.misc.x) || in.misc.x == -9.0) { return vec2f(0); }
+  let d = distance(u.eye.xyz, in.place.xyz);
+  return vec2f(in.turn.w, smoothstep(${TREE_FADE[0]}.0, ${TREE_FADE[1]}.0, d));
+}
+
+// The two models occupy complementary pixels. Keep the pattern fixed in
+// screen space, including in the shadow pass, so a still view never flickers.
+fn hiddenTree(fade: vec2f, pixel: vec2f) -> bool {
+  if (fade.x == 0.0) { return false; }
+  let threshold = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+  return (threshold < fade.y) == (fade.x > 0.0);
+}
 fn plantNormal(in: PIn) -> vec3f {
+  if (in.misc.x == -25.0) { return beetleFrame(u32(in.place.y) * 8u) * in.nrm; }
   if (animal(in.misc.x)) { return normalize(animalFrame(in) * in.nrm); }
   if (in.misc.x == -9.0) { return in.nrm; }
   let s = in.turn.x; let c = in.turn.y;
@@ -813,17 +886,18 @@ export const SHADOW = COMMON + LIGHT_MAPS + TERRAIN_VERTEX + PLANT_VERTEX + /* w
 @vertex fn vsTerrain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return u.shadowVP * vec4f(terrainPoint(i), 1.0);
 }
-struct SOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) tile: f32 };
+struct SOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) tile: f32, @location(2) @interpolate(flat) fade: vec2f };
 @vertex fn vsPlant(in: PIn) -> SOut {
   var o: SOut;
   o.pos = u.shadowVP * vec4f(plantPoint(in), 1.0);
-  o.uv = in.uv; o.tile = in.misc.x;
+  o.uv = in.uv; o.tile = in.misc.x; o.fade = treeFade(in);
   return o;
 }
 @fragment fn fsPlant(in: SOut) {
   let a = textureSampleLevel(leafTex, smp, in.uv, 0.0).a;
   let fw = fwidth(in.uv);
   let tile = round(in.tile);
+  if (hiddenTree(in.fade, in.pos.xy)) { discard; }
   if (tile >= -0.5 && a < 0.4) { discard; }
   if (bladeTile(tile) && !leafCut(tile, in.uv, fw).keep) { discard; }
   if (tile == -9.0) { discard; }
@@ -905,6 +979,50 @@ fn groundRelief(xz: vec2f) -> f32 {
   if (b.w > 0.03) { h += b.w * 0.025 * vnoise(p * 2.0); }
   return h;
 }
+// The compute pass solves one point per lane. Read the same triangle as
+// vsDetail, including the diagonal through the second and third corners.
+@group(0) @binding(22) var<storage, read_write> solved: array<vec4f>;
+@group(0) @binding(23) var<uniform> targets: array<vec4f, ${MAX_BEETLES * 8}>;
+
+fn beetleGround(p: vec2f) -> f32 {
+  if (u.detail.z <= 0.0) { return meshHeight(p); }
+  let grid = p / u.detail.w;
+  let f = fract(grid);
+  let upper = f.x + f.y > 1.0;
+  let d = select(u.detail.w, -u.detail.w, upper);
+  let a = (floor(grid) + select(0.0, 1.0, upper)) * u.detail.w;
+  let b = a + vec2f(d, 0);
+  let c = a + vec2f(0, d);
+  let w = select(f, 1.0 - f, upper);
+  let h = meshHeight(a) + groundRelief(a);
+  return h + w.x * (meshHeight(b) + groundRelief(b) - h) + w.y * (meshHeight(c) + groundRelief(c) - h);
+}
+
+@compute @workgroup_size(8)
+fn placeFeet(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  var p = targets[i];
+  if (i % 8u != 1u) { p.y += beetleGround(p.xz); }
+  solved[i] = p;
+}
+
+fn beetleContact(p: vec2f) -> f32 {
+  var shade = 1.0;
+  for (var i = 0u; i < u32(poses[0].w) * 8u; i += 8u) {
+    let v = p - poses[i].xz;
+    if (dot(v, v) > 0.016) { continue; }
+    let f = poses[i + 1u].xz;
+    let q = vec2f(dot(v, f) * 11.0, dot(v, vec2f(-f.y, f.x)) * 18.0);
+    shade *= 0.32 + 0.68 * smoothstep(0.0, 1.35, dot(q, q));
+    for (var j = 2u; j < 8u; j++) {
+      let foot = poses[i + j];
+      let delta = p - foot.xz;
+      shade *= 1.0 - 0.78 * (1.0 - smoothstep(0.0, 0.00013, dot(delta, delta))) * (1.0 - foot.w / 0.012);
+    }
+  }
+  return shade;
+}
+
 @vertex fn vsDetail(@builtin(vertex_index) i: u32) -> TOut {
   let side = u32(round(u.detail.z * 2.0 / u.detail.w)) + 1u;
   let half = f32(side - 1u) * 0.5;
@@ -923,7 +1041,69 @@ fn groundRelief(xz: vec2f) -> f32 {
   return o;
 }
 
+@group(0) @binding(19) var materials: texture_2d_array<f32>;
+@group(0) @binding(20) var<uniform> palette: array<vec4f, 8>;
+
+struct Finish { colour: vec4f, relief: vec4f }
+
+// Share the random translation at each vertex with its neighbouring triangles.
+// Both maps use the same offsets so a grain's colour and slope stay together.
+fn finishAt(p: vec2f, a: vec4f, b: vec4f, fade: f32) -> Finish {
+  let uv = p * 0.5;
+  let grid = uv * 1.3;
+  let f = fract(grid);
+  let corner = floor(grid);
+  let side = select(vec2f(0, 1), vec2f(1, 0), f.x > f.y);
+  let coords = array(uv + hash22(corner), uv + hash22(corner + side), uv + hash22(corner + 1.0));
+  let blend = vec3f(1.0 - max(f.x, f.y), abs(f.x - f.y), min(f.x, f.y));
+  let weights = array(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
+  var result: Finish;
+  for (var k = 0; k < 8; k++) {
+    let weight = weights[k];
+    if (weight <= 0.0) { continue; }
+    var colour = palette[k];
+    if (fade > 0.0 && weight > 0.015) {
+      var tile = vec4f(0);
+      var slope = vec4f(0);
+      for (var i = 0; i < 3; i++) {
+        tile += textureSampleLevel(materials, smp, coords[i], k, 0.0) * blend[i];
+        slope += textureSampleLevel(materials, smp, coords[i], k+8, 0.0) * blend[i];
+      }
+      colour = mix(colour, vec4f(tile.rgb * 2.0, tile.a), fade);
+      result.relief += (slope * 2.0 - 1.0) * (fade * weight);
+    }
+    result.colour += colour * weight;
+  }
+  return result;
+}
+
+@group(0) @binding(24) var landformTex: texture_2d<f32>;
+
+// Project fractures onto both vertical planes. Blend their values rather
+// than interpolating coordinates, which stretches the stone around bends.
+fn wallGrain(world: vec3f, normal: vec3f, dist: f32) -> vec3f {
+  let w = normal.xz * normal.xz;
+  let side = w.x / max(0.001, w.x + w.y);
+  let fold = fbm(world.xz * 0.017, 2);
+  let warp = vnoise(world.xz * 0.19 + world.y * 0.08);
+  let h = world.y + 6.0 * fold + 0.026 * world.x + 0.52 * warp;
+  let strata = vnoise(vec2f(h * 0.23, fold * 1.8));
+  let seam = 1.0 - smoothstep(0.018, 0.118, abs(strata - 0.43));
+  let cut = vec2f(world.x, h) * vec2f(0.24, 0.065) + strata * 0.14;
+  let crossCut = vec2f(world.z, h) * vec2f(0.24, 0.065) + strata * 0.14;
+  let fissure = mix(fbm(cut, 2), fbm(crossCut, 2), side);
+  let joint = smoothstep(0.50, 0.85, fissure);
+  let grain = mix(vnoise(cut * 6.0), vnoise(crossCut * 6.0), side);
+  let close = 1.0 - smoothstep(55.0, 340.0, dist);
+  let bed = mix(vec3f(0.56, 0.46, 0.39), vec3f(1.38, 1.22, 1.04), strata);
+  return bed * (1.0 - 0.32 * seam - 0.48 * joint + (grain - 0.5) * close * 0.56);
+}
+
 @fragment fn fsTerrain(in: TOut) -> @location(0) vec4f {
+  // A vertical triangle can have a nearly horizontal vertex normal at
+  // the lip. Measure its actual inclination before any lanes discard.
+  let plane = cross(dpdx(in.world), dpdy(in.world));
+  let up = abs(plane.y) / max(length(plane), 1e-10);
   // The coarse mesh steps aside where the fine one lies.
   let coarse = in.dn.w < -0.5;
   if (coarse && u.detail.z > 0.0 && max(abs(in.world.x - u.detail.x), abs(in.world.z - u.detail.y)) < u.detail.z - 0.4) { discard; }
@@ -933,10 +1113,19 @@ fn groundRelief(xz: vec2f) -> f32 {
   let near = 1.0 - smoothstep(20.0, 140.0, dist);
   let nm = textureSampleLevel(normalTex, smp, uv, 0.0);
   var n = normalize(nm.xyz * 2.0 - 1.0);
+  // Reconstruct the broad slope from the filtered height field. Preserve
+  // the short-range normal on level ground and around the eye.
+  let form = textureSampleLevel(landformTex, smp, uv, 0.0);
+  let g = (form.rg * 255.0 - 128.0) / 127.0;
+  let slope = normalize(vec3f(2.0 * g.x, 1.0 - dot(g, g), 2.0 * g.y));
+  let cliff = 1.0 - smoothstep(0.20, 0.55, up);
+  let wall = max(cliff, 1.0 - smoothstep(0.38, 0.76, n.y)) * (1.0 - smoothstep(0.66, 0.93, slope.y));
+  let bend = (form.b * 255.0 - 128.0) / 127.0;
+  n = normalize(mix(n, slope, wall));
   // Tilt by the slope of the fine relief, and darken its hollows a little.
   var hollow = 1.0;
   if (!coarse) {
-    n = normalize(n + vec3f(in.dn.x, 0.0, in.dn.z) / max(in.dn.y, 0.2));
+    n = normalize(n + vec3f(in.dn.x, 0.0, in.dn.z) * (1.0 - wall) / max(in.dn.y, 0.2));
     hollow = 0.78 + 0.22 * smoothstep(0.0, 0.06, in.dn.w);
   }
   var a = textureSampleLevel(splatA, smp, uv, 0.0);
@@ -951,7 +1140,16 @@ fn groundRelief(xz: vec2f) -> f32 {
   b = b * vec4f(0.7 + 0.7 * n2, 0.8 + 0.5 * n1, 0.8 + 0.5 * rough, 0.8 + 0.5 * n2);
   // Steep ground shows rock whatever grows nearby.
   let steep = smoothstep(0.80, 0.62, n.y + (rough - 0.5) * 0.12);
+  // Catchment is stored as the square root of area. Measure in cells
+  // so one isolated cell never paints a channel on a low resolution map.
+  let cell = u.region.x / u.region.y;
+  let drain = smoothstep(2.5, 15.0, misc.b * 2040.0 / cell) * smoothstep(0.0, 0.35, -bend);
+  let toe = form.a * smoothstep(0.28, 0.88, n.y) * (0.4 + 0.9 * n1);
+  b.y += toe * 2.0;
   b.x += steep * 3.0;
+  // Keep the neighbouring sand and soil on the lip, off the exposed cut.
+  a *= 1.0 - cliff;
+  b = mix(b, vec4f(1, 0, 0, 0), cliff);
   let total = a.x + a.y + a.z + a.w + b.x + b.y + b.z + b.w + 0.0001;
   a /= total; b /= total;
 
@@ -1001,12 +1199,6 @@ fn groundRelief(xz: vec2f) -> f32 {
       litter = mix(litter, leaf, fine);
       lump += -mix(under.off, over.off, top) * (a.y * fine * 0.55 * (1.0 - moss));
     }
-    if (a.z > 0.04) {
-      // Sand: wind ripples and grains.
-      let wave = dot(p, vec2f(5.2, 2.6)) + fbm(p * 0.4, 3) * 7.0;
-      sand *= mix(1.0, 0.93 + 0.07 * sin(wave) + 0.1 * (hash2(floor(p * 160.0)) - 0.5), fine);
-      lump += vec2f(5.2, 2.6) * (cos(wave) * 0.035 * a.z * fine);
-    }
     if (a.w > 0.04) {
       // Bare earth: clods, pebbles, and cracks where it has dried.
       let crack = cellAt(p * 1.1 + vec2f(n2, n1) * 0.5);
@@ -1038,15 +1230,29 @@ fn groundRelief(xz: vec2f) -> f32 {
     }
     if (b.z > 0.04) { lump += (vec2f(vnoise(p * 3.0), vnoise(p * 3.0 + 9.0)) - 0.5) * (0.25 * b.z * fine); }
   }
+  if (wall > 0.001) {
+    rock = mix(rock, vec3f(0.34, 0.295, 0.265) * wallGrain(in.world, slope, dist), wall);
+    lump *= 1.0 - wall;
+  }
   // Far away the forest floor is hidden by crowns, so it takes their colour.
   let canopy = vec3f(0.055, 0.105, 0.03) * (0.8 + 0.4 * n1);
   let forest = mix(litter, canopy, smoothstep(150.0, 700.0, dist) * 0.9);
   var albedo = (grass * a.x + forest * a.y + sand * a.z + earth * a.w + rock * b.x + scree * b.y + snow * b.z + mud * b.w) * broad;
 
+  // Broader crest and hollow contrast remains visible beyond the fine mesh.
+  let country = (1.0 - wall) * (1.0 - b.z) * smoothstep(0.008, 0.065, length(g)) * smoothstep(0.35, 0.91, slope.y);
+  albedo *= 1.0 + country * (0.32 * bend - 0.11 * drain);
+  albedo *= mix(vec3f(1), vec3f(0.87, 0.93, 0.95), drain * country);
+  // Fade out centimetre detail before it shimmers. Keep the mineral hue at range.
+  let finish = finishAt(p, a, b, 1.0 - smoothstep(6.0, 26.0, dist));
+  albedo *= finish.colour.rgb;
+  lump += finish.relief.xz * 0.55;
+  hollow *= 1.0 + 0.12 * min(0.0, finish.relief.w);
+
   // Small bumps close to the eye: pebbles, tufts, ripples in sand.
   let e = 0.12;
   let bump = vec2f(fbm(p * 2.2 + vec2f(e, 0.0), 3) - fbm(p * 2.2 - vec2f(e, 0.0), 3), fbm(p * 2.2 + vec2f(0.0, e), 3) - fbm(p * 2.2 - vec2f(0.0, e), 3));
-  n = normalize(n + vec3f(bump.x, 0.0, bump.y) * (1.6 * near * (1.0 - b.z) * (1.0 - 0.75 * a.z)) + vec3f(lump.x, 0.0, lump.y));
+  n = normalize(n + vec3f(bump.x, 0.0, bump.y) * (1.6 * near * (1.0 - wall) * (1.0 - b.z) * (1.0 - 0.75 * a.z)) + vec3f(lump.x, 0.0, lump.y));
   // Hollows between stones and leaves get less light from the sky.
   let nook = (1.0 - clamp(length(lump) * 0.9, 0.0, 0.45)) * hollow;
 
@@ -1072,6 +1278,7 @@ fn groundRelief(xz: vec2f) -> f32 {
     }
     albedo = mix(albedo, bed, smoothstep(120.0, 300.0, under));
   }
+  if (dist < 8.0) { albedo *= beetleContact(p); }
   let bare = albedo;
   // Under water, sunlight comes down along the bent ray and loses red first; light
   // from the rest of the sky comes from all round and goes a little further.
@@ -1089,15 +1296,19 @@ fn groundRelief(xz: vec2f) -> f32 {
   }
 
   let ndl = max(dot(n, sunDir), 0.0);
-  let vis = shadowAt(in.world + n * 0.15, 0.0012) * cloudShadow(in.world);
-  let sky = skyLight(n) * nook;
+  // Sample outside the individual grid steps of a near-vertical face.
+  // Limit the offset to avoid reaching across a narrow ravine.
+  let receiver = in.world + n * (0.15 + wall * min(6.0, 1.1 * cell));
+  let vis = shadowAt(receiver, 0.0012) * cloudShadow(in.world);
+  // Diffuse bounce from the opposite bank softens deep wall shadows.
+  let sky = skyLight(n) * nook * (1.0 + 0.42 * wall);
   var col = albedo * (u.sunCol.rgb * ndl * vis * sunKeep * (1.0 + causticGain) + sky * skyKeep);
   col += bare * localLight(in.world, n);
 
   // Rain leaves a sheen and puddles on flat ground.
   let v = normalize(u.eye.xyz - in.world);
   let puddle = rainWet * smoothstep(0.52, 0.38, fbm(p * 0.35, 3)) * smoothstep(0.985, 0.998, nm.y * 2.0 - 1.0) * (1.0 - b.x);
-  let shine = wet * 0.35 + puddle;
+  let shine = wet * (0.65 - 0.4 * finish.colour.a) + puddle;
   if (shine > 0.01) {
     let nn = normalize(mix(n, vec3f(0.0, 1.0, 0.0), puddle));
     let fres = 0.03 + 0.97 * pow(1.0 - max(dot(nn, v), 0.0), 5.0);
@@ -1231,6 +1442,7 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
 @vertex fn vsPlant(in: PIn) -> POut {
   var o: POut;
   o.world = plantPoint(in);
+  o.fade = treeFade(in);
   o.pos = u.viewProj * vec4f(o.world, 1.0);
   o.nrm = plantNormal(in);
   o.uv = in.uv;
@@ -1245,6 +1457,7 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
   let fw = fwidth(in.uv);
   // The tile code is the same at every corner, but interpolation can leave it a hair off.
   let tile = round(in.misc.x);
+  if (hiddenTree(in.fade, in.pos.xy)) { discard; }
   let leaf = tile >= -0.5;
   if (leaf && tex.a < 0.42) { discard; }
   let blade = bladeTile(tile);
@@ -1273,7 +1486,9 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
   else if (blade) {
     // Pale veins, a darker rim, blotches that differ leaf to leaf, and a paler,
     // greyer underside.
-    let blot = vnoise(in.uv * vec2f(5.0, 9.0) + in.world.xz * 7.0 + in.world.y * 3.0);
+    // Keep pigment anchored to the blade as it moves.
+    let pigment = in.uv * vec2f(4.0, 8.0) + in.col.rg * 97.0;
+    let blot = vnoise(pigment) + (vnoise(pigment * 4.7) - 0.5) * 0.45 * (1.0 - smoothstep(0.01, 0.06, fw.y));
     albedo *= (0.82 + 0.36 * blot) * (1.0 - 0.28 * cut.rim);
     albedo = mix(albedo, albedo * vec3f(1.5, 1.55, 1.05) + vec3f(0.01, 0.012, 0.0), cut.vein * 0.55);
     if (!front) { albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.3, 0.5, 0.2))), 0.3) * 1.35; }
@@ -1301,6 +1516,11 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
     let ridge = abs(vnoise(bu + vec2f(wander, 0.0)) * 2.0 - 1.0);
     let ridgeNext = abs(vnoise(bu + vec2f(wander + 0.35, 0.0)) * 2.0 - 1.0);
     let plate = vnoise(in.uv * vec2f(5.0, 7.0) + 3.0);
+    let fine = 1.0 - smoothstep(0.003, 0.03, max(fw.x, fw.y));
+    let grain = vec2f(bu.x + wander, bu.y) * vec2f(5.5, 6.0);
+    let cracks = abs(vnoise(grain) * 2.0 - 1.0);
+    let fibre = vnoise(grain * vec2f(2.7, 2.0));
+    albedo *= 1.0 + fine * (0.12 + 0.4 * (fibre - 0.5) - 0.46 * (1.0 - smoothstep(0.02, 0.24, cracks)));
     albedo *= (0.38 + 0.85 * smoothstep(0.05, 0.6, ridge)) * (0.8 + 0.4 * plate);
     let side = normalize(cross(n, vec3f(0.0, 1.0, 0.0)) + vec3f(0.0001, 0.0, 0.0));
     n = normalize(n + side * (ridgeNext - ridge) * 1.6);
@@ -1332,14 +1552,29 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
   // Under water, plants skip the sun's shadow map: fine coral and waving blades only
   // speckle it, and light scattered in the water softens real shadows there anyway.
   let wet = loadBilinear(waterTex, mapUv(in.world)) - in.world.y > 0.3;
-  let vis = select(shadowAt(in.world + n * select(0.1, 0.35, soft), select(0.0015, 0.004, soft)), 1.0, wet) * in.misc.y;
+  // A bias of 0.004 spans nearly 12 metres in the sun's depth range.
+  let foliage = blade || leaf || tile == -1.0 || tile == -4.0;
+  let bias = select(select(0.0015, 0.004, soft), 0.00012, foliage);
+  let vis = select(shadowAt(in.world + n * select(0.1, 0.35, soft), bias), 1.0, wet) * in.misc.y;
   var col = albedo * (u.sunCol.rgb * ndl * vis * mix(0.5, 1.0, shade) + in.sky * (0.35 + 0.65 * shade));
+  if (tile == -25.0) {
+    if (shade < 0.98) {
+      let z = abs(in.uv.y);
+      let band = z / sqrt(max(0.18, 1.0 - pow(abs(in.uv.x) / 0.033, 2.0)));
+      let grain = vnoise(in.uv * 1700.0);
+      let fine = 1.0 - smoothstep(0.00025, 0.0014, fw.y);
+      let ribs = pow(abs(cos(830.0 * band)), 8.0);
+      col *= (0.14 + 0.86 * smoothstep(0.0002, 0.0011, z)) * (1.0 + fine * (0.22 * (grain - 0.5) - 0.28 * ribs));
+    }
+    let halfDir = normalize(v + u.sun.xyz);
+    col += 0.12 * u.sunCol.rgb * vis * ndl * pow(max(0.0, dot(n, halfDir)), 36.0);
+    col += in.sky * 0.065 * pow(1.0 - max(0.0, dot(n, v)), 3.0);
+  }
   // Sunlight coming through thin leaves from behind.
   if (leaf || blade) {
-    // A waxy leaf throws back a little of the sun, the top side more than the underside.
-    let hv = normalize(v + u.sun.xyz);
-    let wax = select(tex.g, select(0.25, 0.9, front), blade);
-    col += u.sunCol.rgb * pow(max(dot(n, hv), 0.0), select(26.0, 40.0, blade)) * select(0.07, 0.22, blade) * vis * shade * wax;
+    // Diffuse light scattered within the crown, strongest in open foliage.
+    let openness = 0.18 + 0.32 * shade;
+    col += albedo * (in.sky + u.sunCol.rgb * 0.055) * openness * (1.0 - 0.45 * cut.vein);
   }
   if (soft) {
     // Light through a leaf from behind: the veins hold it back and show dark.

@@ -1,3 +1,4 @@
+import { project } from './project.ts';
 // The studio's side of the local server: a library of everything baked, quick
 // previews while editing, and bakes run as child processes with their progress.
 // Everything stays under the output folder. Nothing leaves the machine.
@@ -73,7 +74,7 @@ function planetEntry(dataRoot: string, id: string) {
   const dir = join(dataRoot, id);
   const metrics = readJson(join(dir, 'metrics.json'));
   return {
-    id, recipe: readJson(join(dir, 'recipe.json')), regions: regionsOf(dir),
+    id, faceSize: readJson(join(dir, 'manifest.json'))?.faceSize, recipe: readJson(join(dir, 'recipe.json')), regions: regionsOf(dir),
     metrics: metrics ? { landFraction: metrics.landFraction, biomeShare: metrics.biomeShare, seabedShare: metrics.seabedShare, highestM: metrics.heightM?.max, lowestM: metrics.heightM?.min } : null,
     bakedAt: statSync(join(dir, 'manifest.json')).mtimeMs,
   };
@@ -182,6 +183,11 @@ export async function handleStudio(req: IncomingMessage, res: ServerResponse, pa
     if (req.method !== 'POST') { json(res, 405, { error: 'Use POST.' }); return true; }
     const body = (await readBody(req)) as Record<string, unknown>;
 
+    if (route === 'project/open' || route === 'project/save') {
+      try { json(res, 200, project(body, route === 'project/save')); }
+      catch (err) { json(res, 400, { errors: [(err as Error).message] }); }
+      return true;
+    }
     if (route === 'system/preview') {
       const v = validateSystemRecipe(body.recipe);
       if (!v.recipe) { json(res, 400, { errors: v.errors }); return true; }

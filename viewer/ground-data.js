@@ -1,3 +1,5 @@
+import { landformMap } from './landform.js';
+
 // Loads a baked patch of ground and prepares it for drawing: textures for the
 // ground and water, and the plants sorted into squares so only those in view
 // are drawn.
@@ -80,6 +82,7 @@ export async function loadRegion(device, planet, name) {
     return t;
   };
   const textures = {
+    landform: tex('rgba8unorm', landformMap(height, n, cellM), 4),
     height: tex('r32float', height, 4), water: tex('r32float', level, 4), normal: tex('rgba8unorm', normal, 4),
     splatA: tex('rgba8unorm', splatA, 4), splatB: tex('rgba8unorm', splatB, 4), misc: tex('rgba8unorm', misc, 4), flow: tex('rgba8unorm', flow, 4),
   };

@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { buildPlant, PICK_STEP, TREE_FADE, treeLevels, VERTEX_FLOATS } from '../viewer/flora.js';
+
+const stride = VERTEX_FLOATS;
+
+// A tube emits six vertices per side per segment. Its ring centre is
+// independent of how many sides are used to draw the wood.
+function ringCentre(mesh: Float32Array, sides: number, segment: number) {
+  const start = segment * sides * 6 * stride;
+  return [0, 1, 2].map((axis) => {
+    let sum = 0;
+    for (let i = 0; i < sides; i++) sum += mesh[start + i * 6 * stride + axis];
+    return sum / sides;
+  });
+}
+
+describe('tree geometry', () => {
+  it('keeps the same trunk and first fork when the crown becomes cards', () => {
+    for (const kind of [0, 1, 2, 4, 5]) {
+      const near = buildPlant(kind, 0, 0), cards = buildPlant(kind, 0, 1);
+      for (let segment = 0; segment < 10; segment++) {
+        const a = ringCentre(near, 16, segment), b = ringCentre(cards, 7, segment);
+        a.forEach((v, axis) => expect(v).toBeCloseTo(b[axis], 5));
+      }
+      const branch = ringCentre(near.subarray(16 * 60 * stride), 8, 2);
+      const other = ringCentre(cards.subarray(7 * 60 * stride), 3, 2);
+      branch.forEach((v, axis) => expect(v).toBeCloseTo(other[axis], 5));
+    }
+  });
+
+  it('leaves the roots fixed and gives the outer crown more travel', () => {
+    const mesh = buildPlant(0, 1, 0);
+    let roots = 0, maxBend = 0, leaves = 0;
+    for (let i = 0; i < mesh.length; i += stride) {
+      const bend = mesh[i + 12];
+      if (mesh[i + 1] <= 0) {
+        expect(bend).toBe(0);
+        roots++;
+      }
+      if (mesh[i + 11] === -20) leaves++;
+      maxBend = Math.max(maxBend, bend);
+    }
+    expect(roots).toBeGreaterThan(0);
+    expect(leaves).toBeGreaterThan(0);
+    expect(maxBend).toBeGreaterThan(0.12);
+    expect(maxBend).toBeLessThan(2);
+  });
+
+  it('bounds the overlap and retains both meshes through the full camera step', () => {
+    expect(treeLevels(0)).toEqual([0]);
+    expect(treeLevels(35)).toEqual([1]);
+    expect(treeLevels(300)).toEqual([2]);
+    for (let d = TREE_FADE[0] + 0.1; d < TREE_FADE[1]; d += 0.2) {
+      for (const offset of [-PICK_STEP, 0, PICK_STEP]) expect(treeLevels(d + offset)).toEqual([0, 1]);
+    }
+    const vertices = buildPlant(0, 0, 0).length + buildPlant(0, 0, 1).length;
+    expect(vertices / (3 * stride)).toBeLessThan(67394);
+  });
+
+  it('repeats a variant exactly and gives neighbours distinct crowns', () => {
+    const a = buildPlant(4, 1, 1);
+    expect(a.every(Number.isFinite)).toBe(true);
+    expect(Buffer.from(a.buffer).equals(Buffer.from(buildPlant(4, 1, 1).buffer))).toBe(true);
+    expect(ringCentre(a, 7, 9)).not.toEqual(ringCentre(buildPlant(4, 2, 1), 7, 9));
+  });
+});
