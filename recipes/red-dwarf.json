@@ -1,0 +1,7 @@
+{
+  "kind": "system",
+  "id": "red-dwarf",
+  "description": "A small red star with tightly packed planets. The temperate world orbits in weeks, not months.",
+  "seed": "harbor",
+  "starMass": 0.3
+}

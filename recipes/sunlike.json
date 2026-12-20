@@ -1,0 +1,7 @@
+{
+  "kind": "system",
+  "id": "sunlike",
+  "description": "A yellow star like the Sun. Rocky worlds inside, a ringed gas giant and two ice giants outside, one temperate world with a moon.",
+  "seed": "willow-2",
+  "starMass": 1
+}

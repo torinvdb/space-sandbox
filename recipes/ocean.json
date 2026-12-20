@@ -1,0 +1,10 @@
+{
+  "id": "ocean",
+  "description": "A water world. Young volcanic island chains are the only land.",
+  "seed": "deep-blue",
+  "oceanFraction": 0.93,
+  "continentalShare": 0.15,
+  "age": 0.1,
+  "wetness": 0.8,
+  "plates": 20
+}

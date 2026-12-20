@@ -1,0 +1,1465 @@
+import { footRest } from './beetle.js';
+
+// Plant and rock models, grown by code.
+//
+// Every plant is a set of tapered tubes (trunk, branches, stems) and leaves.
+// Close up, leaves are real blades: folded along the midrib, curling toward the
+// tip, set in pairs or spirals along short shoots, each its own size, tilt and
+// shade. Conifers carry flat sprays of needles; palms and ferns carry fronds.
+// Further off, leaves become cards that show a tile of a drawn leaf sheet, and
+// far away, solid leaf masses. Each kind has three levels of detail, and a few
+// variants so no two neighbours match.
+//
+// Branching follows the usual rules of thumb for trees: children leave the
+// parent at a fixed angle, turn about it by the golden angle, shorten by a
+// ratio, and bend toward or away from the sky. See REFERENCES.md.
+//
+// A vertex is 14 numbers: position 3, normal 3, sheet coordinate 2, colour 3,
+// then tile, sway, shade. A tile of 0 or more picks a leaf picture; below zero
+// it names a surface or a way of moving, which the shaders read:
+//   -1 bark, -2 thin blade lit from both sides, -3 rock, -4 birch, -5 palm
+//   trunk, -6 cactus, -7 coral, -9 vent smoke, -10 glowing, -15 a solid mass of
+//   leaves (the shader draws the single leaves on it), -20 to -23 leaves built as
+//   geometry whose outline the shader cuts (broad, needle spray, narrow, frond),
+//   -8 swims, -11 flies (birds), -12 walks, -13 drifts (jellyfish), -14 flutters
+//   (insects); -16, -17 and -18 drift, swim and flutter while glowing.
+//   -24 palm frond, -25 close beetle with planted feet.
+// Sway is how far wind bends a vertex. Sea life moves with the swell instead:
+// its sway is 2 plus the swell's reach. On animals sway marks the limbs
+// (wings, legs, flippers, tentacles) that move.
+
+export const VERTEX_FLOATS = 14;
+export const KINDS = [
+  'broadleaf tree', 'conifer', 'tropical tree', 'palm', 'flat-top tree', 'birch', 'dead tree',
+  'shrub', 'dry shrub', 'cactus', 'fern', 'boulder', 'reeds', 'heath', 'tussock', 'grass', 'far grass', 'flowers',
+  'kelp', 'coral', 'seagrass', 'sea fan', 'fish',
+  // Not stored in a patch: the viewer places these around the eye.
+  'table coral', 'plate coral', 'pillar coral', 'soft coral', 'sponge', 'anemone', 'tube worms', 'vent chimney', 'vent smoke',
+  'jellyfish', 'crab', 'reef fish', 'turtle', 'bird', 'butterfly', 'dragonfly', 'beetle', 'deep fish', 'sea star', 'firefly',
+  'pebble', 'twig', 'leaf litter',
+];
+export const VARIANTS = 3;
+
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const perp = (d) => norm(Math.abs(d[1]) < 0.9 ? cross(d, [0, 1, 0]) : cross(d, [1, 0, 0]));
+function turn(v, axis, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return add(add(mul(v, c), mul(cross(axis, v), s)), mul(axis, dot(axis, v) * (1 - c)));
+}
+
+// The viewer refreshes instance buckets only after a short walk. Keep both
+// models available across that margin. The shader uses the current eye each frame.
+export const TREE_FADE = [24, 32];
+export const PICK_STEP = 2.5;
+const nearTree = [0], bothTrees = [0, 1], cardTree = [1], distantTree = [2];
+export function treeLevels(distance) {
+  if (distance >= 300) return distantTree;
+  if (distance <= TREE_FADE[0] - PICK_STEP) return nearTree;
+  if (distance >= TREE_FADE[1] + PICK_STEP) return cardTree;
+  return bothTrees;
+}
+
+const TILE_COLS = 4, TILE_ROWS = 2;
+
+class Mesh {
+  constructor() { this.v = []; }
+  push(p, n, u, v, col, tile, sway, shade) { this.v.push(p[0], p[1], p[2], n[0], n[1], n[2], u, v, col[0], col[1], col[2], tile, sway, shade); }
+  /** A tapered tube through a list of {p, r}. */
+  tube(path, sides, col, tile, swayOf, shade = 1, colOf = null) {
+    const rings = [];
+    let side = perp(norm(sub(path[1].p, path[0].p)));
+    for (let i = 0; i < path.length; i++) {
+      const d = norm(sub(path[Math.min(i + 1, path.length - 1)].p, path[Math.max(i - 1, 0)].p));
+      side = norm(sub(side, mul(d, dot(side, d))));
+      const other = cross(d, side);
+      const ring = [];
+      for (let k = 0; k <= sides; k++) {
+        const a = (k / sides) * Math.PI * 2;
+        const n = add(mul(side, Math.cos(a)), mul(other, Math.sin(a)));
+        ring.push({ p: add(path[i].p, mul(n, path[i].r)), n, u: (k / sides) * 2, v: i * 0.7, t: i / (path.length - 1) });
+      }
+      rings.push(ring);
+    }
+    for (let i = 0; i + 1 < rings.length; i++) for (let k = 0; k < sides; k++) {
+      const a = rings[i][k], b = rings[i][k + 1], c = rings[i + 1][k], d = rings[i + 1][k + 1];
+      for (const q of [a, b, c, b, d, c]) this.push(q.p, q.n, q.u, q.v, colOf ? colOf(q.p, q.t) : col, tile, swayOf(q.p), typeof shade === 'function' ? shade(q.p) : shade);
+    }
+  }
+  /** A leaf card standing on its base point. across and along are half width and full length vectors. */
+  card(base, across, along, tile, col, sway, shade, heart, puff = 0.75) {
+    const flat = norm(cross(across, along));
+    const u0 = (tile % TILE_COLS) / TILE_COLS, v0 = Math.floor(tile / TILE_COLS) / TILE_ROWS;
+    const du = 1 / TILE_COLS, dv = 1 / TILE_ROWS, inset = 0.004;
+    const corners = [
+      [sub(base, across), u0 + inset, v0 + dv - inset, 0], [add(base, across), u0 + du - inset, v0 + dv - inset, 0],
+      [add(sub(base, across), along), u0 + inset, v0 + inset, 1], [add(add(base, across), along), u0 + du - inset, v0 + inset, 1],
+    ];
+    for (const i of [0, 1, 2, 1, 3, 2]) {
+      const [p, u, v, tip] = corners[i];
+      // Normals lean away from the heart of the crown, so the whole crown shades like one soft body.
+      const out = heart ? norm(sub(p, heart)) : [0, 1, 0];
+      const n = norm(add(mul(flat, 1 - puff), mul(out, puff)));
+      this.push(p, n, u, v, col, tile, sway * (0.6 + 0.4 * tip), shade);
+    }
+  }
+  done() { return new Float32Array(this.v); }
+}
+
+/**
+ * A cluster of leaves with a body: a lumpy closed shell about c, longest along
+ * axis, with leaf cards set on its surface pointing outward. Shading darkens
+ * toward the crown's heart and underneath, as light reaching a real crown does.
+ */
+function leafMass(m, r, c, axis, rad, cfg, heart, height, q, sway) {
+  const along = norm(axis), side = perp(along), up = cross(along, side);
+  const rings = q === 0 ? 4 : 3, sides = q === 0 ? 7 : q === 1 ? 5 : 4;
+  const stretch = cfg.massStretch ?? 1;
+  const phase = [r() * 6.28, r() * 6.28, r() * 6.28];
+  const lump = (d) => 1 + 0.22 * Math.sin(d[0] * 3.1 + phase[0]) * Math.sin(d[1] * 2.7 + phase[1]) + 0.14 * Math.sin(d[2] * 4.3 + d[0] * 2.1 + phase[2]);
+  const crown = height * cfg.crown;
+  const tint = 0.85 + 0.3 * r();
+  const at = (i, k) => {
+    const th = (i / rings) * Math.PI, ph = (k / sides) * Math.PI * 2;
+    const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+    const f = lump(d);
+    const core = rad * 0.62;
+    const p = add(c, add(add(mul(along, d[1] * core * stretch * f), mul(side, d[0] * core * f)), mul(up, d[2] * core * f)));
+    const out = norm(add(add(mul(along, d[1] / stretch), mul(side, d[0])), mul(up, d[2])));
+    // Normals lean away from the heart of the whole crown too, so it shades as one body.
+    const n = norm(add(mul(out, 0.6), mul(norm(sub(p, heart)), 0.4)));
+    const depth = Math.min(1, Math.hypot(...sub(p, heart)) / crown);
+    const below = Math.max(0, -out[1]);
+    return { p, n, shade: (0.25 + 0.55 * depth) * (1 - 0.35 * below) };
+  };
+  // The core is the shaded inside of the cluster, seen through the gaps between leaves.
+  const col = mul(cfg.leaf, tint * 0.62);
+  for (let i = 0; i < rings; i++) for (let k = 0; k < sides; k++) {
+    const a = at(i, k), b = at(i, k + 1), d = at(i + 1, k), e = at(i + 1, k + 1);
+    for (const v of [a, d, b, b, d, e]) m.push(v.p, v.n, 0, 0, col, -15, sway, v.shade);
+  }
+  // Leaf cards round the shell.
+  const cards = q === 0 ? (cfg.massCards ?? 8) : q === 1 ? 3 : 0;
+  for (let j = 0; j < cards; j++) {
+    const th = Math.acos(1 - 2 * r()), ph = r() * 6.28;
+    const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+    const dir = norm(add(add(mul(along, d[1]), mul(side, d[0])), mul(up, d[2])));
+    const base = add(c, mul(dir, rad * 0.3));
+    const out = norm(add(dir, [(r() - 0.5) * 0.6, cfg.leafLift * 0.5, (r() - 0.5) * 0.6]));
+    const size = rad * (1.0 + 0.5 * r());
+    const across = mul(turn(perp(out), out, r() * 6.28), size * 0.5 * (cfg.leafWide ?? 1));
+    const depth = Math.min(1, Math.hypot(...sub(base, heart)) / crown);
+    m.card(base, across, mul(out, size), cfg.leafTile, mul(cfg.leaf, tint * (0.85 + 0.3 * r())), sway, 0.45 + 0.55 * depth, c, 0.85);
+  }
+}
+
+/**
+ * One leaf blade from base along dir, upper side toward face. It is folded up
+ * along the midrib and curls away from face toward the tip. The sheet
+ * coordinates run -1 to 1 across and 0 to 1 along; the shader cuts the outline.
+ */
+function leafBlade(m, base, dir, face, len, wide, tile, col, sway, shade, segs = 2, fold = 0.3, curl = 0.25) {
+  face = norm(sub(face, mul(dir, dot(face, dir))));
+  const side = cross(dir, face);
+  const half = wide * len * 0.5;
+  const rows = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const mid = add(base, add(mul(dir, len * t), mul(face, -curl * len * t * t)));
+    // The surface tips forward as the blade curls, so its normal leans toward the tip.
+    const up = norm(add(face, mul(dir, 2 * curl * t)));
+    const lift = mul(up, fold * half);
+    rows.push([
+      { p: add(add(mid, mul(side, -half)), lift), n: norm(add(up, mul(side, fold))), u: -1 },
+      { p: mid, n: up, u: 0 },
+      { p: add(add(mid, mul(side, half)), lift), n: norm(sub(up, mul(side, fold))), u: 1 },
+    ]);
+  }
+  for (let i = 0; i < segs; i++) for (let k = 0; k < 2; k++) {
+    const a = rows[i][k], b = rows[i][k + 1], c = rows[i + 1][k], d = rows[i + 1][k + 1];
+    const va = i / segs, vb = (i + 1) / segs;
+    for (const [q, v] of [[a, va], [b, va], [c, vb], [b, va], [d, vb], [c, vb]]) m.push(q.p, q.n, q.u, v, col, tile, sway * (0.7 + 0.3 * v), shade);
+  }
+}
+
+/**
+ * Leaves set along a stem. at(t) gives the stem's point and direction at t in
+ * 0..1. Leaves alternate sides (spin = PI) or spiral (spin = the golden angle),
+ * lean out from the stem by cfg.leafAngle, and turn their upper side to the sky
+ * and away from the heart of the plant, as leaves do to catch the light.
+ */
+function leafRow(m, r, cfg, at, count, from, heart, crown, sway) {
+  const spin0 = r() * 6.28;
+  const tile = cfg.blade ?? -20;
+  for (let j = 0; j < count; j++) {
+    const t = from + (1 - from) * ((j + 0.3 + 0.4 * r()) / count);
+    const o = at(t);
+    const a = spin0 + (cfg.spin ?? Math.PI) * j + (r() - 0.5) * 0.6;
+    const side = turn(perp(o.d), o.d, a);
+    const lean = (cfg.leafAngle ?? 0.9) * (0.8 + 0.4 * r());
+    const d = norm(add(add(mul(o.d, Math.cos(lean)), mul(side, Math.sin(lean))), [(r() - 0.5) * 0.3, cfg.leafLift * 0.6 + (r() - 0.5) * 0.3, (r() - 0.5) * 0.3]));
+    const out = norm(sub(o.p, heart));
+    let face = norm(add(add([0, 1, 0], mul(out, cfg.faceOut ?? 0.6)), [(r() - 0.5) * 0.7, 0, (r() - 0.5) * 0.7]));
+    if (Math.abs(dot(face, d)) > 0.97) face = perp(d);
+    const len = cfg.leafLen * (0.7 + 0.6 * r()) * (1 - 0.3 * Math.max(0, t - 0.85) / 0.15);
+    const depth = Math.min(1, Math.hypot(...sub(o.p, heart)) / crown);
+    const tone = 0.78 + 0.44 * r();
+    const young = t * t;
+    const col = mul([cfg.leaf[0] * (0.8 + 0.55 * young), cfg.leaf[1] * (0.93 + 0.26 * young), cfg.leaf[2]], tone);
+    leafBlade(m, o.p, d, face, len, cfg.leafWidth ?? 0.5, tile, col, sway, 0.3 + 0.7 * depth, cfg.leafSegs ?? 2, cfg.fold ?? 0.3, cfg.curl ?? 0.25);
+  }
+}
+
+/** A short leafy shoot: a thin twig with leaves along it and a pair at its tip. */
+function leafShoot(m, r, cfg, start, dir, heart, height) {
+  const len = cfg.shoot * (0.7 + 0.6 * r());
+  const bend = [(r() - 0.5) * 0.4, cfg.leafLift * 0.3 - 0.1, (r() - 0.5) * 0.4];
+  const end = add(start, add(mul(dir, len), mul(bend, len * 0.5)));
+  const d = norm(sub(end, start));
+  const h = Math.max(0, start[1] / height);
+  const sway = cfg.sway * 1.6 * h * h + 0.25;
+  m.tube([{ p: start, r: cfg.twig ?? 0.006 }, { p: end, r: 0.002 }], 3, cfg.bark, -1, () => sway * 0.8);
+  const at = (t) => ({ p: add(mul(start, 1 - t), mul(end, t)), d });
+  leafRow(m, r, cfg, at, cfg.perShoot, 0.15, heart, height * cfg.crown, sway);
+}
+
+/** Grows one branch and, through it, everything that hangs off it. */
+function grow(m, r, cfg, start, dir, length, radius, level, q, heart, height) {
+  const top = level >= cfg.levels - q;
+  const woody = cfg.barkTile !== -7 && q < 2;
+  const trunkSegments = [9, 5, 3];
+  const segs = level === 0 ? (woody ? 10 : trunkSegments[q]) : (woody || q === 0 ? 5 : 3);
+  const path = [{ p: start, r: radius }];
+  let p = start, d = dir;
+  for (let i = 1; i <= segs; i++) {
+    const t = i / segs;
+    const wob = cfg.wobble * (level === 0 ? cfg.trunkWobble ?? 0.35 : 1);
+    d = norm(add(d, [(r() - 0.5) * wob, (r() - 0.5) * wob * 0.6 + (cfg.lift[Math.min(level, cfg.lift.length - 1)]) / segs, (r() - 0.5) * wob]));
+    p = add(p, mul(d, length / segs));
+    path.push({ p, r: radius * (1 - (level === 0 ? cfg.taper ?? 0.8 : 0.85) * t) + 0.004, d });
+  }
+  // The trunk spreads where it meets the ground.
+  if (level === 0 && q < 2) { path[0].r *= 1.75; path[1].r *= 1.12; }
+  // Widen the collar inside the parent and carry the flare past the fork.
+  if (woody && level === 1) {
+    path[0].r *= 1.55;
+    path[1].r *= 1.08;
+  }
+  const trunkSides = woody ? [16, 7] : [10, 5, 3];
+  const branchSides = level === 1 && q === 0 ? (woody ? 8 : 5) : 3;
+  const sides = level === 0 ? trunkSides[q] : branchSides;
+  if (!(q === 2 && level > 0) && !(q === 1 && level > 1)) {
+    m.tube(path, sides, cfg.bark, cfg.barkTile ?? -1, (pt) => { const h = Math.max(0, pt[1] / height); return (cfg.marine ? 2 : 0) + h * h * cfg.sway; });
+  }
+  const at = (t) => {
+    const f = Math.min(segs - 0.001, t * segs), i = Math.floor(f), u = f - i;
+    return { p: add(mul(path[i].p, 1 - u), mul(path[i + 1].p, u)), r: path[i].r * (1 - u) + path[i + 1].r * u, d: path[i + 1].d };
+  };
+  if (!top) {
+    const count = Math.max(1, Math.round(cfg.children[level] * (q === 2 ? 0.5 : 1)));
+    const from = cfg.start[level];
+    let spin = r() * 6.28;
+    for (let c = 0; c < count; c++) {
+      const t = from + (1 - from) * ((c + 0.3 + 0.5 * r()) / count) * 0.97;
+      const o = at(t);
+      spin += 2.4 + (r() - 0.5) * 0.6;
+      const lean = cfg.angle[level] * (0.8 + 0.4 * r());
+      const side = turn(perp(o.d), o.d, spin);
+      const cd = norm(add(mul(o.d, Math.cos(lean)), mul(side, Math.sin(lean))));
+      const shrink = cfg.shape === 'cone' && level === 0 ? 1.15 - 0.95 * t : cfg.shape === 'round' && level === 0 ? 0.75 + 0.5 * Math.sin(Math.PI * Math.min(1, (t - from) / (1 - from) * 0.9 + 0.1)) : 1;
+      // Give each limb its own stream. Omitting a shoot at distance must not
+      // change the next limb's position, angle or length.
+      const limb = woody ? rng(Math.floor(r() * 4294967296)) : r;
+      const reach = woody && level === 0 ? 0.68 + 0.64 * r() : 0.8 + 0.4 * r();
+      grow(m, limb, cfg, o.p, cd, length * cfg.ratio[level] * shrink * reach, Math.max(0.006, o.r * 0.62), level + 1, q, heart, height);
+    }
+  }
+  if (cfg.leaves && level >= cfg.leafLevel - (q > 0 ? 1 : 0)) {
+    if (q === 0) {
+      if (cfg.direct) {
+        // Sprays straight off the branch, both sides, all along it.
+        const count = Math.round(cfg.perShoot * (top ? 1 : 0.8) * Math.min(1.6, length / 2));
+        leafRow(m, r, cfg, at, count, top ? 0.1 : 0.2, heart, height * cfg.crown, cfg.sway * 1.6 * (path[segs].p[1] / height) ** 2 + 0.25);
+      } else {
+        // Close up: real leaves on short shoots toward the twig's end, and one at its tip.
+        const shoots = Math.max(1, Math.round(cfg.shoots * (top ? 1 : 0.5)));
+        let spin = r() * 6.28;
+        for (let i = 0; i < shoots; i++) {
+          const t = 0.15 + 0.85 * ((i + 0.2 + 0.6 * r()) / shoots);
+          const o = at(t);
+          spin += 2.4;
+          const side = turn(perp(o.d), o.d, spin);
+          const sd = norm(add(add(mul(o.d, 0.6), mul(side, 0.8)), [0, cfg.leafLift * 0.5, 0]));
+          leafShoot(m, r, cfg, o.p, sd, heart, height);
+        }
+        if (top) leafShoot(m, r, cfg, path[segs].p, path[segs].d, heart, height);
+      }
+    } else if (q === 1) {
+      // Middle distance: leaf cards toward the ends of the twigs.
+      const count = Math.max(1, Math.round((cfg.leaves * (top ? 1 : 0.4)) / 1.7));
+      for (let i = 0; i < count; i++) {
+        const t = 0.3 + 0.7 * ((i + r()) / count); const o = at(t);
+        const out = norm(add(add(mul(o.d, 0.6), mul(norm(sub(o.p, heart)), 0.5)), [(r() - 0.5) * 1.3, (r() - 0.5) * 1.0 + cfg.leafLift, (r() - 0.5) * 1.3]));
+        const size = cfg.leafSize * 1.55 * (0.75 + 0.5 * r());
+        const across = mul(turn(perp(out), out, r() * 6.28), size * 0.5 * (cfg.leafWide ?? 1));
+        const depth = Math.min(1, Math.hypot(...sub(o.p, heart)) / (height * cfg.crown));
+        m.card(o.p, across, mul(out, size), cfg.leafTile, mul(cfg.leaf, 0.82 + 0.36 * r()), cfg.sway * 1.6 + 0.25, 0.42 + 0.58 * depth, heart, cfg.puff ?? 0.75);
+      }
+    } else {
+      // Far away: a few solid leaf masses.
+      const count = Math.max(1, Math.round((cfg.masses ?? 3) * (top ? 1 : 0.5) / 3));
+      for (let i = 0; i < count; i++) {
+        const t = 0.45 + 0.55 * ((i + 0.3 + 0.5 * r()) / count);
+        const o = at(t);
+        const rad = cfg.leafSize * (cfg.massSize ?? 0.55) * 2.3 * (0.8 + 0.4 * r());
+        const axis = cfg.massAlong ? o.d : norm(add(o.d, [0, 1.5, 0]));
+        const c = add(o.p, mul(norm(add(o.d, [(r() - 0.5) * 0.5, cfg.leafLift, (r() - 0.5) * 0.5])), rad * 0.35));
+        const h = Math.max(0, c[1] / height);
+        leafMass(m, r, c, axis, rad, cfg, heart, height, q, cfg.sway * 1.6 * h * h + 0.2);
+      }
+    }
+  }
+}
+
+function tree(cfg, seed, q) {
+  const r = rng(seed);
+  const m = new Mesh();
+  const height = cfg.height * (0.85 + 0.3 * r());
+  const heart = [0, height * cfg.heart, 0];
+  const lean = [(r() - 0.5) * cfg.lean, 1, (r() - 0.5) * cfg.lean];
+  grow(m, r, cfg, [0, -0.15, 0], norm(lean), height * cfg.trunk, cfg.girth * height, 0, q, heart, height);
+  const vertices = m.done();
+  // Apply one continuous bend field to wood, shoots and leaves. Shared points
+  // get the same flexibility even where a twig meets its parent.
+  if (cfg.barkTile !== -7) {
+    for (let i = 0; i < vertices.length; i += VERTEX_FLOATS) {
+      const h = Math.max(0, vertices[i + 1] / height);
+      const reach = Math.hypot(vertices[i], vertices[i + 2]) / height;
+      vertices[i + 12] = Math.min(1.8, cfg.sway * (h * h + 3 * reach * h));
+    }
+  }
+  return vertices;
+}
+
+const TREES = {
+  0: { // broadleaf: wide round crown
+    height: 15, trunk: 0.72, girth: 0.02, levels: 3, children: [7, 4, 3], start: [0.32, 0.3, 0.3], angle: [1.05, 0.85, 0.8], ratio: [0.5, 0.55, 0.5],
+    lift: [0.02, 0.14, 0.1, 0.05], wobble: 0.28, lean: 0.12, shape: 'round', heart: 0.66, crown: 0.42, sway: 0.16,
+    leaves: 19, masses: 2, massSize: 0.75, shoots: 10, shoot: 0.6, perShoot: 11, leafLen: 0.3, leafWidth: 0.55, leafSegs: 1, leafAngle: 0.95, fold: 0.25, curl: 0.2, leafLevel: 2, leafSize: 1.5, leafLift: 0.25, leafTile: 0, leaf: [0.085, 0.165, 0.035], bark: [0.105, 0.085, 0.065],
+  },
+  1: { // conifer: straight trunk, drooping whorls
+    height: 19, trunk: 1.0, girth: 0.014, levels: 2, children: [34, 4], start: [0.16, 0.25], angle: [1.65, 0.9], ratio: [0.26, 0.45],
+    lift: [0, -0.12, -0.05], wobble: 0.1, trunkWobble: 0.12, lean: 0.03, shape: 'cone', heart: 0.5, crown: 0.3, sway: 0.1, taper: 0.93,
+    leaves: 9, masses: 2, massSize: 0.48, massAlong: true, massStretch: 1.9, massCards: 4, direct: true, blade: -21, perShoot: 30, spin: 2.0, leafLen: 0.5, leafWidth: 0.4, leafAngle: 1.1, faceOut: 0.3, fold: 0.15, curl: 0.3, leafLevel: 1, leafSize: 1.35, leafWide: 0.8, leafLift: -0.25, leafTile: 1, leaf: [0.04, 0.095, 0.04], bark: [0.095, 0.065, 0.05], puff: 0.6,
+  },
+  2: { // tropical: tall bare bole, crown at the top
+    height: 27, trunk: 0.78, girth: 0.017, levels: 3, children: [7, 4, 3], start: [0.66, 0.3, 0.3], angle: [1.0, 0.8, 0.8], ratio: [0.42, 0.55, 0.5],
+    lift: [0, 0.12, 0.06, 0], wobble: 0.22, trunkWobble: 0.14, lean: 0.08, shape: 'flat', heart: 0.84, crown: 0.3, sway: 0.12, taper: 0.6,
+    leaves: 12, masses: 2, massSize: 0.62, shoots: 6, shoot: 0.8, perShoot: 9, spin: 2.4, leafLen: 0.5, leafWidth: 0.42, fold: 0.2, curl: 0.3, leafLevel: 2, leafSize: 2.3, leafLift: 0.1, leafTile: 6, leaf: [0.055, 0.17, 0.04], bark: [0.15, 0.13, 0.1],
+  },
+  4: { // flat-top: forks low, spreads wide
+    height: 8.5, trunk: 0.5, girth: 0.03, levels: 3, children: [5, 4, 4], start: [0.5, 0.35, 0.3], angle: [1.0, 0.75, 0.9], ratio: [0.85, 0.6, 0.5],
+    lift: [0, 0.1, -0.02, -0.05], wobble: 0.35, lean: 0.3, shape: 'flat', heart: 0.9, crown: 0.75, sway: 0.1,
+    leaves: 9, masses: 2, massSize: 0.55, massStretch: 0.55, blade: -23, shoots: 7, shoot: 0.45, perShoot: 10, spin: 2.4, leafLen: 0.26, leafSegs: 1, leafWidth: 0.5, faceOut: 0.1, fold: 0.05, curl: 0.1, leafLevel: 2, leafSize: 1.5, leafLift: 0.15, leafTile: 4, leaf: [0.115, 0.16, 0.05], bark: [0.125, 0.105, 0.085], puff: 0.5,
+  },
+  5: { // birch: slender, pale bark, hanging leaves
+    height: 12, trunk: 0.92, girth: 0.011, levels: 3, children: [10, 3, 2], start: [0.35, 0.3, 0.3], angle: [0.75, 0.7, 0.8], ratio: [0.34, 0.6, 0.5],
+    lift: [0, 0.1, -0.15, -0.2], wobble: 0.22, lean: 0.14, shape: 'round', heart: 0.68, crown: 0.34, sway: 0.24,
+    leaves: 12, masses: 2, massSize: 0.85, massStretch: 1.3, shoots: 8, shoot: 0.5, perShoot: 11, leafLen: 0.16, leafWidth: 0.7, leafSegs: 1, leafAngle: 1.1, fold: 0.2, curl: 0.15, leafLevel: 2, leafSize: 0.9, leafLift: -0.35, leafTile: 0, leaf: [0.13, 0.21, 0.045], bark: [0.58, 0.57, 0.53], barkTile: -4,
+  },
+  6: { // dead tree
+    height: 10, trunk: 0.8, girth: 0.02, levels: 2, children: [6, 3], start: [0.4, 0.3], angle: [1.0, 0.9], ratio: [0.36, 0.5],
+    lift: [0, 0.05, 0], wobble: 0.4, lean: 0.25, shape: 'round', heart: 0.6, crown: 0.4, sway: 0.03,
+    leaves: 0, leafLevel: 9, leafSize: 1, leafLift: 0, leafTile: 0, leaf: [0, 0, 0], bark: [0.2, 0.19, 0.18],
+  },
+};
+
+function palm(seed, q) {
+  const r = rng(seed), m = new Mesh();
+  const height = 9 * (0.8 + 0.5 * r());
+  const bark = [0.2, 0.16, 0.115], leaf = [0.09, 0.175, 0.045];
+  const bend = [(r() - 0.5) * 0.5, 0, (r() - 0.5) * 0.5];
+  const path = [];
+  const segs = q === 0 ? 8 : 4;
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    path.push({ p: [bend[0] * t * t * height, t * height - 0.15, bend[2] * t * t * height], r: 0.17 * (1 - 0.35 * t) + (i === 0 ? 0.08 : 0) });
+  }
+  m.tube(path, q === 0 ? 7 : 4, bark, -5, (pt) => { const h = Math.max(0, pt[1] / height); return h * h * 0.22; });
+  const top = path[segs].p;
+  const fronds = q === 0 ? 17 : q === 1 ? 11 : 7;
+  for (let f = 0; f < fronds; f++) {
+    const a = (f / fronds) * 6.283 + r() * 0.5;
+    const rise = 0.9 - 1.5 * (f % 3) / 3 + (r() - 0.5) * 0.3;
+    let d = norm([Math.cos(a), rise, Math.sin(a)]);
+    const len = 3.6 * (0.8 + 0.4 * r());
+    const pieces = q === 0 ? 4 : 2;
+    if (q === 0) {
+      // Close up: a frond of narrow leaflets, folded into a V along its stem and drooping at the tip.
+      leafBlade(m, top, d, [0, 1, 0], len, 0.34, -24, mul(leaf, 0.85 + 0.3 * r()), 0.5, 0.75 + 0.25 * r(), 6, 0.45, 0.5);
+      continue;
+    }
+    let p = top;
+    for (let s = 0; s < pieces; s++) {
+      const across = mul(norm(cross(d, [0, 1, 0])), 0.62);
+      const along = mul(d, len / pieces);
+      const u0 = 2 / TILE_COLS, v0 = 0, du = 1 / TILE_COLS, dv = 1 / TILE_ROWS;
+      const va = v0 + dv * (1 - s / pieces), vb = v0 + dv * (1 - (s + 1) / pieces);
+      const corners = [[sub(p, across), u0 + 0.004, va], [add(p, across), u0 + du - 0.004, va], [add(sub(p, across), along), u0 + 0.004, vb], [add(add(p, across), along), u0 + du - 0.004, vb]];
+      const n = norm(add(cross(across, along), [0, 0.6, 0]));
+      for (const i of [0, 1, 2, 1, 3, 2]) m.push(corners[i][0], n, corners[i][1], corners[i][2], mul(leaf, 0.85 + 0.3 * r()), 2, 0.5 + 0.4 * (s / pieces), 0.75 + 0.25 * (s / pieces));
+      p = add(p, along);
+      d = norm(add(d, [0, -0.42, 0]));
+    }
+  }
+  return m.done();
+}
+
+/** Stems from one root, with leaf cards: shrubs, ferns, heath, tussocks, reeds, grass. */
+function clump(cfg, seed, q) {
+  const r = rng(seed), m = new Mesh();
+  const stems = Math.max(2, Math.round(cfg.stems / (q === 0 ? 1 : q === 1 ? 1.8 : 3)));
+  const grow2 = q === 0 ? 1 : q === 1 ? 1.25 : 1.5;
+  for (let s = 0; s < stems; s++) {
+    const a = (s / stems) * 6.283 + r() * 0.8;
+    const lean = cfg.spread * (0.4 + 0.6 * r());
+    const d = norm([Math.cos(a) * lean, 1, Math.sin(a) * lean]);
+    const len = cfg.height * (0.6 + 0.5 * r());
+    const base = [Math.cos(a) * cfg.foot * r(), -0.03, Math.sin(a) * cfg.foot * r()];
+    const col = mul(cfg.leaf, 0.8 + 0.4 * r());
+    if (cfg.wood && q === 0) {
+      m.tube([{ p: base, r: cfg.wood }, { p: add(base, mul(d, len * 0.6)), r: cfg.wood * 0.5 }], 3, cfg.bark, -1, () => 0.05);
+    }
+    const heart = [0, cfg.height * 0.3, 0];
+    if (cfg.mass && q === 0) {
+      // Close up, a woody shrub is stems with real leaves along them and on side shoots.
+      const bend = [(r() - 0.5) * 0.3, 0, (r() - 0.5) * 0.3];
+      const mid = add(base, mul(norm(add(d, bend)), len * 0.5));
+      const end = add(mid, mul(norm(add(d, mul(bend, 2))), len * 0.5));
+      m.tube([{ p: base, r: cfg.wood }, { p: mid, r: cfg.wood * 0.6 }, { p: end, r: cfg.wood * 0.25 }], 3, cfg.bark, -1, (pt) => cfg.sway * Math.max(0, pt[1] / cfg.height));
+      const shape = { ...cfg.leaves, leaf: col, bark: cfg.bark, crown: 0.6, sway: cfg.sway, twig: cfg.wood * 0.3 };
+      const at = (t) => t < 0.5 ? { p: add(mul(base, 1 - 2 * t), mul(mid, 2 * t)), d: norm(sub(mid, base)) } : { p: add(mul(mid, 2 - 2 * t), mul(end, 2 * t - 1)), d: norm(sub(end, mid)) };
+      leafRow(m, r, shape, at, shape.perStem, 0.35, heart, cfg.height * 0.6, cfg.sway * 0.8);
+      let spin = r() * 6.28;
+      for (let k = 0; k < shape.shoots; k++) {
+        const o = at(0.3 + 0.65 * ((k + r()) / shape.shoots));
+        spin += 2.4;
+        const sd = norm(add(add(mul(o.d, 0.5), mul(turn(perp(o.d), o.d, spin), 0.85)), [0, 0.2, 0]));
+        leafShoot(m, r, shape, o.p, sd, heart, cfg.height);
+      }
+      continue;
+    }
+    if (cfg.mass && q === 2) {
+      // Far away, a leaf mass at the end of each stem gives the bush its body.
+      const shape = { leaf: col, leafTile: cfg.tile, leafLift: 0.3, crown: 0.9 };
+      leafMass(m, r, add(base, mul(d, len * 0.62)), [0, 1, 0], cfg.mass * (0.75 + 0.5 * r()) * 1.25, shape, heart, cfg.height, q, cfg.sway * 0.8);
+      continue;
+    }
+    if (cfg.fronds && q === 0) {
+      // Fern fronds: arching blades of leaflets, the upper side turning to the sky as they bend over.
+      const h = [Math.cos(a), 0, Math.sin(a)];
+      const dir = norm(add(mul(h, cfg.arch * (0.6 + 0.6 * r())), [0, 1, 0]));
+      const face = norm(sub([0, 1, 0], mul(h, 1.2)));
+      leafBlade(m, base, dir, face, len * 1.2, cfg.fronds, -23, col, cfg.sway, 0.6 + 0.4 * r(), 4, 0.12, 0.55);
+      continue;
+    }
+    const cards = cfg.mass && q === 1 ? cfg.cards * 2 : cfg.cards;
+    for (let c = 0; c < cards; c++) {
+      const t = cards === 1 ? 0 : (c / cards) * 0.75;
+      const p = add(base, mul(d, len * t));
+      const out = cfg.arch ? norm(add(d, [Math.cos(a) * cfg.arch, 0, Math.sin(a) * cfg.arch])) : norm(add(d, [(r() - 0.5) * 0.9, (r() - 0.3) * 0.5, (r() - 0.5) * 0.9]));
+      const size = cfg.size * grow2 * (0.7 + 0.6 * r()) * (cards === 1 ? len / cfg.height : 1);
+      const across = mul(turn(perp(out), out, cfg.arch ? Math.PI / 2 + (r() - 0.5) * 0.5 : r() * 6.28), size * 0.5 * cfg.wide);
+      m.card(p, across, mul(out, size), cfg.tile, col, cfg.sway, 0.55 + 0.45 * (t + 0.3), [0, cfg.height * 0.3, 0], cfg.puff ?? 0.6);
+    }
+  }
+  return m.done();
+}
+
+const CLUMPS = {
+  7: { stems: 9, spread: 0.7, foot: 0.25, height: 1.5, cards: 4, size: 0.85, wide: 1, tile: 0, sway: 0.2, leaf: [0.085, 0.155, 0.045], wood: 0.012, bark: [0.11, 0.09, 0.07], mass: 0.38,
+    leaves: { perStem: 16, shoots: 9, shoot: 0.32, perShoot: 10, leafLen: 0.11, leafSegs: 1, leafWidth: 0.55, leafLift: 0.3, leafAngle: 1.0, curl: 0.2 } },
+  8: { stems: 8, spread: 0.9, foot: 0.2, height: 0.8, cards: 3, size: 0.6, wide: 1, tile: 7, sway: 0.12, leaf: [0.24, 0.24, 0.14], wood: 0.009, bark: [0.2, 0.17, 0.13], mass: 0.24,
+    leaves: { blade: -22, perStem: 16, shoots: 9, shoot: 0.22, perShoot: 12, leafSegs: 1, spin: 2.4, leafLen: 0.055, leafWidth: 0.3, leafLift: 0.4, leafAngle: 0.7, fold: 0.15, curl: 0.1 } },
+  10: { stems: 9, spread: 1.0, foot: 0.05, height: 0.75, cards: 1, size: 0.95, wide: 0.55, tile: 3, sway: 0.3, leaf: [0.065, 0.18, 0.045], arch: 0.9, puff: 0.35, fronds: 0.36 },
+  12: { stems: 11, spread: 0.18, foot: 0.35, height: 1.9, cards: 1, size: 1.9, wide: 0.42, tile: 5, sway: 0.45, leaf: [0.2, 0.27, 0.09], puff: 0.3 },
+  13: { stems: 10, spread: 1.3, foot: 0.3, height: 0.3, cards: 2, size: 0.42, wide: 1, tile: 7, sway: 0.06, leaf: [0.17, 0.12, 0.13] },
+  14: { stems: 7, spread: 0.5, foot: 0.08, height: 0.6, cards: 1, size: 0.62, wide: 0.75, tile: 5, sway: 0.4, leaf: [0.31, 0.28, 0.13], puff: 0.3 },
+  16: { stems: 4, spread: 0.45, foot: 0.25, height: 0.42, cards: 1, size: 0.46, wide: 1.1, tile: 5, sway: 0.4, leaf: [0.1, 0.17, 0.045], puff: 0.2 },
+};
+
+function cactus(seed, q) {
+  const r = rng(seed), m = new Mesh();
+  const col = [0.1, 0.19, 0.08];
+  const column = (base, d, len, rad, segs) => {
+    const path = [];
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      path.push({ p: add(base, mul(d, len * t)), r: rad * (i === segs ? 0.45 : 0.9 + 0.1 * Math.sin(t * 3)) });
+    }
+    m.tube(path, q === 0 ? 9 : 5, col, -6, () => 0, 1);
+    return path;
+  };
+  const h = 3.2 * (0.7 + 0.6 * r());
+  column([0, -0.1, 0], [0, 1, 0], h, 0.22, q === 0 ? 6 : 3);
+  const arms = Math.floor(r() * 3.4);
+  for (let a = 0; a < arms; a++) {
+    const ang = r() * 6.283, y = h * (0.35 + 0.3 * r());
+    const out = [Math.cos(ang), 0.15, Math.sin(ang)];
+    const elbow = add([0, y, 0], mul(out, 0.6));
+    column([0, y, 0], norm(out), 0.6, 0.15, 2);
+    column(elbow, [0, 1, 0], h * (0.25 + 0.25 * r()), 0.15, q === 0 ? 4 : 2);
+  }
+  return m.done();
+}
+
+function boulder(seed, q, colour = [0.27, 0.26, 0.245], tile = -3, size = [1, 1, 1]) {
+  const r = rng(seed), m = new Mesh();
+  const n = q === 0 ? 7 : q === 1 ? 4 : 2;
+  const bumps = [];
+  for (let i = 0; i < 9; i++) bumps.push({ d: norm([r() - 0.5, r() - 0.5, r() - 0.5]), a: 0.12 + 0.25 * r() });
+  const squash = [(0.8 + 0.5 * r()) * size[0], (0.5 + 0.3 * r()) * size[1], (0.8 + 0.5 * r()) * size[2]];
+  const shape = (d) => {
+    let rad = 0.75;
+    // Flat cuts through a ball give the facets of broken rock.
+    for (const b of bumps) rad = Math.min(rad, (0.62 + b.a) / Math.max(0.2, dot(d, b.d) + 0.55));
+    return [d[0] * rad * squash[0], d[1] * rad * squash[1] + 0.1, d[2] * rad * squash[2]];
+  };
+  const faces = [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]], [[0, 1, 0], [0, 0, 1], [1, 0, 0]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]], [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [0, 1, 0], [1, 0, 0]]];
+  const col = colour;
+  for (const [w, a, b] of faces) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const pt = (x, y) => shape(norm(add(add(w, mul(a, (x / n) * 2 - 1)), mul(b, (y / n) * 2 - 1))));
+    const p00 = pt(i, j), p10 = pt(i + 1, j), p01 = pt(i, j + 1), p11 = pt(i + 1, j + 1);
+    for (const tri of [[p00, p10, p01], [p10, p11, p01]]) {
+      let nrm = norm(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0])));
+      if (dot(nrm, tri[0]) < 0) nrm = mul(nrm, -1);
+      for (const p of tri) m.push(p, norm(add(nrm, mul(norm(p), 0.35))), p[0], p[2], col, tile, 0, 0.6 + 0.4 * Math.min(1, Math.max(0, p[1] + 0.3)));
+    }
+  }
+  return m.done();
+}
+
+// ---------------------------------------------------------------------------
+// Small things lying on the ground near the eye: stones, fallen sticks, dead leaves.
+
+const PEBBLE_COLOURS = [[0.33, 0.31, 0.29], [0.42, 0.38, 0.32], [0.24, 0.23, 0.22]];
+/** A stone of unit size: round, flat or broken. Placed at a few centimetres to a few decimetres. */
+function pebble(variant, q) {
+  const size = [[1, 0.8, 1], [1.2, 0.45, 0.9], [0.9, 1, 0.8]][variant];
+  return boulder(9001 + variant * 31, q, PEBBLE_COLOURS[variant], -3, size);
+}
+/** A fallen stick about a metre long, lying along x, with a side branch or two. */
+function fallenStick(variant, q) {
+  const r = rng(7001 + variant * 13), m = new Mesh();
+  const sides = q === 0 ? 5 : 3;
+  const bark = mul([0.16, 0.12, 0.08], 0.8 + 0.4 * r());
+  const path = [];
+  for (let i = 0; i <= 5; i++) path.push({ p: [-0.5 + i * 0.2, 0.018 + 0.01 * Math.sin(i * 1.7 + variant), (r() - 0.5) * 0.06], r: 0.02 * (1 - 0.5 * i / 5) });
+  m.tube(path, sides, bark, -1, () => 0);
+  if (q < 2) for (let b = 0; b < 1 + variant % 2; b++) {
+    const from = path[1 + b * 2].p, a = (r() - 0.5) * 1.6;
+    m.tube([{ p: from, r: 0.011 }, { p: add(from, [0.25 * Math.cos(a), 0.02, 0.25 * Math.sin(a) + 0.1]), r: 0.005 }], 3, bark, -1, () => 0);
+  }
+  return m.done();
+}
+/** A drift of dead leaves on the ground, each curled a little, in browns, rust and ochre. */
+function leafLitter(variant, q) {
+  const r = rng(6001 + variant * 17), m = new Mesh();
+  const cols = [[0.42, 0.25, 0.1], [0.55, 0.36, 0.12], [0.36, 0.16, 0.08], [0.3, 0.24, 0.12], [0.6, 0.45, 0.18]];
+  const count = q === 0 ? 14 : q === 1 ? 7 : 3;
+  for (let i = 0; i < count; i++) {
+    const a = r() * 6.28, rad = 0.4 * Math.sqrt(r());
+    const base = [Math.cos(a) * rad, 0.008 + 0.012 * r(), Math.sin(a) * rad];
+    const turnA = r() * 6.28, size = 0.08 + 0.06 * r();
+    const along = [Math.cos(turnA) * size, 0.015 * (r() - 0.3), Math.sin(turnA) * size];
+    const across = mul(norm([-Math.sin(turnA), 0, Math.cos(turnA)]), size * 0.45);
+    m.card(sub(base, mul(along, 0.5)), across, along, 0, pick(r, cols), 0.05, 0.7 + 0.3 * r(), null, 0);
+  }
+  return m.done();
+}
+
+// Reef-building corals in the colours they show in clear, shallow water.
+const CORAL_COLOURS = [[0.75, 0.32, 0.16], [0.62, 0.22, 0.5], [0.82, 0.66, 0.24], [0.3, 0.58, 0.44], [0.85, 0.42, 0.48], [0.58, 0.5, 0.3]];
+const STAGHORN = {
+  height: 1.3, trunk: 0.35, girth: 0.07, levels: 3, children: [5, 3, 2], start: [0.3, 0.35, 0.4], angle: [0.75, 0.6, 0.55], ratio: [0.85, 0.65, 0.6],
+  lift: [0.1, 0.35, 0.3, 0.2], wobble: 0.35, lean: 0.3, shape: 'flat', heart: 0.6, crown: 0.6, sway: 0, taper: 0.5,
+  leaves: 0, leafLevel: 9, leafSize: 1, leafLift: 0, leafTile: 0, leaf: [0, 0, 0], barkTile: -7,
+};
+/** Coral: branching staghorn on two variants, a rounded brain coral mound on the third. */
+function coral(seed, variant, q) {
+  const r = rng(seed);
+  const col = CORAL_COLOURS[Math.floor(r() * CORAL_COLOURS.length)];
+  if (variant === 2) return boulder(seed, q, col, -7, [1.1, 0.55, 1.1]);
+  return tree({ ...STAGHORN, bark: col }, seed, q);
+}
+/** Sea fan: a flat lattice of thin branches in one plane, facing across the current. */
+function seaFan(seed, q) {
+  const r = rng(seed), m = new Mesh();
+  const col = CORAL_COLOURS[1 + Math.floor(r() * 2) * 3];
+  const plane = [Math.cos(r() * 6.28), 0, 0];
+  plane[2] = Math.sqrt(1 - plane[0] * plane[0]);
+  const branch = (start, dir, len, rad, level) => {
+    const segs = q === 0 ? 4 : 2;
+    const path = [{ p: start, r: rad }];
+    let p = start, d = dir;
+    for (let i = 1; i <= segs; i++) {
+      const bend = (r() - 0.5) * 0.4;
+      d = norm(add(mul(d, 1), mul(plane, bend)));
+      p = add(p, mul(d, len / segs));
+      path.push({ p, r: rad * (1 - 0.6 * (i / segs)) + 0.003 });
+    }
+    m.tube(path, 3, col, -7, (pt) => 2 + pt[1] * 0.08);
+    if (level >= (q === 0 ? 3 : 2)) return;
+    for (let c = 0; c < 2; c++) {
+      const side = c === 0 ? 1 : -1;
+      const nd = norm(add(d, mul(plane, side * (0.5 + 0.3 * r()))));
+      branch(path[segs - 1 - Math.floor(r() * 2)].p, nd, len * 0.7, rad * 0.65, level + 1);
+    }
+  };
+  branch([0, -0.05, 0], [0, 1, 0], 0.55, 0.03, 0);
+  return m.done();
+}
+
+const FISH_COLOURS = [[[0.55, 0.6, 0.65], [0.85, 0.88, 0.9]], [[0.7, 0.55, 0.1], [0.9, 0.8, 0.3]], [[0.75, 0.3, 0.1], [0.9, 0.85, 0.8]]];
+/** A small fish, nose along +x: a flattened body that narrows to a forked tail. The viewer swims it. */
+function fish(variant, q) {
+  const m = new Mesh();
+  const [back, belly] = FISH_COLOURS[variant % FISH_COLOURS.length];
+  const rings = q === 0 ? 8 : 4, sides = q === 0 ? 8 : 5;
+  const radius = (t) => 0.16 * Math.sin(Math.PI * Math.min(1, t * 1.15)) + 0.01;
+  const ring = (i) => {
+    const t = i / rings, x = 0.5 - t;
+    const out = [];
+    for (let k = 0; k <= sides; k++) {
+      const a = (k / sides) * Math.PI * 2;
+      const y = Math.cos(a) * radius(t) * 1.25, z = Math.sin(a) * radius(t) * 0.45;
+      out.push({ p: [x, y, z], n: norm([0, Math.cos(a), Math.sin(a) * 2.2]), col: Math.cos(a) > 0 ? back : belly });
+    }
+    return out;
+  };
+  for (let i = 0; i < rings; i++) {
+    const a = ring(i), b = ring(i + 1);
+    for (let k = 0; k < sides; k++) {
+      for (const v of [a[k], b[k], a[k + 1], a[k + 1], b[k], b[k + 1]]) m.push(v.p, v.n, 0, 0, v.col, -8, 0, 1);
+    }
+  }
+  const tail = [[-0.42, 0, 0], [-0.68, 0.17, 0], [-0.6, 0, 0], [-0.68, -0.17, 0]];
+  for (const tri of [[tail[0], tail[1], tail[2]], [tail[0], tail[2], tail[3]]]) for (const p of tri) m.push(p, [0, 0, 1], 0, 0, back, -8, 0, 1);
+  return m.done();
+}
+
+/** A tuft of single grass blades, each a narrow strip that tapers and bends. With sea set: seagrass, longer and laid by the current. */
+/**
+ * A tuft of blades. Each blade is folded along its midrib, so it has a ridge that
+ * catches light on one side and shades on the other, and it curves over as it grows.
+ */
+function blades(seed, q, flowers, sea = false, o = {}) {
+  const r = rng(seed), m = new Mesh();
+  const count = Math.round((flowers ? 5 : o.count ?? 30) * (q === 0 ? 1 : q === 1 ? 0.55 : 0.3));
+  const spread = o.spread ?? 0.2;
+  for (let b = 0; b < count; b++) {
+    const a = r() * 6.283, rad = spread * Math.sqrt(r());
+    const base = [Math.cos(a) * rad, -0.02, Math.sin(a) * rad];
+    const h = (flowers ? 0.42 : sea ? 0.55 : o.height ?? 0.3) * (0.55 + 0.75 * r());
+    const arch = (o.arch ?? 0.28) * (0.4 + 0.6 * r());
+    const lean = [Math.cos(a + r()) * arch, 1, Math.sin(a + r()) * arch];
+    const width = (flowers ? 0.004 : o.width ?? 0.012) * (0.8 + 0.4 * r());
+    const side = norm([Math.sin(a * 3.1 + b), 0, Math.cos(a * 3.1 + b)]);
+    const tone = 0.8 + 0.4 * r();
+    const dryTip = o.dryTip ?? 0;
+    const low = mul(sea ? [0.04, 0.1, 0.05] : o.low ?? [0.07, 0.115, 0.03], tone), high = mul(sea ? [0.1, 0.22, 0.09] : o.high ?? [0.15, 0.24, 0.06], tone);
+    const tip = [0.32, 0.28, 0.14];
+    const segs = q === 0 ? 4 : 2;
+    const fold = flowers ? 0 : 0.35;
+    let p = base, d = norm(lean);
+    for (let s2 = 0; s2 < segs; s2++) {
+      const t0 = s2 / segs, t1 = (s2 + 1) / segs;
+      const next = add(p, mul(d, h / segs));
+      const w0 = width * (1 - 0.8 * t0), w1 = width * (1 - 0.8 * t1);
+      const colAt = (t) => { const c = add(mul(low, 1 - t), mul(high, t)); return dryTip ? mix3(c, tip, Math.max(0, t - 0.6) * 2.5 * dryTip) : c; };
+      const c0 = colAt(t0), c1 = colAt(t1);
+      // The two halves of the blade, each tipped up from the midrib.
+      const face = norm(cross(side, d));
+      const ridge0 = add(p, mul(face, w0 * fold)), ridge1 = add(next, mul(face, w1 * fold));
+      for (const sgn of [-1, 1]) {
+        const e0 = add(p, mul(side, sgn * w0)), e1 = add(next, mul(side, sgn * w1));
+        const nrm = norm(add(add(face, mul(side, -sgn * fold * 1.6)), [0, 0.5, 0]));
+        const quad = [[e0, c0, t0], [ridge0, c0, t0], [e1, c1, t1], [ridge1, c1, t1]];
+        for (const i of [0, 1, 2, 1, 3, 2]) m.push(quad[i][0], nrm, 0, 0, quad[i][1], -2, (sea ? 2 + 0.35 : 0) + (o.stiff ?? 0.5) * quad[i][2] * quad[i][2], 0.4 + 0.6 * quad[i][2]);
+      }
+      p = next;
+      d = norm([d[0] + lean[0] * 0.35, d[1] - 0.14 * (o.droop ?? 1), d[2] + lean[2] * 0.35]);
+    }
+    if (o.heads && r() < o.heads && q < 2) {
+      // A seed head: a brown cylinder near the top of the stem (bulrush).
+      const top = p;
+      m.tube([{ p: add(top, mul(d, -0.28)), r: 0.018 }, { p: add(top, mul(d, -0.06)), r: 0.02 }, { p: top, r: 0.004 }], 5, [0.2, 0.12, 0.06], -1, () => 0.5);
+    }
+    if (flowers) {
+      const hue = r();
+      const petal = hue < 0.4 ? [0.85, 0.8, 0.2] : hue < 0.7 ? [0.85, 0.85, 0.82] : hue < 0.88 ? [0.5, 0.25, 0.7] : [0.8, 0.2, 0.2];
+      const s = 0.03 + 0.02 * r();
+      const up = norm(add(d, [0, 1, 0]));
+      const ax = mul(perp(up), s), ay = mul(cross(up, perp(up)), s);
+      const ring = 6;
+      for (let k = 0; k < ring; k++) {
+        const a0 = (k / ring) * 6.283, a1 = ((k + 1) / ring) * 6.283;
+        const e0 = add(add(p, mul(ax, Math.cos(a0))), mul(ay, Math.sin(a0))), e1 = add(add(p, mul(ax, Math.cos(a1))), mul(ay, Math.sin(a1)));
+        for (const v of [p, e0, e1]) m.push(v, up, 0, 0, petal, -2, 0.5, 1);
+      }
+    }
+  }
+  return m.done();
+}
+
+// ---------------------------------------------------------------------------
+// Sea life and small animals. Shapes are built from a few primitives: tubes,
+// ellipsoids, discs and flat strips.
+
+const pick = (r, list) => list[Math.floor(r() * list.length) % list.length];
+const mix3 = (a, b, t) => add(mul(a, 1 - t), mul(b, t));
+
+/** One flat triangle. Normals follow the winding; thin parts are lit from both sides. */
+function tri(m, a, b, c, col, tile, sway, shade = 1) {
+  const n = norm(cross(sub(b, a), sub(c, a)));
+  for (const p of [a, b, c]) m.push(p, n, 0, 0, typeof col === 'function' ? col(p) : col, tile, typeof sway === 'function' ? sway(p) : sway, typeof shade === 'function' ? shade(p) : shade);
+}
+/** An ellipsoid about c. Pass a function as colour or sway to vary them over the surface. */
+function ball(m, c, rad, col, tile, sway, rings = 4, sides = 6, shade = 1) {
+  const at = (i, k) => {
+    const th = (i / rings) * Math.PI, ph = (k / sides) * Math.PI * 2;
+    const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+    return { p: [c[0] + d[0] * rad[0], c[1] + d[1] * rad[1], c[2] + d[2] * rad[2]], n: norm([d[0] / rad[0], d[1] / rad[1], d[2] / rad[2]]) };
+  };
+  for (let i = 0; i < rings; i++) for (let k = 0; k < sides; k++) {
+    const a = at(i, k), b = at(i, k + 1), d = at(i + 1, k), e = at(i + 1, k + 1);
+    for (const v of [a, b, d, b, e, d]) {
+      m.push(v.p, v.n, 0, 0, typeof col === 'function' ? col(v.p, v.n) : col, tile, typeof sway === 'function' ? sway(v.p) : sway, typeof shade === 'function' ? shade(v.p) : shade);
+    }
+  }
+}
+/** A thick disc about c facing along axis, with a wavy rim. Coral tables and plates, leather coral. */
+function disc(m, c, axis, R, thick, col, tile, q, wave, sway = 0) {
+  const e1 = perp(axis), e2 = cross(axis, e1);
+  const sides = q === 0 ? 22 : q === 1 ? 12 : 7, rings = q === 0 ? 3 : q === 1 ? 2 : 1;
+  const point = (i, k, side) => {
+    const t = i / rings, a = (k / sides) * Math.PI * 2;
+    const rad = R * t * (1 + wave.lobe * Math.sin(a * wave.lobes + wave.phase) + 0.5 * wave.lobe * Math.sin(a * (wave.lobes * 2 + 1)));
+    const lift = wave.cup * t * t * R + wave.ruffle * t * t * Math.sin(a * wave.ruffles + wave.phase);
+    return add(add(add(c, mul(e1, Math.cos(a) * rad)), mul(e2, Math.sin(a) * rad)), mul(axis, lift + side * thick * 0.5 * (1 - 0.6 * t)));
+  };
+  const under = mul(col, 0.55);
+  for (let i = 0; i < rings; i++) for (let k = 0; k < sides; k++) {
+    tri(m, point(i, k, 1), point(i + 1, k, 1), point(i + 1, k + 1, 1), col, tile, sway);
+    if (i > 0) tri(m, point(i, k, 1), point(i + 1, k + 1, 1), point(i, k + 1, 1), col, tile, sway);
+    tri(m, point(i, k, -1), point(i + 1, k + 1, -1), point(i + 1, k, -1), under, tile, sway, 0.6);
+    if (i > 0) tri(m, point(i, k, -1), point(i, k + 1, -1), point(i + 1, k + 1, -1), under, tile, sway, 0.6);
+  }
+  for (let k = 0; k < sides; k++) {
+    const a = point(rings, k, 1), b = point(rings, k + 1, 1), d = point(rings, k, -1), e = point(rings, k + 1, -1);
+    tri(m, a, d, b, col, tile, sway); tri(m, b, d, e, col, tile, sway);
+  }
+}
+/** A flat strip that tapers at both ends and droops, with rippled edges: a kelp blade. */
+function ribbon(m, base, along, across, len, wide, segs, colA, colB, swayAt, ruffle, phase) {
+  const flat = norm(cross(along, across));
+  const rows = [];
+  let p = base, d = along;
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const w = wide * Math.max(0.12, Math.sin(Math.PI * Math.min(0.96, 0.1 + t)));
+    const wave = ruffle * Math.sin(t * len * 19 + phase) * Math.min(1, t * 3);
+    rows.push({ l: add(sub(p, mul(across, w)), mul(flat, wave)), c: p, r: add(add(p, mul(across, w)), mul(flat, -wave)), col: mix3(colA, colB, t), t });
+    p = add(p, mul(d, len / segs));
+    d = norm(add(d, [0, -0.1, 0]));
+  }
+  for (let i = 0; i < segs; i++) {
+    const a = rows[i], b = rows[i + 1];
+    for (const [x, y, z] of [[a.l, a.c, b.l], [a.c, b.c, b.l], [a.c, a.r, b.c], [a.r, b.r, b.c]]) {
+      const n = norm(cross(sub(y, x), sub(z, x)));
+      for (const v of [x, y, z]) {
+        const t = v === a.l || v === a.c || v === a.r ? a.t : b.t;
+        m.push(v, n, 0, 0, t === a.t ? a.col : b.col, -2, swayAt(v, t), 0.55 + 0.45 * t);
+      }
+    }
+  }
+}
+
+// Giant kelp: a holdfast gripping the rock, stipes that rise in a loose S,
+// a gas float at the base of every blade, and a canopy lying out at the top.
+const KELP_STIPE = [0.2, 0.13, 0.03], KELP_BLADE = [0.38, 0.23, 0.04], KELP_TIP = [0.52, 0.36, 0.08];
+const KELP_HEIGHT = 9;
+function kelp(seed, q) {
+  const r = rng(seed), m = new Mesh();
+  const reach = (y) => 2 + 1.5 * Math.pow(Math.max(0, y) / KELP_HEIGHT, 1.2);
+  if (q < 2) for (let k = 0; k < (q === 0 ? 9 : 5); k++) {
+    const a = (k / 9) * 6.283 + r(), out = 0.22 + 0.2 * r();
+    m.tube([{ p: [0, 0.14, 0], r: 0.035 }, { p: [Math.cos(a) * out * 0.5, 0.1, Math.sin(a) * out * 0.5], r: 0.022 }, { p: [Math.cos(a) * out, -0.04, Math.sin(a) * out], r: 0.01 }], 3, mul(KELP_STIPE, 0.8), -1, () => 2);
+  }
+  const stipes = q === 0 ? 5 : q === 1 ? 3 : 2;
+  for (let s = 0; s < stipes; s++) {
+    const a = r() * 6.283, len = KELP_HEIGHT * (0.62 + 0.4 * r());
+    const segs = q === 0 ? 10 : q === 1 ? 6 : 4;
+    const path = [];
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const bend = Math.sin(t * Math.PI * 1.4 + a) * 0.6 * t;
+      path.push({ p: [Math.cos(a) * (0.08 + bend), len * t, Math.sin(a) * (0.08 + bend)], r: 0.026 * (1 - 0.5 * t) + 0.006 });
+    }
+    m.tube(path, q === 0 ? 4 : 3, KELP_STIPE, -1, (pt) => reach(pt[1]));
+    const blades = q === 0 ? 20 : q === 1 ? 9 : 4;
+    const grow = q === 0 ? 1 : q === 1 ? 1.35 : 2;
+    for (let b = 0; b < blades; b++) {
+      const t = 0.1 + 0.9 * ((b + r() * 0.6) / blades);
+      const f = t * segs, i0 = Math.min(segs - 1, Math.floor(f)), u = f - i0;
+      const at = add(mul(path[i0].p, 1 - u), mul(path[i0 + 1].p, u));
+      const up = norm(sub(path[i0 + 1].p, path[i0].p));
+      const ang = b * 2.4 + r();
+      const out = [Math.cos(ang), 0, Math.sin(ang)];
+      const canopy = t > 0.86;
+      const along = norm(add(mul(up, canopy ? 0.15 : 0.95), mul(out, canopy ? 1 : 0.32)));
+      const across = norm(cross(along, cross(out, [0, 1, 0]).every((v) => v === 0) ? [1, 0, 0] : norm(cross(out, [0, 1, 0]))));
+      if (q === 0) ball(m, at, [0.04, 0.06, 0.04], [0.24, 0.17, 0.04], -1, reach(at[1]), 2, 4);
+      ribbon(m, at, along, across, (1.1 + 0.8 * r()) * grow, (0.045 + 0.03 * r()) * grow, q === 0 ? 8 : q === 1 ? 4 : 2,
+        mul(KELP_BLADE, 0.85 + 0.3 * r()), KELP_TIP, (v, tt) => reach(v[1]) + 0.25 * tt, q === 2 ? 0 : 0.03, r() * 6.28);
+    }
+  }
+  return m.done();
+}
+
+const TABLE_COLOURS = [[0.58, 0.44, 0.22], [0.42, 0.52, 0.3], [0.62, 0.46, 0.36], [0.55, 0.5, 0.3]];
+const REEF_COLOURS = [[0.8, 0.36, 0.24], [0.68, 0.26, 0.5], [0.85, 0.66, 0.2], [0.36, 0.62, 0.38], [0.88, 0.5, 0.56], [0.62, 0.5, 0.3], [0.52, 0.36, 0.68]];
+/** Table coral: a short trunk under one wide flat plate. */
+function tableCoral(seed, q) {
+  const r = rng(seed), m = new Mesh(), col = pick(r, TABLE_COLOURS);
+  const R = 0.8 + 0.5 * r(), h = 0.4 + 0.3 * r();
+  m.tube([{ p: [0, -0.05, 0], r: 0.13 }, { p: [0.04, h * 0.6, 0], r: 0.08 }, { p: [0, h, 0], r: 0.16 }], q === 0 ? 6 : 4, mul(col, 0.8), -7, () => 0);
+  disc(m, [0, h, 0], norm([(r() - 0.5) * 0.15, 1, (r() - 0.5) * 0.15]), R, 0.09, col, -7, q, { lobe: 0.09, lobes: 5 + Math.floor(r() * 3), phase: r() * 6, cup: 0.12, ruffle: 0.02, ruffles: 9 });
+  return m.done();
+}
+/** Plate coral: tilted plates stacked in a whorl, like lettuce. */
+function plateCoral(seed, q) {
+  const r = rng(seed), m = new Mesh(), col = pick(r, REEF_COLOURS);
+  const plates = q === 0 ? 7 : q === 1 ? 4 : 3;
+  for (let i = 0; i < plates; i++) {
+    const a = i * 2.4 + r(), y = 0.12 + 0.55 * (i / plates), out = 0.12 + 0.18 * r();
+    const c = [Math.cos(a) * out, y, Math.sin(a) * out];
+    const axis = norm([Math.cos(a) * 0.7, 1, Math.sin(a) * 0.7]);
+    disc(m, c, axis, 0.3 + 0.25 * r(), 0.04, mul(col, 0.85 + 0.3 * r()), -7, q, { lobe: 0.12, lobes: 3, phase: r() * 6, cup: 0.25, ruffle: 0.05, ruffles: 7 });
+  }
+  return m.done();
+}
+/** Pillar coral: upright columns with rounded tops. */
+function pillarCoral(seed, q) {
+  const r = rng(seed), m = new Mesh(), col = pick(r, [[0.55, 0.47, 0.3], [0.5, 0.42, 0.24], [0.6, 0.5, 0.36]]);
+  const count = q === 2 ? 3 : 5 + Math.floor(r() * 5);
+  for (let i = 0; i < count; i++) {
+    const a = r() * 6.28, d = 0.3 * Math.sqrt(r()), h = 0.5 + 1.3 * r(), rad = 0.07 + 0.06 * r();
+    const base = [Math.cos(a) * d, -0.05, Math.sin(a) * d];
+    const top = add(base, [(r() - 0.5) * 0.15, h, (r() - 0.5) * 0.15]);
+    m.tube([{ p: base, r: rad * 1.2 }, { p: mix3(base, top, 0.5), r: rad }, { p: top, r: rad * 0.95 }], q === 0 ? 7 : 4, col, -7, () => 0);
+    if (q < 2) ball(m, top, [rad * 0.95, rad * 0.8, rad * 0.95], col, -7, 0, 3, q === 0 ? 7 : 4);
+  }
+  return m.done();
+}
+/** Soft coral: a branching tree that bends with the swell, a ruffled leather coral, or a stand of sea whips. */
+function softCoral(seed, variant, q) {
+  const r = rng(seed), m = new Mesh();
+  if (variant === 0) {
+    const col = pick(r, [[0.75, 0.45, 0.55], [0.8, 0.6, 0.35], [0.55, 0.6, 0.75]]);
+    return tree({ ...STAGHORN, height: 0.9, girth: 0.09, children: [4, 3, 2], lift: [0.2, 0.4, 0.3, 0.2], marine: true, sway: 0.5, bark: col }, seed, q);
+  }
+  if (variant === 1) {
+    const col = pick(r, [[0.6, 0.55, 0.38], [0.5, 0.52, 0.35]]);
+    m.tube([{ p: [0, -0.05, 0], r: 0.14 }, { p: [0, 0.25, 0], r: 0.1 }], q === 0 ? 6 : 4, col, -7, () => 2);
+    disc(m, [0, 0.27, 0], [0, 1, 0], 0.45, 0.05, col, -7, q, { lobe: 0.05, lobes: 4, phase: r() * 6, cup: 0.1, ruffle: 0.12, ruffles: 11 }, 2.15);
+    return m.done();
+  }
+  const col = pick(r, [[0.7, 0.25, 0.12], [0.75, 0.65, 0.2], [0.55, 0.2, 0.45]]);
+  const whips = q === 0 ? 9 : q === 1 ? 5 : 3;
+  for (let i = 0; i < whips; i++) {
+    const a = r() * 6.28, len = 0.8 + 1.0 * r(), lean = 0.25 * r();
+    const path = [];
+    for (let k = 0; k <= 4; k++) { const t = k / 4; path.push({ p: [Math.cos(a) * (0.05 + lean * t * t), len * t, Math.sin(a) * (0.05 + lean * t * t)], r: 0.016 * (1 - 0.7 * t) + 0.003 }); }
+    m.tube(path, 3, col, -7, (pt) => 2 + 0.5 * pt[1]);
+  }
+  return m.done();
+}
+/** Sponges: an open barrel, a cluster of tubes, or a lumpy ball. */
+function sponge(seed, variant, q) {
+  const r = rng(seed), m = new Mesh();
+  const sides = q === 0 ? 10 : q === 1 ? 6 : 4;
+  if (variant === 0) {
+    const col = pick(r, [[0.45, 0.22, 0.16], [0.5, 0.3, 0.2]]), h = 0.7 + 0.5 * r();
+    const path = [];
+    for (let k = 0; k <= 5; k++) { const t = k / 5; path.push({ p: [0, h * t - 0.05, 0], r: 0.25 + 0.2 * t + 0.03 * Math.sin(t * 9) }); }
+    const ridges = (p) => mul(col, 0.8 + 0.3 * Math.abs(Math.sin(Math.atan2(p[2], p[0]) * 7)));
+    m.tube(path, sides, col, -3, () => 0, 1, ridges);
+    m.tube(path.map((s) => ({ p: s.p, r: s.r * 0.85 })), sides, mul(col, 0.5), -3, () => 0, 0.4);
+    return m.done();
+  }
+  if (variant === 1) {
+    const col = pick(r, [[0.5, 0.25, 0.55], [0.75, 0.6, 0.15], [0.3, 0.45, 0.6]]);
+    for (let i = 0; i < (q === 2 ? 3 : 6); i++) {
+      const a = r() * 6.28, d = 0.15 * r(), h = 0.5 + 0.8 * r();
+      const base = [Math.cos(a) * d, -0.05, Math.sin(a) * d], top = add(base, [Math.cos(a) * 0.15, h, Math.sin(a) * 0.15]);
+      m.tube([{ p: base, r: 0.06 }, { p: mix3(base, top, 0.5), r: 0.07 }, { p: top, r: 0.075 }], sides, col, -3, () => 0);
+      m.tube([{ p: base, r: 0.05 }, { p: top, r: 0.06 }], sides, mul(col, 0.35), -3, () => 0, 0.3);
+    }
+    return m.done();
+  }
+  const col = pick(r, [[0.75, 0.5, 0.12], [0.7, 0.3, 0.1]]);
+  const lumps = q === 0 ? 5 : 2;
+  for (let i = 0; i < lumps; i++) ball(m, [(r() - 0.5) * 0.3, 0.12 + 0.1 * r(), (r() - 0.5) * 0.3], [0.18 + 0.1 * r(), 0.14 + 0.08 * r(), 0.18 + 0.1 * r()], col, -3, 0, 4, sides);
+  return m.done();
+}
+/** Sea anemone: a short column, an oral disc, and a ring of swaying tentacles. */
+function anemone(seed, q) {
+  const r = rng(seed), m = new Mesh();
+  const [base, tip] = pick(r, [[[0.45, 0.2, 0.35], [0.85, 0.65, 0.75]], [[0.25, 0.45, 0.25], [0.7, 0.85, 0.55]], [[0.55, 0.35, 0.15], [0.9, 0.75, 0.4]]]);
+  m.tube([{ p: [0, -0.05, 0], r: 0.13 }, { p: [0, 0.14, 0], r: 0.11 }], q === 0 ? 8 : 5, mul(base, 0.7), -3, () => 0);
+  disc(m, [0, 0.14, 0], [0, 1, 0], 0.11, 0.01, base, -3, q, { lobe: 0, lobes: 1, phase: 0, cup: 0, ruffle: 0, ruffles: 1 });
+  const count = q === 0 ? 48 : q === 1 ? 18 : 8;
+  for (let i = 0; i < count; i++) {
+    const a = i * 2.4, ring = 0.04 + 0.07 * ((i % 5) / 5), len = 0.16 + 0.1 * r();
+    const s0 = [Math.cos(a) * ring, 0.14, Math.sin(a) * ring];
+    const out = norm([Math.cos(a) * (0.5 + ring * 6), 1, Math.sin(a) * (0.5 + ring * 6)]);
+    const path = [{ p: s0, r: 0.012 }, { p: add(s0, mul(out, len * 0.5)), r: 0.01 }, { p: add(add(s0, mul(out, len)), [0, -0.02, 0]), r: 0.004 }];
+    m.tube(path, 3, base, -2, (pt) => 2 + 0.6 * Math.max(0, pt[1] - 0.14) * 5, 1, (p, t) => mix3(base, tip, t));
+  }
+  return m.done();
+}
+/** Giant tube worms at a vent: white tubes with red plumes. */
+function tubeWorms(seed, q) {
+  const r = rng(seed), m = new Mesh();
+  const count = q === 0 ? 22 : q === 1 ? 10 : 5;
+  for (let i = 0; i < count; i++) {
+    const a = r() * 6.28, d = 0.35 * Math.sqrt(r()), h = 0.4 + 1.1 * r(), lean = 0.2 * r();
+    const base = [Math.cos(a) * d, -0.05, Math.sin(a) * d];
+    const mid = add(base, [Math.cos(a) * lean * 0.4, h * 0.5, Math.sin(a) * lean * 0.4]);
+    const top = add(base, [Math.cos(a) * lean, h, Math.sin(a) * lean]);
+    m.tube([{ p: base, r: 0.03 }, { p: mid, r: 0.028 }, { p: top, r: 0.026 }], q === 0 ? 5 : 3, [0.72, 0.7, 0.63], -1, (pt) => 2 + 0.1 * pt[1]);
+    ball(m, add(top, [0, 0.05, 0]), [0.035, 0.08, 0.035], [0.72, 0.06, 0.05], -2, (pt) => 2 + 0.1 * pt[1] + 0.15, 3, q === 0 ? 5 : 3);
+  }
+  return m.done();
+}
+/** Height of each chimney's mouth, so the viewer can put smoke and light there. */
+export const VENT_TOP = [7, 3.2, 5];
+/** A hydrothermal vent chimney: a rough column of sulphide with rusty bands and a hot mouth. */
+function ventChimney(seed, variant, q) {
+  const r = rng(seed), m = new Mesh();
+  const H = VENT_TOP[variant], sides = q === 0 ? 8 : q === 1 ? 5 : 4;
+  const rust = (p) => {
+    const band = 0.5 + 0.5 * Math.sin(p[1] * 3.1 + Math.sin(p[0] * 9) * 1.5);
+    return mix3([0.06, 0.055, 0.05], [0.28, 0.14, 0.06], band * band * 0.8);
+  };
+  const column = (base, h, rad, segs) => {
+    const path = [];
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      path.push({ p: add(base, [Math.sin(t * 5 + seed) * 0.12 * t, h * t, Math.cos(t * 4 + seed) * 0.12 * t]), r: rad * (1 - 0.55 * t) * (0.85 + 0.3 * r()) });
+    }
+    m.tube(path, sides, [0.08, 0.07, 0.06], -3, () => 0, 1, rust);
+    const top = path[segs].p;
+    disc(m, add(top, [0, 0.02, 0]), [0, 1, 0], path[segs].r * 0.8, 0.02, [1.0, 0.42, 0.1], -10, 2, { lobe: 0, lobes: 1, phase: 0, cup: 0, ruffle: 0, ruffles: 1 }, 0);
+    return top;
+  };
+  column([0, -0.3, 0], H + 0.3, variant === 1 ? 0.9 : 0.7, q === 0 ? 9 : 5);
+  // Smaller spires around the main one.
+  const spires = variant === 2 ? 5 : variant === 1 ? 3 : 2;
+  for (let i = 0; i < (q === 2 ? 1 : spires); i++) {
+    const a = r() * 6.28, d = 0.6 + 0.6 * r();
+    column([Math.cos(a) * d, -0.2, Math.sin(a) * d], H * (0.3 + 0.4 * r()), 0.3 + 0.2 * r(), q === 0 ? 5 : 3);
+  }
+  // Glowing seams near the base, where hot fluid seeps through the crust.
+  if (q === 0) for (let i = 0; i < 6; i++) {
+    const a = r() * 6.28, y = 0.2 + H * 0.3 * r();
+    ball(m, [Math.cos(a) * 0.62, y, Math.sin(a) * 0.62], [0.06, 0.1, 0.06], [1.0, 0.35, 0.08], -10, 0, 3, 4, 0.5);
+  }
+  return m.done();
+}
+/** One puff of vent smoke: a lumpy ball. The viewer sends a stream of them up from each mouth. */
+function ventSmoke(variant, q) {
+  const r = rng(variant * 7 + 3), m = new Mesh();
+  const col = variant === 2 ? [0.45, 0.45, 0.42] : [0.03, 0.028, 0.03];
+  const lumps = [];
+  for (let i = 0; i < 7; i++) lumps.push({ d: norm([r() - 0.5, r() - 0.5, r() - 0.5]), a: 0.15 + 0.2 * r() });
+  const rings = q === 0 ? 5 : 3, sides = q === 0 ? 8 : 5;
+  const at = (i, k) => {
+    const th = (i / rings) * Math.PI, ph = (k / sides) * Math.PI * 2;
+    const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+    let rad = 0.8;
+    for (const l of lumps) rad += l.a * Math.max(0, dot(d, l.d));
+    return { p: mul(d, rad), n: d };
+  };
+  for (let i = 0; i < rings; i++) for (let k = 0; k < sides; k++) {
+    const a = at(i, k), b = at(i, k + 1), c = at(i + 1, k), e = at(i + 1, k + 1);
+    for (const v of [a, b, c, b, e, c]) m.push(v.p, v.n, 0, 0, col, -9, 0, 1);
+  }
+  return m.done();
+}
+/** Jellyfish: a bell over trailing tentacles. The bell pulses; the deep kind glows. */
+function jellyfish(variant, q) {
+  const r = rng(variant * 31 + 5), m = new Mesh();
+  const glow = variant === 2;
+  const tile = glow ? -16 : -13;
+  const col = [[0.6, 0.64, 0.75], [0.75, 0.38, 0.14], [0.25, 0.65, 1.0]][variant];
+  const sides = q === 0 ? 12 : 7;
+  const bell = [];
+  for (let i = 0; i <= 5; i++) { const t = i / 5; bell.push({ p: [0, 0.26 * Math.sin(t * Math.PI / 2) , 0], r: 0.32 * Math.cos(t * Math.PI / 2) + 0.002 }); }
+  m.tube(bell, sides, col, tile, () => 1, glow ? 0.6 : 1);
+  if (q < 2) m.tube(bell.map((s) => ({ p: [0, s.p[1] - 0.04, 0], r: s.r * 0.7 })), sides, mul(col, 0.7), tile, () => 1, glow ? 0.9 : 0.6);
+  const tentacles = q === 0 ? 14 : 6;
+  for (let i = 0; i < tentacles; i++) {
+    const a = (i / tentacles) * 6.28, len = (variant === 1 ? 1.8 : 0.9) * (0.7 + 0.5 * r());
+    const s0 = [Math.cos(a) * 0.3, 0.01, Math.sin(a) * 0.3];
+    const path = [];
+    for (let k = 0; k <= 4; k++) { const t = k / 4; path.push({ p: add(s0, [-Math.cos(a) * 0.08 * t, -len * t, -Math.sin(a) * 0.08 * t]), r: 0.006 }); }
+    m.tube(path, 3, mul(col, 1.1), tile, (p) => 2 + Math.min(1, -p[1] / len), glow ? 0.8 : 1);
+  }
+  if (variant !== 2 && q === 0) for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * 6.28 + 0.4;
+    const path = [];
+    for (let k = 0; k <= 4; k++) { const t = k / 4; path.push({ p: [Math.cos(a) * 0.05 * (1 + t), -0.7 * t, Math.sin(a) * 0.05 * (1 + t)], r: 0.03 * (1 - 0.6 * t) }); }
+    m.tube(path, 4, mul(col, 1.15), tile, (p) => 2 + Math.min(1, -p[1] / 0.7));
+  }
+  return m.done();
+}
+/** A crab, facing +z so that it walks sideways along x. Legs are marked to move. */
+function crab(variant, q) {
+  const m = new Mesh();
+  const col = [[0.62, 0.16, 0.08], [0.58, 0.47, 0.32], [0.82, 0.8, 0.74]][variant];
+  ball(m, [0, 0.09, 0], [0.12, 0.05, 0.09], (p) => mul(col, 0.8 + 0.3 * Math.max(0, p[1] - 0.07) * 15), -12, 0, q === 0 ? 4 : 3, q === 0 ? 8 : 5);
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 4; i++) {
+      const z = -0.06 + 0.035 * i;
+      m.tube([{ p: [side * 0.1, 0.08, z], r: 0.014 }, { p: [side * 0.2, 0.14, z * 1.4], r: 0.011 }, { p: [side * 0.28, 0.0, z * 1.8], r: 0.006 }], 3, mul(col, 0.9), -12, (p) => (Math.abs(p[0]) > 0.12 ? 1 : 0));
+    }
+    // Claws reach forward.
+    const elbow = [side * 0.12, 0.12, 0.14], hand = [side * 0.08, 0.1, 0.22];
+    m.tube([{ p: [side * 0.07, 0.09, 0.07], r: 0.015 }, { p: elbow, r: 0.014 }, { p: hand, r: 0.02 }], 3, col, -12, () => 0);
+    ball(m, add(hand, [0, 0, 0.03]), [0.03, 0.022, 0.04], mul(col, 1.1), -12, 0, 3, 4);
+    if (q === 0) ball(m, [side * 0.03, 0.15, 0.08], [0.008, 0.02, 0.008], [0.05, 0.05, 0.05], -12, 0, 2, 4);
+  }
+  return m.done();
+}
+/** A fish body, nose along +x, with colour painted by position. Used for reef and deep fish. */
+function fishBody(m, q, len, tall, thick, colOf, tile = -8) {
+  const rings = q === 0 ? 9 : 5, sides = q === 0 ? 8 : 5;
+  const radius = (t) => Math.sin(Math.PI * Math.min(1, t * 1.12)) + 0.03;
+  const ring = (i) => {
+    const t = i / rings, x = len * (0.5 - t), out = [];
+    for (let k = 0; k <= sides; k++) {
+      const a = (k / sides) * Math.PI * 2;
+      const p = [x, Math.cos(a) * radius(t) * tall, Math.sin(a) * radius(t) * thick];
+      out.push({ p, n: norm([0, Math.cos(a) / tall, Math.sin(a) / thick]) });
+    }
+    return out;
+  };
+  for (let i = 0; i < rings; i++) {
+    const a = ring(i), b = ring(i + 1);
+    for (let k = 0; k < sides; k++) for (const v of [a[k], b[k], a[k + 1], a[k + 1], b[k], b[k + 1]]) m.push(v.p, v.n, 0, 0, colOf(v.p), tile, 0, 1);
+  }
+}
+const REEF_FISH = [
+  // Blue tang: deep blue with a yellow tail.
+  { len: 1, tall: 0.24, thick: 0.07, col: (p) => (p[0] < -0.38 ? [0.85, 0.7, 0.1] : p[1] > 0.12 ? [0.04, 0.06, 0.15] : [0.08, 0.22, 0.75]), tail: [0.85, 0.7, 0.1] },
+  // Clownfish: orange with three white bands edged in black.
+  { len: 1, tall: 0.2, thick: 0.1, col: (p) => { const bands = [0.28, 0.02, -0.28]; for (const b of bands) { const d = Math.abs(p[0] - b); if (d < 0.05) return [0.92, 0.92, 0.9]; if (d < 0.07) return [0.03, 0.03, 0.03]; } return [0.95, 0.38, 0.05]; }, tail: [0.95, 0.38, 0.05] },
+  // Butterflyfish: round and yellow with a dark band through the eye.
+  { len: 0.9, tall: 0.32, thick: 0.06, col: (p) => (Math.abs(p[0] - 0.3) < 0.04 ? [0.05, 0.04, 0.04] : p[1] < -0.05 ? [0.9, 0.88, 0.8] : [0.95, 0.8, 0.1]), tail: [0.95, 0.8, 0.1] },
+];
+function reefFish(variant, q) {
+  const m = new Mesh(), f = REEF_FISH[variant];
+  fishBody(m, q, f.len, f.tall, f.thick, f.col);
+  const x = -f.len * 0.45;
+  tri(m, [x, 0, 0], [x - 0.22, f.tall * 0.8, 0], [x - 0.18, 0, 0], f.tail, -8, 0);
+  tri(m, [x, 0, 0], [x - 0.18, 0, 0], [x - 0.22, -f.tall * 0.8, 0], f.tail, -8, 0);
+  // Dorsal fin.
+  tri(m, [0.15, f.tall * 0.9, 0], [-0.3, f.tall * 0.7, 0], [-0.1, f.tall * 1.45, 0], f.col([0, f.tall, 0]), -8, 0);
+  return m.done();
+}
+/** A sea turtle: domed shell, head, and flippers marked to stroke. */
+function turtle(variant, q) {
+  const m = new Mesh();
+  const shell = variant === 1 ? [0.33, 0.26, 0.14] : [0.26, 0.28, 0.15];
+  const plates = (p) => mul(shell, 0.75 + 0.35 * Math.abs(Math.sin(p[0] * 14) * Math.sin(p[2] * 14)) + (p[1] < 0 ? 0.6 : 0));
+  ball(m, [0, 0, 0], [0.5, 0.17, 0.38], plates, -8, 0, q === 0 ? 5 : 3, q === 0 ? 10 : 6);
+  ball(m, [0.6, 0.02, 0], [0.13, 0.08, 0.09], [0.42, 0.4, 0.3], -8, 0, 3, q === 0 ? 6 : 4);
+  const skin = [0.4, 0.38, 0.28];
+  for (const s of [-1, 1]) {
+    tri(m, [0.3, -0.02, s * 0.3], [0.15, -0.04, s * 0.95], [0.0, -0.02, s * 0.35], skin, -8, (p) => Math.abs(p[2]) > 0.5 ? 1 : 0.2);
+    tri(m, [-0.35, -0.03, s * 0.2], [-0.55, -0.04, s * 0.45], [-0.45, -0.03, s * 0.12], skin, -8, (p) => Math.abs(p[2]) > 0.3 ? 0.6 : 0);
+  }
+  return m.done();
+}
+const BIRDS = [
+  { body: [0.92, 0.92, 0.9], wing: [0.6, 0.62, 0.66], tip: [0.05, 0.05, 0.05] },
+  { body: [0.05, 0.05, 0.06], wing: [0.06, 0.06, 0.07], tip: [0.04, 0.04, 0.05] },
+  { body: [0.4, 0.28, 0.16], wing: [0.34, 0.24, 0.14], tip: [0.15, 0.1, 0.06] },
+];
+/** A bird in flight, nose along +x. Wing vertices carry their reach for the wingbeat. */
+function bird(variant, q) {
+  const m = new Mesh(), b = BIRDS[variant];
+  ball(m, [0, 0, 0], [0.24, 0.06, 0.065], (p) => (p[1] < -0.02 && variant === 2 ? [0.7, 0.62, 0.5] : b.body), -11, 0, 3, q === 0 ? 6 : 4);
+  ball(m, [0.25, 0.03, 0], [0.06, 0.05, 0.05], b.body, -11, 0, 3, 4);
+  tri(m, [0.3, 0.03, -0.012], [0.38, 0.02, 0], [0.3, 0.03, 0.012], [0.8, 0.6, 0.15], -11, 0);
+  tri(m, [-0.2, 0, 0], [-0.38, 0.01, -0.09], [-0.38, 0.01, 0.09], b.wing, -11, 0);
+  for (const s of [-1, 1]) {
+    const root0 = [0.1, 0.01, s * 0.05], root1 = [-0.08, 0.01, s * 0.05];
+    const mid0 = [0.08, 0.02, s * 0.42], mid1 = [-0.1, 0.02, s * 0.42];
+    const tip = [-0.12, 0.0, s * 0.82];
+    const reach = (p) => Math.min(1, Math.abs(p[2]) / 0.82) + 0.001;
+    tri(m, root0, mid0, root1, b.wing, -11, reach);
+    tri(m, root1, mid0, mid1, b.wing, -11, reach);
+    tri(m, mid0, tip, mid1, b.tip, -11, reach);
+  }
+  return m.done();
+}
+/** A butterfly: two pairs of coloured wings on a thin body. */
+function butterfly(variant, q) {
+  const m = new Mesh();
+  const [inner, edge] = [[[0.95, 0.45, 0.05], [0.05, 0.03, 0.02]], [[0.1, 0.35, 0.95], [0.05, 0.08, 0.2]], [[0.95, 0.92, 0.6], [0.6, 0.55, 0.25]]][variant];
+  m.tube([{ p: [0.025, 0, 0], r: 0.004 }, { p: [-0.025, 0, 0], r: 0.003 }], 3, [0.05, 0.04, 0.03], -14, () => 0);
+  for (const s of [-1, 1]) {
+    const reach = (p) => (Math.abs(p[2]) > 0.002 ? 1 : 0);
+    const c = (p) => (Math.abs(p[2]) > 0.045 ? edge : inner);
+    tri(m, [0.01, 0, s * 0.003], [0.04, 0.005, s * 0.05], [0.0, 0.005, s * 0.065], c, -14, reach);
+    tri(m, [0.01, 0, s * 0.003], [0.0, 0.005, s * 0.065], [-0.012, 0, s * 0.02], c, -14, reach);
+    tri(m, [-0.005, 0, s * 0.003], [-0.008, 0.002, s * 0.045], [-0.035, 0, s * 0.035], c, -14, reach);
+  }
+  return m.done();
+}
+/** A dragonfly: a long bright abdomen and four clear wings held flat. */
+function dragonfly(variant, q) {
+  const m = new Mesh();
+  const col = [[0.1, 0.4, 0.8], [0.15, 0.6, 0.2], [0.75, 0.12, 0.08]][variant];
+  m.tube([{ p: [0.03, 0, 0], r: 0.008 }, { p: [0.0, 0, 0], r: 0.007 }, { p: [-0.07, 0, 0], r: 0.003 }], 4, col, -14, () => 0);
+  ball(m, [0.038, 0.002, 0], [0.008, 0.008, 0.01], [0.15, 0.2, 0.25], -14, 0, 2, 4);
+  const wing = [0.7, 0.75, 0.8];
+  for (const s of [-1, 1]) for (const x of [0.018, 0.0]) {
+    tri(m, [x + 0.006, 0.004, s * 0.004], [x + 0.004, 0.004, s * 0.065], [x - 0.008, 0.004, s * 0.06], wing, -14, (p) => (Math.abs(p[2]) > 0.005 ? 1 : 0));
+    tri(m, [x + 0.006, 0.004, s * 0.004], [x - 0.008, 0.004, s * 0.06], [x - 0.008, 0.004, s * 0.004], wing, -14, (p) => (Math.abs(p[2]) > 0.005 ? 1 : 0));
+  }
+  return m.done();
+}
+/** Close beetles use tile -25. A positive sway value encodes a foot
+ * number and the fraction of its displacement carried by this ring. */
+function closeBeetle(variant) {
+  const m = new Mesh();
+  const dark = [0.021, 0.014, 0.012], leg = [0.065, 0.035, 0.019];
+  const pigment = [[0.025, 0.032, 0.044], [0.035, 0.235, 0.097], [0.56, 0.055, 0.024]][variant];
+  const shell = ([x, y, z]) => {
+    const spot = variant === 2 && Math.sin(x * 300) * Math.sin(z * 300) > 0.5;
+    return spot ? dark : mul(pigment, Math.min(1, y * 35));
+  };
+  ball(m, [-0.008, 0.019, 0], [0.033, 0.014, 0.024], dark, -25, 0, 6, 14);
+  ball(m, [0.022, 0.022, 0], [0.015, 0.015, 0.021], mul(pigment, 0.47), -25, 0, 9, 18);
+  ball(m, [0.039, 0.018, 0], [0.011, 0.01, 0.013], dark, -25, 0, 7, 14);
+  // Cut a shallow groove along the centre of the two wing covers.
+  const cover = m.v.length;
+  ball(m, [-0.011, 0.023, 0], [0.032, 0.018, 0.026], shell, -25, 0, 18, 48);
+  for (let j = cover; j < m.v.length; j += VERTEX_FLOATS) {
+    const z = m.v[j + 2];
+    m.v[j + 1] -= 0.002 * Math.exp(-((z / 0.0014) ** 2));
+    m.v[j + 6] = m.v[j] + 0.011;
+    m.v[j + 7] = z;
+    m.v[j + 13] = 0.95;
+  }
+  for (const s of [-1, 1]) {
+    ball(m, [0.041, 0.022, s * 0.0105], [0.004, 0.004, 0.003], [0.009, 0.007, 0.005], -25, 0, 5, 9);
+    m.tube([{ p: [0.043, 0.02, s * 0.007], r: 0.0016 }, { p: [0.054, 0.027, s * 0.015], r: 0.001 },
+      { p: [0.066, 0.024, s * 0.026], r: 0.0007 }, { p: [0.071, 0.021, s * 0.029], r: 0.0014 }], 5, leg, -25, () => 0);
+    m.tube([{ p: [0.045, 0.015, s * 0.006], r: 0.003 }, { p: [0.054, 0.014, s * 0.004], r: 0.0006 }], 5, dark, -25, () => 0);
+  }
+  for (let i = 0; i < 6; i++) {
+    const [x, z] = footRest(i);
+    const joints = [
+      { p: [x * 0.46 + 0.006, 0.016, z * 0.22], r: 0.0036 },
+      { p: [x * 0.63, 0.014, z * 0.53], r: 0.003 },
+      { p: [x * 0.89, 0.025, z * 0.78], r: 0.0026 },
+      { p: [x, 0.003, z * 0.93], r: 0.0016 },
+      { p: [x, 0.001, z], r: 0.0013 },
+    ];
+    const start = m.v.length;
+    m.tube(joints, 6, leg, -25, () => 0);
+    for (let j = start; j < m.v.length; j += VERTEX_FLOATS) {
+      const weight = [0, 0.16, 0.47, 1, 1][Math.round(m.v[j + 7] / 0.7)];
+      m.v[j + 12] = 2 * (i + 1) + weight;
+      m.v[j + 6] = x;
+      m.v[j + 7] = z;
+    }
+  }
+  return m.done();
+}
+
+/** A beetle, nose along +x, with six legs marked to move. */
+function beetle(variant, q) {
+  if (q === 0) return closeBeetle(variant);
+  const m = new Mesh();
+  const shell = variant === 2 ? (p) => (Math.sin(p[0] * 300) * Math.sin(p[2] * 300) > 0.6 ? [0.02, 0.02, 0.02] : [0.75, 0.08, 0.04]) : [[0.03, 0.03, 0.035], [0.06, 0.3, 0.12]][variant];
+  ball(m, [0, 0.022, 0], [0.035, 0.018, 0.025], shell, -12, 0, 3, 7);
+  ball(m, [0.04, 0.018, 0], [0.012, 0.01, 0.012], [0.03, 0.03, 0.03], -12, 0, 2, 4);
+  for (const s of [-1, 1]) for (const x of [0.02, 0.0, -0.02]) {
+    m.tube([{ p: [x, 0.015, s * 0.02], r: 0.003 }, { p: [x + 0.004, 0.022, s * 0.038], r: 0.0025 }, { p: [x + 0.008, 0.0, s * 0.05], r: 0.002 }], 3, [0.03, 0.03, 0.03], -12, (p) => (Math.abs(p[2]) > 0.025 ? 1 : 0));
+  }
+  return m.done();
+}
+/** Deep sea fish with lights of their own: an anglerfish, a lanternfish, a dragonfish. */
+function deepFish(variant, q) {
+  const m = new Mesh();
+  const lure = [0.35, 0.95, 1.0];
+  if (variant === 0) {
+    ball(m, [0, 0, 0], [0.3, 0.24, 0.2], [0.05, 0.04, 0.04], -8, 0, q === 0 ? 5 : 3, q === 0 ? 8 : 5);
+    tri(m, [0.28, -0.02, -0.16], [0.4, -0.15, 0], [0.28, -0.02, 0.16], [0.12, 0.05, 0.05], -8, 0);
+    tri(m, [-0.25, 0, 0], [-0.48, 0.16, 0], [-0.48, -0.16, 0], [0.04, 0.035, 0.035], -8, 0);
+    m.tube([{ p: [0.15, 0.22, 0], r: 0.008 }, { p: [0.32, 0.4, 0], r: 0.006 }, { p: [0.46, 0.34, 0], r: 0.005 }], 3, [0.06, 0.05, 0.05], -8, () => 0);
+    ball(m, [0.47, 0.32, 0], [0.035, 0.035, 0.035], lure, -17, 0, 3, 5, 2.5);
+    return m.done();
+  }
+  if (variant === 1) {
+    fishBody(m, q, 0.8, 0.13, 0.07, (p) => (p[1] > 0.04 ? [0.08, 0.09, 0.12] : [0.4, 0.42, 0.45]));
+    tri(m, [-0.34, 0, 0], [-0.5, 0.12, 0], [-0.5, -0.12, 0], [0.1, 0.1, 0.12], -8, 0);
+    if (q === 0) for (let i = 0; i < 7; i++) ball(m, [0.3 - i * 0.09, -0.08, 0.04], [0.012, 0.012, 0.012], lure, -17, 0, 2, 4, 1.5);
+    return m.done();
+  }
+  fishBody(m, q, 1.6, 0.09, 0.06, () => [0.03, 0.03, 0.04]);
+  m.tube([{ p: [0.7, -0.08, 0], r: 0.005 }, { p: [0.72, -0.3, 0], r: 0.004 }], 3, [0.05, 0.05, 0.05], -8, () => 0);
+  ball(m, [0.72, -0.32, 0], [0.025, 0.025, 0.025], [1.0, 0.35, 0.3], -17, 0, 2, 4, 2);
+  if (q === 0) for (let i = 0; i < 9; i++) ball(m, [0.6 - i * 0.14, -0.06, 0.04], [0.01, 0.01, 0.01], lure, -17, 0, 2, 4, 1.2);
+  return m.done();
+}
+/** On the sea floor: a sea star, a brittle star, or an urchin. */
+function seaStar(variant, q) {
+  const r = rng(variant * 13 + 1), m = new Mesh();
+  if (variant === 2) {
+    const col = [0.15, 0.05, 0.12];
+    ball(m, [0, 0.05, 0], [0.07, 0.05, 0.07], col, -3, 0, 3, 6);
+    if (q === 0) for (let i = 0; i < 40; i++) {
+      const d = norm([r() - 0.5, r() * 0.8, r() - 0.5]);
+      m.tube([{ p: add([0, 0.05, 0], mul(d, 0.06)), r: 0.004 }, { p: add([0, 0.05, 0], mul(d, 0.17)), r: 0.001 }], 3, col, -1, () => 0);
+    }
+    return m.done();
+  }
+  const col = variant === 0 ? pick(r, [[0.85, 0.35, 0.1], [0.5, 0.15, 0.45]]) : [0.45, 0.38, 0.32];
+  const thin = variant === 1;
+  ball(m, [0, 0.02, 0], thin ? [0.04, 0.015, 0.04] : [0.06, 0.03, 0.06], col, -3, 0, 3, 6);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * 6.28, len = thin ? 0.3 : 0.16, path = [];
+    for (let k = 0; k <= 3; k++) {
+      const t = k / 3, curl = thin ? Math.sin(t * 2.5 + i) * 0.4 : 0;
+      path.push({ p: [Math.cos(a + curl * t) * len * t, 0.02 - 0.01 * t, Math.sin(a + curl * t) * len * t], r: (thin ? 0.008 : 0.032) * (1 - 0.75 * t) + 0.002 });
+    }
+    m.tube(path, q === 0 ? 4 : 3, col, -3, () => 0);
+  }
+  return m.done();
+}
+/** A firefly: a small beetle in flight with a lit tail. */
+function firefly(q) {
+  const m = new Mesh();
+  m.tube([{ p: [0.008, 0, 0], r: 0.003 }, { p: [-0.004, 0, 0], r: 0.0035 }], 3, [0.06, 0.05, 0.04], -14, () => 0);
+  ball(m, [-0.008, -0.001, 0], [0.006, 0.004, 0.004], [0.75, 1.0, 0.25], -18, 0, 2, 4, 3);
+  for (const s of [-1, 1]) tri(m, [0.004, 0.002, s * 0.002], [0.0, 0.003, s * 0.014], [-0.006, 0.002, s * 0.003], [0.3, 0.28, 0.25], -14, (p) => (Math.abs(p[2]) > 0.003 ? 1 : 0));
+  return m.done();
+}
+
+/** The model for one kind, variant and level of detail (0 near, 1 middle, 2 far). */
+export function buildPlant(kind, variant, q) {
+  const seed = kind * 7919 + variant * 104729 + 17;
+  if (TREES[kind]) return tree(TREES[kind], seed, q);
+  if (kind === 3) return palm(seed, q);
+  if (kind === 9) return cactus(seed, q);
+  if (kind === 11) return boulder(seed, q);
+  if (kind === 15) return blades(seed, q, false);
+  if (kind === 12) return blades(seed, q, false, false, { count: 26, spread: 0.35, height: 1.9, width: 0.011, arch: 0.08, stiff: 0.25, droop: 0.15, low: [0.1, 0.13, 0.05], high: [0.22, 0.27, 0.1], heads: 0.35 });
+  if (kind === 14) return blades(seed, q, false, false, { count: 46, spread: 0.12, height: 0.62, width: 0.007, arch: 0.65, droop: 1.6, low: [0.18, 0.17, 0.07], high: [0.33, 0.3, 0.14], dryTip: 0.8 });
+  if (kind === 17) return blades(seed, q, true);
+  if (kind === 19) return coral(seed, variant, q);
+  if (kind === 20) return blades(seed, q, false, true);
+  if (kind === 21) return seaFan(seed, q);
+  if (kind === 22) return fish(variant, q);
+  if (kind === 18) return kelp(seed, q);
+  const build = {
+    23: () => tableCoral(seed, q), 24: () => plateCoral(seed, q), 25: () => pillarCoral(seed, q), 26: () => softCoral(seed, variant, q),
+    27: () => sponge(seed, variant, q), 28: () => anemone(seed, q), 29: () => tubeWorms(seed, q), 30: () => ventChimney(seed, variant, q),
+    31: () => ventSmoke(variant, q), 32: () => jellyfish(variant, q), 33: () => crab(variant, q), 34: () => reefFish(variant, q),
+    35: () => turtle(variant, q), 36: () => bird(variant, q), 37: () => butterfly(variant, q), 38: () => dragonfly(variant, q),
+    39: () => beetle(variant, q), 40: () => deepFish(variant, q), 41: () => seaStar(variant, q), 42: () => firefly(q),
+    43: () => pebble(variant, q), 44: () => fallenStick(variant, q), 45: () => leafLitter(variant, q),
+  }[kind];
+  return build ? build() : clump(CLUMPS[kind], seed, q);
+}
+
+// ---------------------------------------------------------------------------
+// The leaf sheet: eight tiles drawn with the 2D canvas, then given mip levels
+// by hand so thin leaves keep their cover and their colour far away.
+
+const TILE = 512;
+const DRAWN = 256; // tiles are laid out on a 256 grid and drawn at twice that
+
+function drawLeaf(g, x, y, angle, len, wide, light) {
+  g.save();
+  g.translate(x, y); g.rotate(angle);
+  const l = Math.round(95 + 150 * light);
+  // No two leaves on a twig are the same green: some lean yellow, some blue.
+  const warm = Math.sin(x * 12.9898 + y * 78.233) * 0.5 + 0.5;
+  const red = 0.74 + 0.22 * warm, blue = 0.62 + 0.2 * (1 - warm);
+  const shape = () => {
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.bezierCurveTo(wide, -len * 0.3, wide * 0.8, -len * 0.8, 0, -len);
+    g.bezierCurveTo(-wide * 0.8, -len * 0.8, -wide, -len * 0.3, 0, 0);
+  };
+  // A dark rim under each leaf reads as the shade it casts on the leaves below.
+  if (wide > 2) { g.save(); g.translate(0.8, 1.3); g.fillStyle = 'rgba(52,74,40,0.9)'; shape(); g.fill(); g.restore(); }
+  // Darker toward the stalk and one edge, lighter toward the tip, as a curved blade catches light.
+  const fill = g.createLinearGradient(-wide * 0.6, 0, wide * 0.5, -len);
+  fill.addColorStop(0, `rgb(${Math.round(l * red * 0.72)},${Math.round(l * 0.78)},${Math.round(l * blue * 0.7)})`);
+  fill.addColorStop(1, `rgb(${Math.round(l * red)},${l},${Math.round(l * blue)})`);
+  g.fillStyle = fill;
+  shape();
+  g.fill();
+  if (wide > 2.5) {
+    g.save(); shape(); g.clip();
+    g.strokeStyle = 'rgba(255,255,225,0.22)'; g.lineWidth = Math.max(0.4, wide * 0.045);
+    for (let k = 1; k <= 5; k++) for (const side of [-1, 1]) {
+      const at = -len * (0.1 + 0.15 * k);
+      g.beginPath(); g.moveTo(0, at); g.lineTo(side * wide, at - len * 0.16); g.stroke();
+    }
+    g.restore();
+  }
+  g.strokeStyle = 'rgba(255,255,235,0.4)'; g.lineWidth = Math.max(0.5, wide * 0.07);
+  g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -len * 0.92); g.stroke();
+  g.restore();
+}
+
+function twig(g, r, x, y, angle, len, depth, leaf) {
+  const ex = x + Math.sin(angle) * len, ey = y - Math.cos(angle) * len;
+  g.strokeStyle = 'rgb(150,128,100)'; g.lineWidth = 1 + depth * 1.3;
+  g.beginPath(); g.moveTo(x, y); g.lineTo(ex, ey); g.stroke();
+  const steps = Math.ceil(len / leaf.gap);
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps, px = x + (ex - x) * t, py = y + (ey - y) * t;
+    for (const side of [-1, 1]) if (r() < leaf.chance) drawLeaf(g, px, py, angle + side * (leaf.angle + (r() - 0.5) * 0.5), leaf.len * (0.7 + 0.6 * r()), leaf.wide * (0.7 + 0.6 * r()), r());
+  }
+  if (leaf.tip) drawLeaf(g, ex, ey, angle + (r() - 0.5) * 0.4, leaf.len, leaf.wide, r());
+  if (depth > 0) for (let k = 0; k < leaf.forks; k++) {
+    const t = 0.3 + 0.7 * r();
+    twig(g, r, x + (ex - x) * t, y + (ey - y) * t, angle + (r() < 0.5 ? -1 : 1) * (0.45 + 0.5 * r()), len * (0.5 + 0.25 * r()), depth - 1, leaf);
+  }
+}
+
+function drawTile(g, tile) {
+  const r = rng(1000 + tile * 37);
+  const cx = DRAWN / 2, by = DRAWN - 6;
+  if (tile === 0) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.5, 150 + 40 * r(), 3, { gap: 9, chance: 0.92, angle: 0.95, len: 22, wide: 8.5, tip: true, forks: 3 });
+  if (tile === 1) for (let k = 0; k < 5; k++) twig(g, r, cx, by, (k - 2) * 0.36, 190 - 30 * Math.abs(k - 2), 1, { gap: 2.6, chance: 0.98, angle: 1.0, len: 15, wide: 1.5, tip: false, forks: 4 });
+  if (tile === 2) {
+    g.strokeStyle = 'rgb(190,200,140)'; g.lineWidth = 5;
+    g.beginPath(); g.moveTo(cx, DRAWN); g.lineTo(cx, 0); g.stroke();
+    for (let y = DRAWN - 4; y > 4; y -= 6.5) for (const side of [-1, 1]) drawLeaf(g, cx, y, side * (1.15 + 0.1 * r()), (DRAWN / 2 - 8) * (0.75 + 0.25 * Math.sin((y / DRAWN) * 3.1)) * (0.9 + 0.2 * r()), 5.5, r());
+  }
+  if (tile === 3) {
+    g.strokeStyle = 'rgb(170,190,130)'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(cx, DRAWN); g.lineTo(cx, 6); g.stroke();
+    for (let y = DRAWN - 14; y > 8; y -= 11) {
+      const reach = (DRAWN / 2 - 10) * Math.min(1, (y / DRAWN) * 1.6 + 0.08) * Math.min(1, (DRAWN - y) / 40 + 0.25);
+      for (const side of [-1, 1]) {
+        for (let s = 6; s < reach; s += 6.5) drawLeaf(g, cx + side * s, y - s * 0.22, side * 0.25, 10 * (1 - (s / reach) * 0.6) + 3, 3.6, r());
+        g.beginPath(); g.lineWidth = 1.2; g.moveTo(cx, y); g.lineTo(cx + side * reach, y - reach * 0.22); g.stroke();
+      }
+    }
+  }
+  if (tile === 4) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.5, 150 + 50 * r(), 2, { gap: 5, chance: 0.95, angle: 1.2, len: 11, wide: 3.2, tip: false, forks: 3 });
+  if (tile === 5) for (let b = 0; b < 30; b++) {
+    const lean = (r() - 0.5) * 1.3, h = DRAWN * (0.5 + 0.48 * r()), w = 3 + 4 * r();
+    const x0 = cx + (r() - 0.5) * 60, tipx = x0 + lean * h * 0.7;
+    const l = Math.round(150 + 100 * r());
+    const grad = g.createLinearGradient(0, DRAWN, 0, DRAWN - h);
+    grad.addColorStop(0, `rgb(${Math.round(l * 0.6)},${Math.round(l * 0.7)},${Math.round(l * 0.45)})`);
+    grad.addColorStop(1, `rgb(${Math.round(l * 0.95)},${l},${Math.round(l * 0.7)})`);
+    g.fillStyle = grad;
+    g.beginPath(); g.moveTo(x0 - w, DRAWN); g.quadraticCurveTo(x0 - w * 0.4 + lean * h * 0.2, DRAWN - h * 0.6, tipx, DRAWN - h);
+    g.quadraticCurveTo(x0 + w * 0.4 + lean * h * 0.2, DRAWN - h * 0.6, x0 + w, DRAWN); g.fill();
+  }
+  if (tile === 6) for (let k = 0; k < 9; k++) {
+    const a = (k - 4) * 0.36 + (r() - 0.5) * 0.2, stem = 50 + 60 * r();
+    const x = cx + Math.sin(a) * stem, y = by - Math.cos(a) * stem;
+    g.strokeStyle = 'rgb(150,150,110)'; g.lineWidth = 2.5; g.beginPath(); g.moveTo(cx, by); g.lineTo(x, y); g.stroke();
+    drawLeaf(g, x, y, a + (r() - 0.5) * 0.5, 95 + 30 * r(), 30 + 10 * r(), r());
+  }
+  if (tile === 7) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.55, 140 + 60 * r(), 3, { gap: 14, chance: 0.4, angle: 0.8, len: 11, wide: 3.5, tip: true, forks: 3 });
+}
+
+/** Returns mip levels of the leaf sheet as {width, height, data} with straight alpha. */
+export function buildLeafSheet() {
+  const W = TILE * TILE_COLS, H = TILE * TILE_ROWS;
+  const canvas = new OffscreenCanvas(W, H);
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  for (let t = 0; t < TILE_COLS * TILE_ROWS; t++) {
+    g.save();
+    g.translate((t % TILE_COLS) * TILE, Math.floor(t / TILE_COLS) * TILE);
+    g.beginPath(); g.rect(1, 1, TILE - 2, TILE - 2); g.clip();
+    g.save(); g.scale(TILE / DRAWN, TILE / DRAWN);
+    drawTile(g, t);
+    g.restore();
+    if (t === 0 || t === 1 || t === 4 || t === 6 || t === 7) {
+      // Round off the cluster so a card never shows the square edge of its tile.
+      const fade = g.createRadialGradient(TILE / 2, TILE * 0.52, TILE * 0.34, TILE / 2, TILE * 0.52, TILE * 0.5);
+      fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
+      g.globalCompositeOperation = 'destination-in';
+      g.fillStyle = fade; g.fillRect(0, 0, TILE, TILE);
+      g.globalCompositeOperation = 'source-over';
+    }
+    g.restore();
+  }
+  const first = g.getImageData(0, 0, W, H).data;
+  // Clear pixels would be black. Give each the mean leaf colour of its tile, so
+  // blending and smaller levels never pull leaf edges toward black.
+  const base = new Uint8Array(first);
+  for (let t = 0; t < TILE_COLS * TILE_ROWS; t++) {
+    const x0 = (t % TILE_COLS) * TILE, y0 = Math.floor(t / TILE_COLS) * TILE;
+    let sr = 0, sg = 0, sb = 0, sa = 0;
+    for (let y = y0; y < y0 + TILE; y++) for (let x = x0; x < x0 + TILE; x++) {
+      const o = (y * W + x) * 4, a = base[o + 3];
+      sr += base[o] * a; sg += base[o + 1] * a; sb += base[o + 2] * a; sa += a;
+    }
+    const mr = sa ? sr / sa : 128, mg = sa ? sg / sa : 128, mb = sa ? sb / sa : 128;
+    for (let y = y0; y < y0 + TILE; y++) for (let x = x0; x < x0 + TILE; x++) {
+      const o = (y * W + x) * 4, a = base[o + 3] / 255;
+      base[o] = base[o] * a + mr * (1 - a); base[o + 1] = base[o + 1] * a + mg * (1 - a); base[o + 2] = base[o + 2] * a + mb * (1 - a);
+    }
+  }
+  const levels = [{ width: W, height: H, data: base }];
+  let prev = levels[0];
+  while (prev.width > 8) {
+    const w = prev.width >> 1, h = prev.height >> 1, data = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4;
+      for (let k = 0; k < 4; k++) {
+        const s = ((y * 2) * prev.width + x * 2) * 4 + k;
+        data[o + k] = (prev.data[s] + prev.data[s + 4] + prev.data[s + prev.width * 4] + prev.data[s + prev.width * 4 + 4]) >> 2;
+      }
+      // Smaller levels lose thin leaves. Lift their cover a little so crowns do not thin out with distance.
+      data[o + 3] = Math.min(255, data[o + 3] * 1.18);
+    }
+    prev = { width: w, height: h, data };
+    levels.push(prev);
+  }
+  return levels;
+}

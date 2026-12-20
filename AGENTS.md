@@ -1,0 +1,71 @@
+# Working on space-sandbox
+
+Instructions for any coding agent, and a fair summary for people.
+
+## Using it
+
+If you were pointed here to use the tool rather than change it, start with `skills/get-started/SKILL.md`. It installs, runs `doctor`, bakes the demo and opens the viewer.
+
+| Skill | Use it to |
+| --- | --- |
+| `skills/get-started` | Install, check the machine, bake the demo, open the viewers |
+| `skills/concept-to-recipe` | Turn a description of a planet into a recipe and bake it |
+| `skills/build-star-system` | Write and bake a star system, change single bodies with `edits` |
+| `skills/review-planet` | Check a baked planet against its brief |
+| `skills/review-ground` | Bake and check a patch of ground or sea floor |
+| `skills/take-pictures` | Save pictures and clips with no browser window |
+| `skills/explain-physics` | Explain gravity, density, air and make-up from the baked numbers |
+
+Skills are plain SKILL.md files. `.agents/skills` and `.claude/skills` link to `skills/` so tools that look in those folders find them.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `npm run sandbox -- doctor` | Check the machine. Run this first when something fails |
+| `npm test` | Unit and command line tests, including the determinism checks |
+| `npm run typecheck` | TypeScript, no emit |
+| `npm run sandbox -- bake recipes/temperate.json` | Bake an example planet into `out/` |
+| `npm run sandbox -- region out/temperate --biome "temperate forest"` | Bake a patch of ground on it |
+
+There is no build step in development. Node runs the TypeScript sources directly, so use only erasable syntax: no enums, no namespaces, no parameter properties. `npm run build` compiles `src/` to `dist/` for the installed `space-sandbox` command and runs on install. Code that finds bundled files does so relative to `import.meta.url` one level up, which works from both `src/` and `dist/`.
+
+## Rules that keep the project what it is
+
+- Clean room. Never copy code, shaders or constants from a closed project. Every new technique cites a paper or a permissively licensed source in `REFERENCES.md`. Never use GPL code as a source.
+- No paid or hosted services. No network calls at run time. Bundled assets are CC0 only, with a licence record.
+- No vendor lock. Nothing in code, skills or docs may require a particular AI model or tool.
+- Determinism. Files under `src/core/` may use only `+ - * /`, `Math.sqrt`, `floor`, `abs`, `min`, `max`, `round` and integer maths. No `sin`, `cos`, `pow`, `exp`, `log` or `Math.random`. Stored maps are integers. Display and report code (`src/render/`, `src/report/`, `viewer/`) is free of this rule.
+- The command line is the interface. A new capability is a command or an option that reads and writes plain files, with JSON on standard output. The studio (`src/studio.ts`, `viewer/studio.*`) runs bakes by calling the command line; it must not grow a second way to bake.
+- Physics claims need a test against a real body or a published number. Every simplification goes in `docs/roadmap.md`.
+- Every error goes through `fail(error, fix)` in `src/cli.ts` and names the next step. Exit 1 for a failed check, 2 for bad input.
+- If a change alters baked output on purpose, update the recorded hash in `test/globe.test.ts` and say so in the change description.
+
+## Reviewing a planet
+
+Never judge a planet from the recipe alone. Bake it, then read `metrics.json`, and look at `sheet.png` if you can see images. For the lit view with air and clouds, use `space-sandbox shot`. Follow `skills/review-planet/SKILL.md`.
+
+A patch of ground is reviewed the same way: read the `numbers` in its `region.json`, look at its `sheet.png` (cover and plants on the left, bare relief with contours and streams on the right), and take ground pictures with `space-sandbox shot <dir> --region <name>`. Follow `skills/review-ground/SKILL.md`.
+
+## Layout
+
+| Path | Holds |
+| --- | --- |
+| `src/recipe.ts` | Planet recipe fields, defaults, validation |
+| `src/core/system.ts` | Star systems: the star, orbits, moons, rings, hand edits, and a planet recipe for each rocky world |
+| `src/core/interior.ts` | Interior solver: equations of state, phases, hydrostatic layers |
+| `src/core/composition.ts` | Bulk make-up, elements, air from escape speed, giant heavy elements, Roche limit |
+| `src/core/elements.ts` | Periodic table data from the sources in its header. Change it only from a source |
+| `src/core/` | Deterministic generation: the globe, and `region.ts` and `plants.ts` for a patch of ground |
+| `src/regionstore.ts` | On-disk format of a baked patch |
+| `src/render/` | Check sheet and PNG writer |
+| `src/report/` | The numbers file |
+| `src/serve.ts` | Local server for the viewer |
+| `src/studio.ts` | Studio API under `/api/studio/`: library, previews, physics, holo maps, background bakes, delete |
+| `viewer/` | The browser viewers: plain WebGPU and WGSL, no libraries. `studio.html` is the studio served at `/`, `holo.js` its holo table (Canvas 2D, so it also renders in headless screenshots), `hud.css` the terminal skin shared by the full-screen viewers, `system.html` is the star system, `index.html` the planet, `ground.html` the ground, `sim/orbit.js` the orbit and gravity maths shared with the tests, `flora.js` the plant, sea life and animal models, `cloud-noise.js` the cloud volumes, `water-sim.js` the moving water, `weather.js` wind, waves and currents from the weather sliders |
+| `src/store.ts` | On-disk format of a baked planet |
+| `src/cli.ts` | The command line tool |
+| `src/doctor.ts` | The `doctor` checks |
+| `test/` | `globe.test.ts` for generation, `system.test.ts` for systems and orbits, `cli.test.ts` for the commands, `physics.test.ts` for interiors against real planets, `studio.test.ts` for the studio API |
+| `recipes/` | Example planets and systems |
+| `skills/` | Agent skills |

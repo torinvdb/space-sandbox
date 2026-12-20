@@ -1,0 +1,997 @@
+import { beetlePose, MAX_BEETLES, POSE_FLOATS, SCALE } from './beetle.js';
+// The ground-level view. Plain WebGPU, no libraries.
+import { buildLeafSheet, buildPlant, KINDS, PICK_STEP, treeLevels, VARIANTS, VENT_TOP, VERTEX_FLOATS } from './flora.js';
+import { buildCloudNoise } from './cloud-noise.js';
+import { buildMaterials, surfaceInfo } from './materials.js';
+import { CHUNK, loadRegion } from './ground-data.js';
+import { createWaterSim } from './water-sim.js';
+import { stepWeather, weatherAt } from './weather.js';
+import { CLOUD_SHADOW, MAX_LIGHTS, POST, SCENE, SHADOW, SKY_BAKE, UNIFORM_FLOATS } from './ground-shaders.js';
+
+const $ = (id) => document.getElementById(id);
+// A script error stops the view; record it so a headless shot fails at once instead of waiting.
+window.addEventListener('error', (e) => { window.__error = window.__error ?? e.message; });
+window.addEventListener('unhandledrejection', (e) => { window.__error = window.__error ?? String(e.reason?.message ?? e.reason); });
+const VENT_CELL = 45;
+const params = new URLSearchParams(location.search);
+const num = (name, fallback) => (params.has(name) ? Number(params.get(name)) : fallback);
+
+function fail(message) {
+  const box = $('error');
+  box.textContent = message;
+  box.style.display = 'flex';
+  window.__error = message;
+  throw new Error(message);
+}
+
+if (!navigator.gpu) fail('This browser has no WebGPU. Use a current Chrome, Edge or Safari, or Firefox on Windows.');
+const adapter = await navigator.gpu.requestAdapter();
+if (!adapter) fail('WebGPU is present but no graphics adapter is available on this machine.');
+const device = await adapter.requestDevice();
+device.lost.then((l) => { if (l.reason === 'destroyed') return; window.__error = 'Graphics device lost: ' + l.message; console.error(window.__error); });
+device.addEventListener('uncapturederror', (e) => { window.__error = 'Graphics error: ' + e.error.message; console.error(window.__error); });
+const canvas = $('view');
+const offscreen = params.get('offscreen') === '1';
+const context = offscreen ? null : canvas.getContext('webgpu');
+const format = offscreen ? 'rgba8unorm' : navigator.gpu.getPreferredCanvasFormat();
+if (context) context.configure({ device, format, alphaMode: 'opaque' });
+
+async function compile(code, label) {
+  const module = device.createShaderModule({ code, label });
+  const info = await module.getCompilationInfo();
+  const problems = info.messages.filter((m) => m.type === 'error');
+  if (problems.length) fail(`Shader error in ${label}: ` + problems.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join(' | '));
+  return module;
+}
+const [sceneModule, shadowModule, skyModule, cloudShadowModule, postModule] = await Promise.all([
+  compile(SCENE, 'scene'), compile(SHADOW, 'shadow'), compile(SKY_BAKE, 'sky'), compile(CLOUD_SHADOW, 'cloud shadow'), compile(POST, 'post'),
+]);
+
+// ---- Layouts ---------------------------------------------------------------
+const BOTH = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
+const texEntry = (binding, sampleType) => ({ binding, visibility: BOTH, texture: { sampleType } });
+const vol = (binding) => ({ binding, visibility: BOTH, texture: { sampleType: 'float', viewDimension: '3d' } });
+const footData = new Float32Array(MAX_BEETLES * POSE_FLOATS);
+const footTargets = device.createBuffer({ size: footData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const footBuffer = device.createBuffer({ size: footData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+const footEntry = { binding: 21, resource: { buffer: footBuffer } };
+const footLayout = { binding: 21, visibility: BOTH, buffer: { type: 'read-only-storage' } };
+const compute = GPUShaderStage.COMPUTE;
+const gaitLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: compute, buffer: {} }, { binding: 1, visibility: compute, sampler: {} },
+  ...[3, 5, 6, 7].map(binding => ({ binding, visibility: compute, texture: { sampleType: binding === 3 ? 'unfilterable-float' : 'float' } })),
+  { binding: 22, visibility: compute, buffer: { type: 'storage' } }, { binding: 23, visibility: compute, buffer: {} },
+] });
+const gait = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [gaitLayout] }),
+  compute: { module: sceneModule, entryPoint: 'placeFeet' } });
+const lightLayout = device.createBindGroupLayout({ entries: [
+  footLayout,
+  { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
+  texEntry(3, 'unfilterable-float'), texEntry(4, 'unfilterable-float'), texEntry(11, 'float'),
+] });
+const mainLayout = device.createBindGroupLayout({ entries: [
+  { binding: 24, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+  footLayout,
+  { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
+  { binding: 2, visibility: BOTH, sampler: { type: 'comparison' } },
+  texEntry(3, 'unfilterable-float'), texEntry(4, 'unfilterable-float'), texEntry(5, 'float'), texEntry(6, 'float'), texEntry(7, 'float'), texEntry(8, 'float'),
+  texEntry(9, 'float'), texEntry(10, 'depth'), texEntry(11, 'float'), texEntry(12, 'float'),
+  texEntry(13, 'float'), vol(16), vol(17),
+  { binding: 19, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } },
+  { binding: 20, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+] });
+// The cloud shadow bake reads only the noise volumes.
+const volumeLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} }, vol(16), vol(17),
+] });
+// The last pass reads the finished scene and its depth.
+const postLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
+  { binding: 2, visibility: BOTH, sampler: { type: 'comparison' } },
+  texEntry(9, 'float'), texEntry(10, 'depth'), texEntry(13, 'float'), texEntry(14, 'float'), texEntry(15, 'depth'), vol(16), vol(17),
+  { binding: 18, visibility: BOTH, buffer: {} },
+] });
+const lightPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [lightLayout] });
+const mainPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [mainLayout] });
+const volumePipeLayout = device.createPipelineLayout({ bindGroupLayouts: [volumeLayout] });
+const postPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [postLayout] });
+
+const STRIDE = VERTEX_FLOATS * 4;
+const plantBuffers = [
+  { arrayStride: STRIDE, attributes: [
+    { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' },
+    { shaderLocation: 2, offset: 24, format: 'float32x2' }, { shaderLocation: 3, offset: 32, format: 'float32x3' }, { shaderLocation: 4, offset: 44, format: 'float32x3' },
+  ] },
+  { arrayStride: 32, stepMode: 'instance', attributes: [{ shaderLocation: 5, offset: 0, format: 'float32x4' }, { shaderLocation: 6, offset: 16, format: 'float32x4' }] },
+];
+const depthOn = { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' };
+const depthOff = { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' };
+const premultiplied = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } };
+const SKY_W = 256, SKY_H = 128, SHADOW_SIZE = 2048, CLOUD_SHADOW_SIZE = 512, HDR = 'rgba16float';
+
+const pipes = {
+  skyBake: device.createRenderPipeline({ layout: lightPipeLayout, vertex: { module: skyModule, entryPoint: 'vsFull' }, fragment: { module: skyModule, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] } }),
+  shadowTerrain: device.createRenderPipeline({ layout: lightPipeLayout, vertex: { module: shadowModule, entryPoint: 'vsTerrain' }, depthStencil: { ...depthOn, depthBias: 2, depthBiasSlopeScale: 2.5 } }),
+  shadowPlant: device.createRenderPipeline({ layout: lightPipeLayout, vertex: { module: shadowModule, entryPoint: 'vsPlant', buffers: plantBuffers }, fragment: { module: shadowModule, entryPoint: 'fsPlant', targets: [] }, depthStencil: { ...depthOn, depthBias: 2, depthBiasSlopeScale: 2.5 } }),
+  cloudShadow: device.createRenderPipeline({ layout: volumePipeLayout, vertex: { module: cloudShadowModule, entryPoint: 'vsFull' }, fragment: { module: cloudShadowModule, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] } }),
+  post: device.createRenderPipeline({ layout: postPipeLayout, vertex: { module: postModule, entryPoint: 'vsFull' }, fragment: { module: postModule, entryPoint: 'fs', targets: [{ format }] } }),
+  terrain: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsTerrain' }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn }),
+  plant: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsPlant', buffers: plantBuffers }, fragment: { module: sceneModule, entryPoint: 'fsPlant', targets: [{ format: HDR }] }, depthStencil: depthOn }),
+  detail: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsDetail' }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn }),
+  water: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsWater' }, fragment: { module: sceneModule, entryPoint: 'fsWater', targets: [{ format: HDR, blend: premultiplied }] }, depthStencil: depthOn }),
+};
+
+const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat', maxAnisotropy: 4 });
+const shadowSampler = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
+const uniforms = new Float32Array(UNIFORM_FLOATS);
+// The fine ground mesh that follows the eye: DETAIL_SIDE vertices a side, DETAIL_STEP metres apart.
+const DETAIL_STEP = 0.25, DETAIL_SIDE = 193;
+const detailIndex = new Uint32Array((DETAIL_SIDE - 1) * (DETAIL_SIDE - 1) * 6);
+for (let j = 0, k = 0; j < DETAIL_SIDE - 1; j++) for (let i = 0; i < DETAIL_SIDE - 1; i++) {
+  const a = j * DETAIL_SIDE + i;
+  detailIndex[k++] = a; detailIndex[k++] = a + 1; detailIndex[k++] = a + DETAIL_SIDE;
+  detailIndex[k++] = a + 1; detailIndex[k++] = a + DETAIL_SIDE + 1; detailIndex[k++] = a + DETAIL_SIDE;
+}
+const detailBuffer = device.createBuffer({ size: detailIndex.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+device.queue.writeBuffer(detailBuffer, 0, detailIndex);
+const uniformBuffer = device.createBuffer({ size: uniforms.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const skyTex = device.createTexture({ size: [SKY_W, SKY_H], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+const cloudShadowTex = device.createTexture({ size: [CLOUD_SHADOW_SIZE, CLOUD_SHADOW_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+const noise = buildCloudNoise(device);
+const vol3 = (tex) => tex.createView({ dimension: '3d' });
+const BOLT_SEGMENTS = 32;
+const boltData = new Float32Array(4 + BOLT_SEGMENTS * 8);
+const boltBuffer = device.createBuffer({ size: boltData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const volumeBind = device.createBindGroup({ layout: volumeLayout, entries: [
+  { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 16, resource: vol3(noise.shape) }, { binding: 17, resource: vol3(noise.detail) },
+] });
+const shadowTex = device.createTexture({ size: [SHADOW_SIZE, SHADOW_SIZE], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+
+// The leaf sheet.
+const sheet = buildLeafSheet();
+const leafTex = device.createTexture({ size: [sheet[0].width, sheet[0].height], format: 'rgba8unorm-srgb', mipLevelCount: sheet.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+sheet.forEach((level, i) => device.queue.writeTexture({ texture: leafTex, mipLevel: i }, level.data, { bytesPerRow: level.width * 4 }, [level.width, level.height]));
+
+// Plant models: kind, variant, level of detail.
+const LODS = 3;
+const models = [];
+for (let kind = 0; kind < KINDS.length; kind++) for (let variant = 0; variant < VARIANTS; variant++) for (let lod = 0; lod < LODS; lod++) {
+  const data = buildPlant(kind, variant, lod);
+  const buffer = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(buffer, 0, data);
+  models.push({ buffer, vertices: data.length / VERTEX_FLOATS });
+}
+const modelIndex = (kind, variant, lod) => (kind * VARIANTS + variant) * LODS + lod;
+window.__models = models.map((m) => m.vertices / 3);
+
+// What the air of each kind of atmosphere looks like.
+const AIR = {
+  none: { density: 0, tint: [1, 1, 1], haze: 1 }, thin: { density: 0.3, tint: [2.4, 1.25, 0.55], haze: 2.5 },
+  standard: { density: 1, tint: [1, 1, 1], haze: 1 }, thick: { density: 2.4, tint: [1.5, 1.15, 0.7], haze: 2.2 },
+};
+
+const state = {
+  weather: {}, weatherSeed: num('weatherseed', 0),
+  region: null, water: null, soaked: false, land: { mean: 0, relief: 0, low: 0, tone: [0, 0, 0] }, bolt: null, mainBind: null, lightBind: null, air: AIR.standard,
+  x: num('x', 0), z: num('z', 0), y: 0, above: num('h', 1.7), lamp: params.has('lamp') ? params.get('lamp') === '1' : undefined, yaw: (num('yaw', 0) * Math.PI) / 180, pitch: (num('pitch', -4) * Math.PI) / 180,
+  time: num('t', 0), flash: num('flash', 0), instances: null, instanceBuffer: null, draws: [], lastPick: null, meshStep: num('step', 1),
+  indexBuffer: null, indexCount: 0, grid: 0, skyKey: '',
+};
+
+// ---- Small matrix kit --------------------------------------------------------
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const normalize = (a) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+function lookAt(eye, f, upHint) {
+  const r = normalize(cross(f, upHint)), up = cross(r, f);
+  return [r[0], up[0], -f[0], 0, r[1], up[1], -f[1], 0, r[2], up[2], -f[2], 0, -dot(r, eye), -dot(up, eye), dot(f, eye), 1];
+}
+function multiply(a, b) {
+  const o = new Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+  return o;
+}
+
+async function choose(name) {
+  const region = await loadRegion(device, planetId, name);
+  state.region = region;
+  state.air = AIR[region.recipe.atmosphere] ?? AIR.standard;
+  const t = region.textures;
+  const view = (tex) => tex.createView();
+  // Moving water, unless switched off or the world has none.
+  state.water = params.get('flow') === '0' || region.recipe.atmosphere === 'none' ? null : createWaterSim(device, region);
+  state.soaked = false;
+  const waterLevel = state.water ? state.water.level : t.water, waterFlow = state.water ? state.water.flow : t.flow;
+  state.gaitBind = device.createBindGroup({ layout: gaitLayout, entries: [
+    { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler },
+    { binding: 3, resource: view(t.height) }, { binding: 5, resource: view(t.normal) },
+    { binding: 6, resource: view(t.splatA) }, { binding: 7, resource: view(t.splatB) },
+    { binding: 22, resource: { buffer: footBuffer } }, { binding: 23, resource: { buffer: footTargets } },
+  ] });
+  state.lightBind = device.createBindGroup({ layout: lightLayout, entries: [
+    footEntry,
+    { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 3, resource: view(t.height) },
+    { binding: 4, resource: view(waterLevel) }, { binding: 11, resource: view(leafTex) },
+  ] });
+  state.mainBind = device.createBindGroup({ layout: mainLayout, entries: [
+    { binding: 24, resource: view(t.landform) },
+    footEntry,
+    { binding: 19, resource: materials.tiles }, { binding: 20, resource: { buffer: materials.palette } },
+    { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 2, resource: shadowSampler },
+    { binding: 3, resource: view(t.height) }, { binding: 4, resource: view(waterLevel) }, { binding: 5, resource: view(t.normal) },
+    { binding: 6, resource: view(t.splatA) }, { binding: 7, resource: view(t.splatB) }, { binding: 8, resource: view(t.misc) },
+    { binding: 9, resource: view(skyTex) }, { binding: 10, resource: view(shadowTex) }, { binding: 11, resource: view(leafTex) }, { binding: 12, resource: view(waterFlow) },
+    { binding: 13, resource: view(cloudShadowTex) }, { binding: 16, resource: vol3(noise.shape) }, { binding: 17, resource: vol3(noise.detail) },
+  ] });
+  // Where the land or water surface lies, so the cloud base sits above it. Over the
+  // deep sea this is the sea surface, not the floor.
+  let low = Infinity, high = -Infinity, sum = 0;
+  for (let j = 0; j < 24; j++) for (let i = 0; i < 24; i++) {
+    const x = ((i + 0.5) / 24 - 0.5) * region.size, z = ((j + 0.5) / 24 - 0.5) * region.size;
+    const hgt = Math.max(region.heightAt(x, z), region.waterAt(x, z));
+    low = Math.min(low, hgt); high = Math.max(high, hgt); sum += hgt;
+  }
+  // The colour of the country around the patch: the mix of ground covers found in it.
+  const TONES = [[0.03, 0.07, 0.08], [0.5, 0.43, 0.3], [0.13, 0.17, 0.05], [0.05, 0.1, 0.03], [0.33, 0.25, 0.16], [0.26, 0.25, 0.24], [0.31, 0.29, 0.27], [0.8, 0.82, 0.86], [0.11, 0.09, 0.06], [0.3, 0.28, 0.25], [0.78, 0.76, 0.72]];
+  const tone = [0, 0, 0];
+  for (let c = 0; c < region.cover.length; c += 7) { const k = TONES[region.cover[c]] ?? TONES[5]; tone[0] += k[0]; tone[1] += k[1]; tone[2] += k[2]; }
+  const seen = Math.ceil(region.cover.length / 7);
+  state.land = { mean: sum / 576, relief: high - low, low, tone: tone.map((v) => v / seen) };
+  // The ground mesh: one vertex every few cells.
+  const step = state.meshStep, g = Math.floor((region.n - 1) / step) + 1;
+  const index = new Uint32Array((g - 1) * (g - 1) * 6);
+  let k = 0;
+  for (let j = 0; j < g - 1; j++) for (let i = 0; i < g - 1; i++) {
+    const a = j * g + i;
+    index[k++] = a; index[k++] = a + 1; index[k++] = a + g; index[k++] = a + 1; index[k++] = a + g + 1; index[k++] = a + g;
+  }
+  state.indexBuffer = device.createBuffer({ size: index.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(state.indexBuffer, 0, index);
+  state.indexCount = index.length; state.grid = g;
+  state.lastPick = null; state.skyKey = '';
+  if (!params.has('x') && !params.has('z')) {
+    // Start somewhere dry with a view: the first dry spot found walking out from the centre.
+    for (let r = 0; r < region.size * 0.4; r += 20) {
+      const x = Math.cos(r * 0.37) * r, z = Math.sin(r * 0.37) * r;
+      if (region.waterAt(x, z) < -900) { state.x = x; state.z = z; break; }
+    }
+  }
+  // On the deep sea floor, start just above the bed, near a vent if there is one, and fly.
+  const bedKind = region.info.setting?.seabed ?? 0;
+  const deep = region.waterAt(state.x, state.z) - region.heightAt(state.x, state.z);
+  if (bedKind >= 6 && bedKind <= 8 && deep > 100 && !params.has('h')) {
+    if (bedKind === 8 && !params.has('x') && !params.has('z')) {
+      search: for (let ring = 0; ring < 6; ring++) for (let b = -ring; b <= ring; b++) for (let a = -ring; a <= ring; a++) {
+        const v = ventAt(a, b);
+        if (v) { state.x = v.x + 4; state.z = v.z + 15; state.yaw = -0.25; state.pitch = 0.22; break search; }
+      }
+    }
+    if (bedKind === 7 && !params.has('x') && !params.has('z')) {
+      // In a trench, start part way up one wall, looking along it.
+      const floor = region.heightAt(state.x, state.z);
+      search: for (let r = 10; r < region.size * 0.3; r += 5) for (let k = 0; k < 16; k++) {
+        const x = Math.cos(k * 0.39) * r, z = Math.sin(k * 0.39) * r;
+        if (region.heightAt(x, z) > floor + 60) {
+          const e = 4, gx = region.heightAt(x + e, z) - region.heightAt(x - e, z), gz = region.heightAt(x, z + e) - region.heightAt(x, z - e);
+          const uphill = Math.atan2(gx, -gz);
+          state.x = x - Math.sin(uphill) * 18; state.z = z + Math.cos(uphill) * 18; state.yaw = uphill + 0.5; state.pitch = 0.05;
+          break search;
+        }
+      }
+    }
+    $('walk').checked = false;
+    state.above = -(region.waterAt(state.x, state.z) - region.heightAt(state.x, state.z)) + 5;
+  }
+  document.title = `${name} on ${planetId} | Ground view`;
+}
+
+const planets = await fetch('api/planets').then((r) => r.json());
+const planetId = params.get('planet') && planets.includes(params.get('planet')) ? params.get('planet') : planets[0];
+if (!planetId) fail('No baked planets found. Run: space-sandbox bake temperate');
+const regions = await fetch(`api/regions?planet=${encodeURIComponent(planetId)}`).then((r) => r.json());
+if (!regions.length) fail(`No ground patches baked for ${planetId}. Run: space-sandbox region ${planetId} --biome "temperate forest"`);
+for (const id of regions) $('region').add(new Option(id, id));
+const firstRegion = params.get('region') && regions.includes(params.get('region')) ? params.get('region') : regions[0];
+$('region').value = firstRegion;
+$('region').addEventListener('change', () => choose($('region').value));
+$('back').href = `index.html?planet=${encodeURIComponent(planetId)}`;
+for (const id of ['hour', 'clouds', 'rain', 'wind', 'haze', 'mist', 'exposure']) if (params.has(id)) $(id).value = params.get(id);
+if (params.get('auto') === '1') $('auto').checked = true;
+if (params.get('ui') === '0') { $('panel').style.display = 'none'; $('note').style.display = 'none'; }
+if (params.has('h') && (num('h', 1.7) > 3 || num('h', 1.7) < 0)) $('walk').checked = false;
+const materials = await buildMaterials(device, (await surfaceInfo(planetId)).elements);
+await choose(firstRegion);
+
+// ---- Moving about ----------------------------------------------------------
+const keys = new Set();
+window.addEventListener('keydown', (e) => {
+  keys.add(e.key.toLowerCase());
+  // L switches the lamp on and off; the first press takes it off automatic.
+  if (e.key.toLowerCase() === 'l') state.lamp = !state.lampOn;
+});
+window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerup', () => { drag = null; });
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  state.yaw += (e.clientX - drag.x) * 0.004;
+  state.pitch = Math.max(-1.5, Math.min(1.5, state.pitch - (e.clientY - drag.y) * 0.004));
+  drag.x = e.clientX; drag.y = e.clientY;
+});
+function move(dt) {
+  const region = state.region;
+  const fast = keys.has('shift') ? 8 : 1;
+  const walk = $('walk').checked;
+  const speed = (walk ? 5 : 30) * fast * dt;
+  const f = [Math.sin(state.yaw), -Math.cos(state.yaw)], r = [Math.cos(state.yaw), Math.sin(state.yaw)];
+  let dx = 0, dz = 0;
+  if (keys.has('w')) { dx += f[0]; dz += f[1]; } if (keys.has('s')) { dx -= f[0]; dz -= f[1]; }
+  if (keys.has('d')) { dx += r[0]; dz += r[1]; } if (keys.has('a')) { dx -= r[0]; dz -= r[1]; }
+  const half = region.size / 2 - 20;
+  state.x = Math.max(-half, Math.min(half, state.x + dx * speed));
+  state.z = Math.max(-half, Math.min(half, state.z + dz * speed));
+  // Flying, Q takes the eye down through the water surface to the bed.
+  if (!walk) { if (keys.has('e')) state.above += speed; if (keys.has('q')) state.above = Math.max(-12000, state.above - speed); }
+  else if (!params.has('h')) state.above = 1.7;
+  const bed = region.heightAt(state.x, state.z);
+  const ground = Math.max(bed, region.waterAt(state.x, state.z));
+  state.y = Math.max(bed + 0.6, ground + state.above);
+}
+
+// ---- Which plants to draw --------------------------------------------------
+function hash(a, b) {
+  let h = Math.imul(a | 0, 0x85ebca6b) ^ Math.imul(b | 0, 0xc2b2ae35);
+  h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; h = Math.imul(h, 0x297a2d39); h ^= h >>> 15;
+  return (h >>> 0) / 4294967296;
+}
+const FAR = num('far', 2600);
+const UNDER_RANGE = [35, 110, 260], ROCK_RANGE = [60, 250, 1500];
+const QUALITY = num('quality', 1);
+const OFF = new Set((params.get('off') ?? '').split(','));
+/** The vent chimney in grid square (a, b) of a vent field, if it has one. */
+function ventAt(a, b) {
+  if (hash(a * 13 + 1, b * 7 - 3) > 0.45) return null;
+  const x = (a + 0.2 + 0.6 * hash(a, b + 3)) * VENT_CELL, z = (b + 0.2 + 0.6 * hash(a + 5, b)) * VENT_CELL;
+  const half = state.region.size / 2 - 10;
+  if (Math.abs(x) > half || Math.abs(z) > half) return null;
+  return { x, z, variant: Math.floor(hash(a - 3, b + 9) * 3), scale: 0.8 + 0.6 * hash(a + 9, b - 9) };
+}
+
+// One piece of reef: which coral or sponge grows here depends on the depth. Branching,
+// table and pillar corals crowd the shallow top; plates, sponges, fans and soft
+// corals take the deeper, dimmer slopes. Anemones near the eye get their clownfish.
+const SHALLOW_REEF = [[19, 0.36], [23, 0.12], [25, 0.16], [26, 0.15], [28, 0.08], [24, 0.08], [27, 0.05]];
+const DEEP_REEF = [[24, 0.22], [27, 0.2], [21, 0.15], [26, 0.17], [19, 0.12], [28, 0.06], [23, 0.08]];
+const REEF_SIZE = { 19: [0.6, 1.6], 21: [0.8, 1.8], 23: [0.6, 1.3], 24: [0.6, 1.2], 25: [0.6, 1.2], 26: [0.6, 1.4], 27: [0.5, 1.2], 28: [0.8, 1.5] };
+function reefPiece(put, gi, gj, x, y, z, deep, lod, buckets) {
+  const table = deep < 2.2 ? SHALLOW_REEF : DEEP_REEF;
+  let roll = hash(gi * 3 + 1, gj * 5 + 2), kind = table[0][0];
+  for (const [k, w] of table) { if (roll < w) { kind = k; break; } roll -= w; }
+  const [lo, hi] = REEF_SIZE[kind];
+  const scale = lo + (hi - lo) * hash(gi - 4, gj + 8);
+  put(kind, Math.floor(hash(gi + 2, gj - 6) * 3), lod, x, y, z, scale, hash(gi, gj - 1) * 6.28, 0.6 + 0.8 * hash(gi - 9, gj));
+  if (kind === 28 && buckets) {
+    const list = buckets.get(modelIndex(34, 1, 0)) ?? [];
+    buckets.set(modelIndex(34, 1, 0), list);
+    for (let f = 0; f < 2; f++) list.push(x, y + 0.22 * scale, z, 0.1, hash(gi, f) * 6.28 + f * 3, (f ? 1 : -1) * 0.22, 1, 0.22 * scale + 0.06 * f);
+  }
+}
+
+// ---- Animals and small sea life around the eye ---------------------------
+// None of these are stored. Each lives in a square of a grid around the eye and
+// is chosen from a hash of that square, so it stays put as the eye moves.
+// Stones, fallen sticks and dead leaves on the ground within about 20 m of the eye,
+// by what the ground is made of. Ground covers: 1 sand, 2 grass, 3 forest floor,
+// 4 dry earth, 5 rock, 6 scree, 8 mud, 9 gravel.
+const CLUTTER = {
+  1: [[43, 0.04, 0.05, 0.12]],
+  2: [[43, 0.03, 0.05, 0.15], [45, 0.02, 0.8, 1.2]],
+  3: [[45, 0.55, 0.8, 1.4], [44, 0.1, 0.7, 1.3], [43, 0.05, 0.06, 0.18]],
+  4: [[43, 0.3, 0.04, 0.16], [44, 0.02, 0.6, 1.0]],
+  5: [[43, 0.25, 0.08, 0.35]],
+  6: [[43, 0.6, 0.06, 0.3]],
+  8: [[44, 0.06, 0.6, 1.1], [43, 0.03, 0.04, 0.1]],
+  9: [[43, 0.7, 0.03, 0.1]],
+};
+function placeClutter(region, buckets) {
+  const cell = 0.9, reach = 22, half = region.size / 2 - 2;
+  const gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell), span = Math.ceil(reach / cell);
+  for (let j = -span; j <= span; j++) for (let i = -span; i <= span; i++) {
+    const a = gx + i, b = gz + j;
+    const x = (a + hash(a * 5 + 3, b)) * cell, z = (b + hash(a, b * 5 + 3)) * cell;
+    const d = Math.hypot(x - state.x, z - state.z);
+    if (d > reach || Math.abs(x) > half || Math.abs(z) > half || region.waterAt(x, z) > -900) continue;
+    const kinds = CLUTTER[region.cover[region.cellAt(x, z)]];
+    if (!kinds) continue;
+    let roll = hash(a * 11 - 7, b * 3 + 1);
+    for (const [kind, chance, lo, hi] of kinds) {
+      if (roll >= chance) { roll -= chance; continue; }
+      const scale = lo + (hi - lo) * hash(a + 9, b - 4) ** 2;
+      const key = modelIndex(kind, Math.floor(hash(a - 2, b + 6) * VARIANTS), d < 10 ? 0 : 1);
+      let list = buckets.get(key);
+      if (!list) { list = []; buckets.set(key, list); }
+      const turn = hash(a, b - 8) * 6.28;
+      // Stones sit a little into the ground.
+      list.push(x, region.heightAt(x, z) - (kind === 43 ? 0.25 * scale : 0), z, scale, Math.sin(turn), Math.cos(turn), 0.8 + 0.4 * hash(a + 1, b + 1), 0);
+      break;
+    }
+  }
+}
+
+function placeAnimals(region, buckets, seaLife) {
+  const half = region.size / 2 - 3;
+  const lights = [];
+  state.lightSpots = lights;
+  const raw = (kind, variant, lod, x, y, z, scale, a, b, c, d) => {
+    const key = modelIndex(kind, variant % VARIANTS, lod);
+    let list = buckets.get(key);
+    if (!list) { list = []; buckets.set(key, list); }
+    list.push(x, y, z, scale, a, b, c, d);
+  };
+  const still = (kind, variant, lod, x, y, z, scale, turn) => raw(kind, variant, lod, x, y, z, scale, Math.sin(turn), Math.cos(turn), 1, 0);
+  const around = (cell, reach, salt, visit) => {
+    const gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell), span = Math.ceil(reach / cell);
+    for (let j = -span; j <= span; j++) for (let i = -span; i <= span; i++) {
+      const a = gx + i, b = gz + j;
+      const x = (a + 0.15 + 0.7 * hash(a * 3 + salt, b)) * cell, z = (b + 0.15 + 0.7 * hash(a, b * 3 + salt)) * cell;
+      const d = Math.hypot(x - state.x, z - state.z);
+      if (d > reach || Math.abs(x) > half || Math.abs(z) > half) continue;
+      visit(a, b, x, z, d, (k) => hash(a * 31 + k * 7 + salt, b * 17 - k * 5));
+    }
+  };
+  const bed = (x, z) => region.heightAt(x, z);
+  const top = (x, z) => region.waterAt(x, z);
+  const depth = (x, z) => top(x, z) - bed(x, z);
+  const lod = (d) => (d < 30 ? 0 : 1);
+  const hasAir = region.recipe.atmosphere !== 'none';
+  const sunY = state.sunY ?? 1;
+
+  // ---- In the sea ----
+  if (seaLife >= 2 && seaLife <= 5) {
+    // Crabs scuttle to and fro; sea stars and urchins sit on the floor.
+    around(6, 30, 11, (a, b, x, z, d, r) => {
+      if (depth(x, z) < 0.3) return;
+      if (r(0) < 0.3) raw(33, r(1) < 0.6 ? 0 : 1, lod(d), x, 0, z, 0.9 + 0.5 * r(2), r(3) * 6.28, 0.25 + 0.3 * r(4), 1, -(0.4 + 1.2 * r(5)));
+      if (r(6) < 0.35) still(41, r(7) < 0.5 ? 0 : seaLife === 4 ? 2 : 1, lod(d), x + 2, bed(x + 2, z - 1), z - 1, 0.8 + 0.6 * r(8), r(9) * 6.28);
+    });
+    // Turtles cruise the reef and seagrass.
+    if (seaLife === 3 || seaLife === 5) around(70, 160, 12, (a, b, x, z, d, r) => {
+      if (r(0) > 0.4 || depth(x, z) < 2) return;
+      raw(35, r(1) < 0.5 ? 0 : 1, lod(d), x, bed(x, z) + Math.min(depth(x, z) * 0.5, 4), z, 1.0 + 0.3 * r(2), r(3) * 6.28, (r(4) < 0.5 ? -1 : 1) * 0.6, 1, 10 + 10 * r(5));
+    });
+    // Reef fish in small groups among the coral.
+    if (seaLife === 3) around(12, 60, 13, (a, b, x, z, d, r) => {
+      if (r(0) > 0.65 || depth(x, z) < 1) return;
+      const kind = r(1) < 0.5 ? 0 : 2, count = 3 + Math.floor(r(2) * 8), radius = 1.5 + 3 * r(3);
+      const y = bed(x, z) + 0.4 + Math.min(depth(x, z) - 0.6, 2) * r(4), speed = (r(5) < 0.5 ? -1 : 1) * (0.5 + 0.4 * r(6));
+      for (let f = 0; f < count; f++) raw(34, kind, lod(d), x, y + (hash(a + f, b) - 0.5) * 0.6, z, (kind === 0 ? 0.26 : 0.18) * (0.85 + 0.3 * hash(f, a)), r(7) * 6.28 + f * 0.5, speed * (0.9 + 0.2 * hash(b, f)), 1, radius + (hash(f, b) - 0.5));
+    });
+    // Jellyfish drift over open water and through the kelp.
+    around(25, 90, 14, (a, b, x, z, d, r) => {
+      if (r(0) > (seaLife === 4 ? 0.35 : 0.15) || depth(x, z) < 4) return;
+      const kind = seaLife === 4 || r(1) < 0.3 ? 1 : 0;
+      for (let k = 0; k < 2 + Math.floor(r(2) * 4); k++) {
+        const jx = x + (hash(a + k, b) - 0.5) * 12, jz = z + (hash(a, b + k) - 0.5) * 12;
+        raw(32, kind, lod(d), jx, bed(jx, jz) + depth(jx, jz) * (0.3 + 0.5 * hash(k, a + b)), jz, 0.5 + 0.5 * hash(a - k, b), hash(k, b) * 6.28, 0, 1, 1 + 2 * hash(b, k));
+      }
+    });
+  }
+
+  // ---- The deep floor ----
+  if (seaLife >= 6 && seaLife <= 8 && depth(state.x, state.z) > 100) {
+    if (seaLife === 8) {
+      const gx = Math.floor(state.x / VENT_CELL), gz = Math.floor(state.z / VENT_CELL);
+      for (let j = -5; j <= 5; j++) for (let i = -5; i <= 5; i++) {
+        const a = gx + i, b = gz + j, v = ventAt(a, b);
+        if (!v) continue;
+        const d = Math.hypot(v.x - state.x, v.z - state.z);
+        if (d > 240) continue;
+        const y = bed(v.x, v.z), high = y + VENT_TOP[v.variant] * v.scale;
+        still(30, v.variant, d < 60 ? 0 : d < 140 ? 1 : 2, v.x, y, v.z, v.scale, hash(a, b) * 6.28);
+        for (let k = 0; k < 26; k++) raw(31, v.variant === 1 ? 2 : 0, d < 60 ? 0 : 1, v.x, high, v.z, 0.45 * v.scale, k / 26 + 0.02 * hash(k, a), 1.1 + 0.3 * hash(b, k), 0.5, 14 * v.scale);
+        lights.push({ x: v.x, y: high + 0.6, z: v.z, r: 9, col: [1.0, 0.45, 0.15], power: 3 });
+        // Tube worms crowd the warm water round the base; white crabs pick over them.
+        for (let k = 0; k < 6; k++) {
+          const ang = hash(a + k, b - k) * 6.28, out = 2 + 3.5 * hash(a - k, b + k);
+          const wx = v.x + Math.cos(ang) * out, wz = v.z + Math.sin(ang) * out;
+          still(29, 0, d < 50 ? 0 : 1, wx, bed(wx, wz), wz, 0.8 + 0.6 * hash(k, a), ang);
+          raw(33, 2, d < 40 ? 0 : 1, wx + 0.8, 0, wz, 1.0, ang, 0.2, 1, -(0.4 + hash(k, b)));
+        }
+      }
+    }
+    // Brittle stars and urchins on the ooze.
+    around(5, 30, 21, (a, b, x, z, d, r) => {
+      if (r(0) < 0.3) still(41, r(1) < 0.75 ? 1 : 2, lod(d), x, bed(x, z), z, 1 + 0.5 * r(2), r(3) * 6.28);
+    });
+    // Glowing jellyfish and fish with lights of their own.
+    around(18, 80, 22, (a, b, x, z, d, r) => {
+      if (r(0) < 0.4) {
+        const y = bed(x, z) + 3 + 25 * r(1);
+        raw(32, 2, lod(d), x, y, z, 0.5 + 0.6 * r(2), r(3) * 6.28, 0, 1, 1.5 + 2 * r(4));
+        lights.push({ x, y, z, r: 2.5, col: [0.25, 0.65, 1.0], power: 0.35 });
+      }
+      if (r(5) < 0.25) {
+        const kind = r(6) < 0.4 ? 0 : r(6) < 0.7 ? 2 : 1, y = bed(x, z) + 2 + 10 * r(7);
+        const count = kind === 1 ? 6 + Math.floor(r(8) * 10) : 1;
+        for (let f = 0; f < count; f++) raw(40, kind, lod(d), x, y + (hash(f, a) - 0.5), z, kind === 1 ? 0.12 : kind === 0 ? 0.6 : 0.4, r(9) * 6.28 + f * 0.4, (r(10) < 0.5 ? -1 : 1) * (kind === 1 ? 0.8 : 0.25), 1, 3 + 4 * r(11) + hash(f, b));
+        lights.push({ x, y, z, r: 2, col: [0.35, 0.95, 1.0], power: kind === 1 ? 0.25 : 0.4 });
+      }
+    });
+  }
+
+  // ---- On land and in the air ----
+  if (hasAir) {
+    const coverAt = (x, z) => region.cover[region.cellAt(x, z)];
+    const wetNear = (x, z) => [[5, 0], [-5, 0], [0, 5], [0, -5]].some(([dx, dz]) => top(x + dx, z + dz) > bed(x + dx, z + dz));
+    // Birds wheel overhead in loose flocks: gulls over water and shore, others inland.
+    around(260, 900, 31, (a, b, x, z, d, r) => {
+      if (r(0) > 0.5 || sunY < -0.05) return;
+      const ground = Math.max(bed(x, z), top(x, z)), sea = top(x, z) > bed(x, z) || coverAt(x, z) === 1;
+      const kind = sea ? 0 : r(1) < 0.6 ? 1 : 2, count = 3 + Math.floor(r(2) * 7), radius = 20 + 30 * r(3);
+      const speed = (r(4) < 0.5 ? -1 : 1) * (9 + 4 * r(5)), y = ground + 25 + 45 * r(6);
+      for (let k = 0; k < count; k++) raw(36, kind, d < 120 ? 0 : 1, x, y + (hash(a + k, b) - 0.5) * 6, z, (kind === 1 ? 0.6 : 0.85) * (0.9 + 0.2 * hash(k, b)), r(7) * 6.28 + k * 0.12, speed, 1, radius + (hash(k, a) - 0.5) * 8);
+    });
+    if (depth(state.x, state.z) < 0) {
+      const warm = (region.info.setting?.tempC ?? 15) > 8;
+      // Butterflies over grass and flowers by day.
+      if (warm && sunY > 0.1) around(10, 40, 32, (a, b, x, z, d, r) => {
+        if (r(0) > 0.3 || coverAt(x, z) !== 2 || depth(x, z) > -0.05) return;
+        for (let k = 0; k < 1 + Math.floor(r(1) * 3); k++) raw(37, Math.floor(r(2) * 3), 0, x, bed(x, z) + 0.6 + 0.8 * hash(k, a), z, 1.4, r(3) * 6.28 + k * 2, (r(4) < 0.5 ? -1 : 1) * (0.6 + 0.6 * hash(k, b)), 1, 1 + 2 * hash(a, k));
+      });
+      // Dragonflies hawk along the water's edge.
+      if (warm && sunY > 0.05) around(8, 45, 33, (a, b, x, z, d, r) => {
+        if (r(0) > 0.35 || !wetNear(x, z)) return;
+        raw(38, Math.floor(r(1) * 3), 0, x, Math.max(bed(x, z), top(x, z)) + 0.5 + r(2), z, 1.3, r(3) * 6.28, (r(4) < 0.5 ? -1 : 1) * (2.5 + 2 * r(5)), 1, 2 + 3 * r(6));
+      });
+      // Beetles walk the forest floor and bare earth.
+      around(4, 14, 34, (a, b, x, z, d, r) => {
+        const k = coverAt(x, z);
+        if (r(0) > 0.22 || !(k === 2 || k === 3 || k === 4) || depth(x, z) > -0.05) return;
+        const variant = Math.floor(r(1) * 3), angle = r(2) * 6.28;
+        const speed = (r(3) < 0.5 ? -1 : 1) * (0.05 + 0.05 * r(4)), radius = 0.25 + 0.4 * r(5);
+        if (d < 3 + PICK_STEP && state.beetles.length < MAX_BEETLES) {
+          const slot = state.beetles.length;
+          state.beetles.push({ x, z, angle, speed, radius });
+          raw(39, variant, 0, x, slot, z, SCALE, angle, speed, 1, 0);
+        } else {
+          raw(39, variant, 1, x, 0, z, SCALE, angle, speed, 1, radius);
+        }
+      });
+      // Crabs on sandy shores.
+      around(5, 25, 35, (a, b, x, z, d, r) => {
+        if (r(0) > 0.3 || coverAt(x, z) !== 1 || !wetNear(x, z) || depth(x, z) > 0.2) return;
+        raw(33, 1, 0, x, 0, z, 1.0 + 0.4 * r(1), r(2) * 6.28, 0.3 + 0.3 * r(3), 1, -(0.5 + r(4)));
+      });
+      // Fireflies over grass and woodland at dusk and after dark.
+      if (warm && sunY < 0.03) around(6, 45, 36, (a, b, x, z, d, r) => {
+        const k = coverAt(x, z);
+        if (r(0) > 0.45 || !(k === 2 || k === 3) || depth(x, z) > -0.05) return;
+        const y = bed(x, z) + 0.5 + r(1);
+        for (let f = 0; f < 2 + Math.floor(r(2) * 4); f++) raw(42, 0, 0, x, y + hash(f, a) * 0.6, z, 2.5, r(3) * 6.28 + f * 1.7, (hash(b, f) < 0.5 ? -1 : 1) * (0.3 + 0.3 * hash(f, b)), 1, 0.8 + 1.5 * hash(a, f));
+        lights.push({ x, y, z, r: 1.2, col: [0.75, 1.0, 0.25], power: 0.08 });
+      });
+    }
+  }
+}
+
+function pickPlants(fwd) {
+  const region = state.region, { place, look, order, starts, side } = region.plants;
+  const buckets = new Map();
+  const put = (kind, variant, lod, x, y, z, scale, turn, tint) => {
+    const key = modelIndex(kind, variant % VARIANTS, lod);
+    let b = buckets.get(key);
+    if (!b) { b = []; buckets.set(key, b); }
+    b.push(x, y, z, scale, Math.sin(turn), Math.cos(turn), tint, kind < 7 && lod < 2 ? (lod === 0 ? 1 : -1) : 0);
+  };
+  // Schools of fish over a living sea floor, each circling its own centre. They are
+  // laid out on a 40 m grid around the eye from a hash, so they stay put as it moves.
+  const seaLife = region.info.setting?.seabed ?? 0;
+  if (seaLife >= 2 && seaLife <= 5 && !OFF.has('fish')) {
+    const cell = 40;
+    const gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell);
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+      const a = gx + i, b = gz + j;
+      if (hash(a * 31 + 7, b * 17 + 3) > 0.7) continue;
+      const cx = (a + 0.5) * cell, cz = (b + 0.5) * cell;
+      const top = region.waterAt(cx, cz), bed = region.heightAt(cx, cz);
+      if (top - bed < 2.5) continue;
+      const cy = bed + 1.2 + (top - bed - 2.2) * hash(a + 3, b - 5) * 0.8;
+      const kind = Math.floor(hash(a - 11, b + 13) * 3);
+      const count = 16 + Math.floor(hash(a + 21, b) * 40);
+      const radius = 3 + 6 * hash(a, b + 41);
+      const speed = (0.9 + 0.8 * hash(a + 5, b + 5)) * (hash(a, b) < 0.5 ? -1 : 1);
+      const size = kind === 0 ? 0.35 : 0.22;
+      const bucket = modelIndex(22, kind, 0);
+      let list = buckets.get(bucket);
+      if (!list) { list = []; buckets.set(bucket, list); }
+      for (let f = 0; f < count; f++) {
+        const r1 = hash(a * 7 + f, b * 13 - f), r2 = hash(a - f * 3, b + f * 5), r3 = hash(f, a + b);
+        list.push(cx, cy + (r3 - 0.5) * 1.6, cz, size * (0.8 + 0.4 * r1), hash(a, b + 7) * 6.283 + f * 0.09 + r2 * 0.5, speed * (0.95 + 0.1 * r1), 1, radius + (r2 - 0.5) * 2.2);
+      }
+    }
+  }
+  state.beetles = [];
+  if (!OFF.has('animals')) placeAnimals(region, buckets, seaLife);
+  if (!OFF.has('clutter') && state.y - region.heightAt(state.x, state.z) < 40) placeClutter(region, buckets);
+  const half = region.size / 2;
+  const fl = Math.hypot(fwd[0], fwd[2]) || 1, fx = fwd[0] / fl, fz = fwd[2] / fl;
+  const lookingDown = fwd[1] < -0.75;
+  for (let cj = 0; cj < side; cj++) for (let ci = 0; ci < side; ci++) {
+    const mx = (ci + 0.5) * CHUNK - half - state.x, mz = (cj + 0.5) * CHUNK - half - state.z;
+    const d = Math.hypot(mx, mz);
+    if (d > FAR + CHUNK) continue;
+    // Skip squares behind the eye or well off to the side.
+    if (d > CHUNK * 1.6 && !lookingDown && (mx * fx + mz * fz) / d < 0.42) continue;
+    const c = cj * side + ci;
+    if (OFF.has('plants')) continue;
+    for (let s = starts[c]; s < starts[c + 1]; s++) {
+      const p = order[s], kind = look[p * 4];
+      const x = place[p * 4], y = place[p * 4 + 1], z = place[p * 4 + 2];
+      const dist = Math.hypot(x - state.x, z - state.z, y - state.y);
+      const range = kind === 11 ? ROCK_RANGE : UNDER_RANGE;
+      if (dist > (kind < 7 ? FAR : range[2])) continue;
+      // Past the middle distance, draw every other bush: the ground colour carries the rest.
+      if (kind >= 7 && kind !== 11 && dist > range[1] * 1.4 && (p & 1)) continue;
+      const variant = look[p * 4 + 1], scale = place[p * 4 + 3];
+      const turn = (look[p * 4 + 2] / 255) * 6.283, tint = look[p * 4 + 3] / 255;
+      if (kind < 7) {
+        for (const lod of treeLevels(dist)) put(kind, variant, lod, x, y, z, scale, turn, tint);
+      } else {
+        put(kind, variant, dist < range[0] ? 0 : dist < range[1] ? 1 : 2, x, y, z, scale, turn, tint);
+      }
+    }
+  }
+  // Grass and flowers are not stored. They grow around the eye from the ground cover.
+  // Under shallow warm water, seagrass takes the place of grass.
+  const seaBed = region.info.setting?.seabed ?? 0;
+  const seagrass = seaBed === 5 ? 0.75 : seaBed === 3 ? 0.3 : seaBed === 2 ? 0.12 : 0;
+  const grassOn = (x, z) => {
+    if (Math.abs(x) > half - 2 || Math.abs(z) > half - 2) return 0;
+    const deep = region.waterAt(x, z) - region.heightAt(x, z);
+    if (deep > 0.3 && deep < 12 && seagrass) return seagrass * (1 - deep / 12);
+    if (deep > -0.02) return 0;
+    const cell = region.cellAt(x, z), k = region.cover[cell];
+    return k === 2 ? 0.35 + 0.65 * (region.moist[cell] / 255) : k === 3 ? 0.14 : k === 4 ? 0.1 : k === 8 ? 0.25 : 0;
+  };
+  if (state.region.recipe.atmosphere !== 'none' && !OFF.has('grass')) {
+    const near = 24, stepN = 0.34;
+    const gx0 = Math.floor((state.x - near) / stepN), gz0 = Math.floor((state.z - near) / stepN), span = Math.ceil((near * 2) / stepN);
+    for (let j = 0; j < span; j++) for (let i = 0; i < span; i++) {
+      const gi = gx0 + i, gj = gz0 + j;
+      const x = (gi + hash(gi, gj)) * stepN, z = (gj + hash(gj + 91, gi)) * stepN;
+      const d = Math.hypot(x - state.x, z - state.z);
+      if (d > near) continue;
+      const r = hash(gi * 7 + 3, gj * 13 + 5);
+      if (seaBed === 3 && r < 0.07 && region.waterAt(x, z) > region.heightAt(x, z) + 0.4) {
+        reefPiece(put, gi, gj, x, region.heightAt(x, z), z, region.waterAt(x, z) - region.heightAt(x, z), 0, buckets);
+        continue;
+      }
+      const chance = grassOn(x, z);
+      if (r > chance * (1 - 0.5 * (d / near))) continue;
+      const flower = hash(gi + 500, gj - 500) < 0.035 * chance;
+      const wet = region.waterAt(x, z) > region.heightAt(x, z);
+      put(wet ? 20 : flower ? 17 : 15, Math.floor(r * 97) % VARIANTS, d < 9 ? 0 : 1, x, region.heightAt(x, z), z, 0.7 + 0.9 * hash(gi, gj + 77) * chance + (flower ? 0.2 : 0), r * 80, hash(gi - 9, gj));
+    }
+    const far = 130, stepF = 1.15;
+    const fx0 = Math.floor((state.x - far) / stepF), fz0 = Math.floor((state.z - far) / stepF), spanF = Math.ceil((far * 2) / stepF);
+    for (let j = 0; j < spanF; j++) for (let i = 0; i < spanF; i++) {
+      const gi = fx0 + i, gj = fz0 + j;
+      const x = (gi + hash(gi, gj + 1000)) * stepF, z = (gj + hash(gj + 1091, gi)) * stepF;
+      const dx = x - state.x, dz = z - state.z, d = Math.hypot(dx, dz);
+      if (d > far || d < near * 0.75) continue;
+      if (d > 30 && (dx * fx + dz * fz) / d < 0.5) continue;
+      const r = hash(gi * 5 + 1, gj * 11 + 7);
+      const wet = region.waterAt(x, z) > region.heightAt(x, z) + 0.4;
+      // On a reef, small coral heads fill in between the stored large ones.
+      if (wet && seaBed === 3 && r < 0.5) {
+        reefPiece(put, gi + 7000, gj, x, region.heightAt(x, z), z, region.waterAt(x, z) - region.heightAt(x, z), d < 40 ? 0 : 1, null);
+        continue;
+      }
+      const chance = grassOn(x, z);
+      if (r > chance * (1.1 - 0.6 * (d / far))) continue;
+      put(wet ? 20 : 16, Math.floor(r * 89) % VARIANTS, d < 60 ? 1 : 2, x, region.heightAt(x, z), z, 1.0 + 1.3 * (d / far) + 0.5 * r, r * 60, hash(gi - 19, gj));
+    }
+  }
+  let total = 0;
+  for (const b of buckets.values()) total += b.length;
+  const data = new Float32Array(total);
+  const draws = [];
+  let at = 0;
+  for (const [key, b] of buckets) { data.set(b, at); draws.push({ model: models[key], first: at / 8, count: b.length / 8 }); at += b.length; }
+  if (!state.instanceBuffer || state.instanceBuffer.size < data.byteLength) {
+    state.instanceBuffer?.destroy();
+    state.instanceBuffer = device.createBuffer({ size: Math.max(1 << 20, data.byteLength * 1.5 | 0) & ~3, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  }
+  device.queue.writeBuffer(state.instanceBuffer, 0, data);
+  state.draws = draws;
+  window.__drawn = { draws: draws.length, plants: total / 8, triangles: draws.reduce((s, d) => s + (d.model.vertices / 3) * d.count, 0) };
+}
+
+// Sunlight left after its path through the air, as the ground receives it.
+function sunColour(sunY, air, haze, tint, planetR, height) {
+  if (air.density <= 0) return [6.4, 6.4, 6.4];
+  const r0 = planetR + Math.max(height, 0);
+  const b = r0 * sunY;
+  const top = planetR + 100000;
+  const far = -b + Math.sqrt(Math.max(0, b * b - (r0 * r0 - top * top)));
+  let dr = 0, dm = 0;
+  const steps = 40;
+  for (let i = 0; i < steps; i++) {
+    const s = ((i + 0.5) / steps) * far;
+    const h = Math.max(0, Math.sqrt(r0 * r0 + 2 * b * s + s * s) - planetR);
+    dr += Math.exp(-h / 8000) * (far / steps); dm += Math.exp(-h / 1200) * (far / steps);
+  }
+  const beta = [5.8e-6, 13.5e-6, 33.1e-6];
+  const below = Math.max(0, Math.min(1, (sunY + 0.06) / 0.08));
+  return beta.map((bR, k) => 6.4 * below * Math.exp(-(bR * tint[k] * dr + 21e-6 * 1.1 * haze * dm) * air.density));
+}
+
+let depthTex = null, colourTex = null, hdrTex = null, postBind = null;
+function targets(w, h) {
+  if (depthTex && depthTex.width === w && depthTex.height === h) return;
+  depthTex?.destroy(); colourTex?.destroy(); hdrTex?.destroy();
+  depthTex = device.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+  hdrTex = device.createTexture({ size: [w, h], format: HDR, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+  colourTex = offscreen ? device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }) : null;
+  postBind = device.createBindGroup({ layout: postLayout, entries: [
+    { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 2, resource: shadowSampler },
+    { binding: 9, resource: skyTex.createView() }, { binding: 10, resource: shadowTex.createView() }, { binding: 13, resource: cloudShadowTex.createView() },
+    { binding: 14, resource: hdrTex.createView() }, { binding: 15, resource: depthTex.createView() },
+    { binding: 16, resource: vol3(noise.shape) }, { binding: 17, resource: vol3(noise.detail) }, { binding: 18, resource: { buffer: boltBuffer } },
+  ] });
+}
+
+// ---- Lightning ---------------------------------------------------------------
+// A bolt is a line from the cloud base to the ground, broken at its middle again and again, with side branches.
+function strike(seed, x, z, top, bottom) {
+  let k = 0;
+  const rnd = () => hash(seed, k++) - 0.5;
+  const path = (a, b, levels, wander) => {
+    let pts = [a, b];
+    for (let l = 0; l < levels; l++) {
+      const next = [pts[0]];
+      for (let i = 1; i < pts.length; i++) {
+        const p = pts[i - 1], q = pts[i];
+        next.push([(p[0] + q[0]) / 2 + rnd() * wander, (p[1] + q[1]) / 2 + rnd() * wander * 0.3, (p[2] + q[2]) / 2 + rnd() * wander], q);
+      }
+      pts = next; wander *= 0.52;
+    }
+    return pts;
+  };
+  const drop = top - bottom;
+  const main = path([x + rnd() * drop * 0.5, top, z + rnd() * drop * 0.5], [x, bottom, z], 4, drop * 0.22);
+  const segs = [];
+  for (let i = 1; i < main.length; i++) segs.push([main[i - 1], main[i], 1]);
+  for (const at of [4, 7, 10]) {
+    const from = main[at], reach = drop * (0.18 + 0.2 * (rnd() + 0.5));
+    const branch = path(from, [from[0] + rnd() * reach * 2.4, from[1] - reach, from[2] + rnd() * reach * 2.4], 2, reach * 0.3);
+    for (let i = 1; i < branch.length; i++) segs.push([branch[i - 1], branch[i], 0.45]);
+  }
+  boltData.fill(0);
+  const count = Math.min(BOLT_SEGMENTS, segs.length);
+  boltData[0] = count;
+  for (let i = 0; i < count; i++) { boltData.set([...segs[i][0], segs[i][2]], 4 + i * 8); boltData.set([...segs[i][1], segs[i][2]], 8 + i * 8); }
+  return { light: main[5], began: state.time };
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  const region = state.region;
+  const dpr = Math.min(2, window.devicePixelRatio || 1) * num('scale', 1);
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  targets(w, h);
+  if (!params.has('t')) state.time = now / 1000;
+  move(dt);
+
+  const cp = Math.cos(state.pitch);
+  const fwd = [Math.sin(state.yaw) * cp, Math.sin(state.pitch), -Math.cos(state.yaw) * cp];
+  const right = normalize(cross(fwd, [0, 1, 0])), up = cross(right, fwd);
+  const eye = [state.x, state.y, state.z];
+  const fov = (num('fov', 62) * Math.PI) / 180, tanHalf = Math.tan(fov / 2), aspect = w / h;
+  const nearP = 0.25, farP = 40000, f = 1 / tanHalf;
+  const proj = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, farP / (nearP - farP), -1, 0, 0, (nearP * farP) / (nearP - farP), 0];
+  const viewProj = multiply(proj, lookAt(eye, fwd, [0, 1, 0]));
+
+  // The sun rises in the east, stands in the south at noon and sets in the west.
+  const hour = Number($('hour').value);
+  const day = ((hour - 6) / 12) * Math.PI;
+  const el = Math.sin(day) * ((num('noon', 58) * Math.PI) / 180), az = Math.PI / 2 - day;
+  const sun = normalize([Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)]);
+  // Weather that changes by itself moves the sliders.
+  if ($('auto').checked) {
+    const wx = weatherAt(state.time, state.weatherSeed);
+    $('clouds').value = Math.round(wx.clouds * 100); $('rain').value = Math.round(wx.rain * 100); $('wind').value = Math.round(wx.wind * 100);
+  }
+  const clouds = Number($('clouds').value) / 100, rain = Number($('rain').value) / 100;
+  const weatherDt = Math.max(0, Math.min(1, state.time - (state.weatherTime ?? state.time)));
+  state.weatherTime = state.time;
+  const flow = stepWeather(state.weather, state.time, weatherDt, {
+    wind: Number($('wind').value) / 100, rain, heading: (num('winddir', 35) * Math.PI) / 180, seed: state.weatherSeed, size: region.size,
+  });
+  const wind = flow.strength;
+  const air = state.air;
+  const overcast0 = Math.max(0, Math.min(1, (Math.max(clouds, rain) - 0.55) / 0.4));
+  const cover = air.density > 0 ? Math.max(clouds, rain * 0.6 + 0.4 * Math.min(1, rain * 4)) : 0;
+  const haze = air.haze * (0.4 + (Number($('haze').value) / 100) * 6);
+  const planetR = region.recipe.radiusKm * 1000;
+  const mist = Number($('mist').value) / 100;
+  // The eye gets used to dim light, as a camera on automatic does.
+  // Under deep water it adapts further, toward what the lamp and glowing things show.
+  const waterTop = region.waterAt(state.x, state.z);
+  const under = state.y < waterTop - 0.05;
+  const daylight = under ? Math.exp(-0.06 * (waterTop - state.y)) * Math.max(0.05, sun[1]) : 1;
+  // Under water the eye adapts only part of the way, so going deeper looks darker,
+  // as it does to a diver. Past about 150 m only the lamp and living lights show much.
+  const auto = (1 + 1.5 * (1 - Math.max(0, Math.min(1, sun[1] / 0.45))) + overcast0 * (1.0 + 1.6 * Math.max(0, Math.min(1, (rain - 0.25) / 0.6))))
+    * (under ? 1 + 0.8 * (1 - Math.min(1, daylight * 4)) : 1);
+  const sunCol = sunColour(sun[1], air, haze, air.tint, planetR, state.y);
+  const overcast = Math.max(0, Math.min(1, (cover - 0.55) / 0.4));
+  const storm = Math.max(0, Math.min(1, (rain - 0.25) / 0.6));
+  const cloudBase = state.land.mean + 1300 + state.land.relief * 0.45 - 450 * storm;
+  const cloudDeep = 2600 + 6400 * storm;
+
+  // Lightning in a heavy storm: a few quick strokes down one path.
+  const ahead = (dist, turn) => [state.x + Math.sin(state.yaw + turn) * dist, state.z - Math.cos(state.yaw + turn) * dist];
+  const groundAt = (x, z) => (Math.abs(x) < region.size / 2 && Math.abs(z) < region.size / 2 ? Math.max(region.heightAt(x, z), region.waterAt(x, z)) : state.land.mean);
+  if (params.has('flash')) {
+    if (state.flash > 0 && !state.bolt) {
+      const [bx, bz] = ahead(num('boltdist', 2600), (num('boltturn', 8) * Math.PI) / 180);
+      state.bolt = strike(num('boltseed', 7), bx, bz, cloudBase + 150, groundAt(bx, bz));
+    }
+  } else {
+    if (state.bolt) {
+      const age = state.time - state.bolt.began;
+      state.flash = [0, 0.09, 0.17, 0.34].reduce((f, t0, i) => f + (age >= t0 ? Math.exp(-(age - t0) * 26) * (1 - i * 0.2) : 0), 0);
+      if (age > 0.9) { state.bolt = null; state.flash = 0; }
+    } else if (storm > 0.4 && Math.random() < dt * 0.22 * storm) {
+      const [bx, bz] = ahead(900 + Math.random() * 5200, (Math.random() - 0.5) * 2.4);
+      state.bolt = strike((Math.random() * 1e9) | 0, bx, bz, cloudBase + 150, groundAt(bx, bz));
+    }
+  }
+  boltData[1] = state.bolt ? Math.min(1.5, state.flash) : 0;
+  device.queue.writeBuffer(boltBuffer, 0, boltData);
+  const light = state.bolt ? state.bolt.light : [0, 0, 0];
+  state.sunY = sun[1];
+
+  // The shadow map follows the eye.
+  const range = 230;
+  const focus = [eye[0] + fwd[0] * range * 0.55, region.heightAt(eye[0] + fwd[0] * range * 0.55, eye[2] + fwd[2] * range * 0.55), eye[2] + fwd[2] * range * 0.55];
+  const lightDir = sun[1] > 0.05 ? sun : normalize([sun[0], 0.05, sun[2]]);
+  const lightEye = [focus[0] + lightDir[0] * 1500, focus[1] + lightDir[1] * 1500, focus[2] + lightDir[2] * 1500];
+  const lightView = lookAt(lightEye, lightDir.map((v) => -v), Math.abs(lightDir[1]) > 0.98 ? [1, 0, 0] : [0, 1, 0]);
+  const ln = 10, lf = 3000;
+  const ortho = [1 / range, 0, 0, 0, 0, 1 / range, 0, 0, 0, 0, -1 / (lf - ln), 0, 0, 0, -ln / (lf - ln), 1];
+  const shadowVP = multiply(ortho, lightView);
+
+  uniforms.set(viewProj, 0); uniforms.set(shadowVP, 16);
+  uniforms.set([...eye, state.time, ...sun, 0, ...sunCol, 0, ...right, tanHalf, ...up, aspect, ...fwd, (Number($('exposure').value) / 100) * auto,
+    cover, rain, wind, state.flash, air.density, haze, planetR, Math.min(1, rain * 2.5),
+    ...air.tint, air.density > 0 ? mist : 0, region.size, region.n, range, state.meshStep, flow.dir[0], flow.dir[1], state.grid, overcast,
+    cloudBase, cloudDeep, storm, groundAt(state.x, state.z), ...light, state.bolt ? Math.min(1.5, state.flash) : 0,
+    Math.round(96 * QUALITY), Math.round(20 * QUALITY), nearP, farP, ...state.land.tone, state.land.low - 2,
+    region.waterAt(state.x, state.z), state.y < region.waterAt(state.x, state.z) - 0.05 ? 1 : 0, region.info.setting?.seabed ?? 0, 0], 32);
+
+  // The moon stands where the sun will be in twelve hours, and lights the night when it is up.
+  const moonDay = day + Math.PI;
+  const moonEl = Math.sin(moonDay) * ((num('noon', 58) * Math.PI) / 180) * 0.9 + 0.12, moonAz = Math.PI / 2 - moonDay + 0.3;
+  const moon = normalize([Math.cos(moonEl) * Math.sin(moonAz), Math.sin(moonEl), Math.cos(moonEl) * Math.cos(moonAz)]);
+  const night = Math.max(0, Math.min(1, (0.04 - sun[1]) / 0.2));
+  const moonPower = night * Math.max(0, Math.min(1, moon[1] * 4)) * num('moon', 1) * 0.22 * (1 - 0.7 * overcast);
+  // The lamp comes on by itself where little daylight is left: deep water or night under the sea.
+  const lampOn = state.lamp ?? (under && daylight < 0.12);
+  state.lampOn = lampOn;
+  // Nearby lights: a lightning stroke first, then the closest glowing things.
+  const spots = (state.lightSpots ?? []).map((l) => ({ ...l, d: Math.hypot(l.x - state.x, l.y - state.y, l.z - state.z) })).filter((l) => l.d < l.r * 8).sort((a, b) => a.d - b.d);
+  if (state.bolt && state.flash > 0.01) spots.unshift({ x: light[0], y: light[1], z: light[2], r: 900, col: [0.72, 0.8, 1.0], power: 5 * Math.min(1.5, state.flash) });
+  const lit = spots.slice(0, MAX_LIGHTS);
+  uniforms.set([lampOn ? 12 : 0, lit.length, 0, 0, ...moon, moonPower], 96);
+  lit.forEach((l, i) => uniforms.set([l.x, l.y, l.z, l.r, l.col[0] * l.power, l.col[1] * l.power, l.col[2] * l.power, 0], 104 + i * 8));
+  uniforms.set([
+    flow.air[0], flow.air[1], flow.speed, flow.gustiness,
+    flow.waves.hs, flow.waves.length, flow.waves.phase, 0,
+    flow.tide[0], flow.tide[1], flow.drift[0], flow.drift[1],
+    flow.water[0], flow.water[1], flow.waves.dir[0], flow.waves.dir[1],
+    flow.cloud[0], flow.cloud[1], flow.lake.hs, flow.lake.length,
+  ], 168);
+  state.flow = flow;
+  // The fine ground mesh, centred on the eye, while the eye is near the ground.
+  const detailOn = !OFF.has('relief') && state.y - region.heightAt(state.x, state.z) < 60;
+  const snap = (v) => Math.round(v / DETAIL_STEP) * DETAIL_STEP;
+  state.detailOn = detailOn;
+  uniforms.set([snap(state.x), snap(state.z), detailOn ? ((DETAIL_SIDE - 1) / 2) * DETAIL_STEP : 0, DETAIL_STEP], 188);
+  device.queue.writeBuffer(uniformBuffer, 0, uniforms);
+
+  // Choose plants again only after moving or turning a little.
+  const lp = state.lastPick;
+  if (!lp || Math.hypot(lp.x - state.x, lp.z - state.z, lp.y - state.y) > PICK_STEP || Math.abs(lp.yaw - state.yaw) > 0.06 || Math.abs(lp.pitch - state.pitch) > 0.1) {
+    pickPlants(fwd);
+    state.lastPick = { x: state.x, y: state.y, z: state.z, yaw: state.yaw, pitch: state.pitch };
+  }
+
+  if (state.water) {
+    // A still picture first lets the water run for a while, so it shows a settled state.
+    const steps = state.soaked ? (params.has('t') ? 1 : 4) : Math.max(1, Math.round(num('soak', params.has('t') ? 30 : 2) / 0.2));
+    for (let left = steps; left > 0; left -= 50) state.water.step(Math.min(50, left), rain);
+    state.soaked = true;
+  }
+  const encoder = device.createCommandEncoder();
+  if (state.beetles.length) {
+    state.beetles.forEach((b, i) => beetlePose(b, state.time, footData, i * POSE_FLOATS));
+    footData[3] = state.beetles.length;
+    device.queue.writeBuffer(footTargets, 0, footData, 0, state.beetles.length * POSE_FLOATS);
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(gait);
+    pass.setBindGroup(0, state.gaitBind);
+    pass.dispatchWorkgroups(state.beetles.length);
+    pass.end();
+  } else {
+    encoder.clearBuffer(footBuffer, 0, 16);
+  }
+  const skyKey = [hour, haze, Math.round(state.y / 50), air.density].join();
+  if (skyKey !== state.skyKey) {
+    state.skyKey = skyKey;
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: skyTex.createView(), loadOp: 'clear', storeOp: 'store' }] });
+    pass.setPipeline(pipes.skyBake); pass.setBindGroup(0, state.lightBind); pass.draw(3); pass.end();
+  }
+  const drawPlants = (pass) => {
+    pass.setVertexBuffer(1, state.instanceBuffer);
+    for (const d of state.draws) { pass.setVertexBuffer(0, d.model.buffer); pass.draw(d.model.vertices, d.count, 0, d.first); }
+  };
+  {
+    const pass = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: shadowTex.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+    pass.setBindGroup(0, state.lightBind);
+    pass.setPipeline(pipes.shadowTerrain); pass.setIndexBuffer(state.indexBuffer, 'uint32'); pass.drawIndexed(state.indexCount);
+    if (state.draws.length && !OFF.has('shadows')) { pass.setPipeline(pipes.shadowPlant); drawPlants(pass); }
+    pass.end();
+  }
+  {
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: cloudShadowTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 1, g: 1, b: 1, a: 1 } }] });
+    pass.setPipeline(pipes.cloudShadow); pass.setBindGroup(0, volumeBind); pass.draw(3); pass.end();
+  }
+  {
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: hdrTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+      depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    });
+    pass.setBindGroup(0, state.mainBind);
+    pass.setPipeline(pipes.terrain); pass.setIndexBuffer(state.indexBuffer, 'uint32'); pass.drawIndexed(state.indexCount);
+    if (state.detailOn) { pass.setPipeline(pipes.detail); pass.setIndexBuffer(detailBuffer, 'uint32'); pass.drawIndexed(detailIndex.length); pass.setIndexBuffer(state.indexBuffer, 'uint32'); }
+    if (state.draws.length) { pass.setPipeline(pipes.plant); drawPlants(pass); }
+    if (!OFF.has('water')) { pass.setPipeline(pipes.water); pass.drawIndexed(state.indexCount); }
+    pass.end();
+  }
+  {
+    const target = offscreen ? colourTex.createView() : context.getCurrentTexture().createView();
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
+    pass.setPipeline(pipes.post); pass.setBindGroup(0, postBind); pass.draw(3); pass.end();
+  }
+  device.queue.submit([encoder.finish()]);
+  // Wait for the graphics card before starting the next frame, so slow machines do not fall behind.
+  device.queue.onSubmittedWorkDone().then(() => { window.__frames = (window.__frames || 0) + 1; requestAnimationFrame(frame); });
+}
+
+// Set the clock for the next frame (used to record clips). Returns the frames drawn so far.
+window.__seek = (t) => { state.time = t; return window.__frames || 0; };
+// Returns the last frame as a PNG data URL. Check pictures use this with offscreen=1.
+window.__capture = async () => {
+  if (!colourTex) throw new Error('Capture needs offscreen=1 in the address.');
+  await device.queue.onSubmittedWorkDone();
+  const w = colourTex.width, h = colourTex.height;
+  const rowBytes = Math.ceil((w * 4) / 256) * 256;
+  const buffer = device.createBuffer({ size: rowBytes * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture: colourTex }, { buffer, bytesPerRow: rowBytes }, [w, h]);
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const raw = new Uint8Array(buffer.getMappedRange());
+  const flat = document.createElement('canvas'); flat.width = w; flat.height = h;
+  const image = new ImageData(w, h);
+  for (let y = 0; y < h; y++) image.data.set(raw.subarray(y * rowBytes, y * rowBytes + w * 4), y * w * 4);
+  flat.getContext('2d').putImageData(image, 0, 0);
+  buffer.unmap();
+  return flat.toDataURL('image/png');
+};
+requestAnimationFrame(frame);

@@ -1,0 +1,38 @@
+{
+  "name": "space-sandbox",
+  "version": "0.0.1",
+  "description": "Star systems and planets you can fly down to and walk on. One recipe in, a whole world out.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "space-sandbox": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "viewer",
+    "recipes",
+    "schema",
+    "skills",
+    "docs",
+    "AGENTS.md",
+    "REFERENCES.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "sandbox": "node src/cli.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "schema": "node scripts/write-schema.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

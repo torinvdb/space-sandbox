@@ -1,0 +1,15 @@
+{
+  "id": "airless",
+  "description": "A small dead moon. No air, no water, bare rock in hard sunlight.",
+  "seed": "grey-companion",
+  "radiusKm": 1700,
+  "oceanFraction": 0,
+  "atmosphere": "none",
+  "reliefKm": 4,
+  "plates": 6,
+  "age": 0.9,
+  "equatorTempC": 110,
+  "poleTempC": -160,
+  "wetness": 0,
+  "craters": 0.9
+}
