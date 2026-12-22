@@ -9,7 +9,7 @@
 //
 // Distances are camera-relative and in AU.
 
-const COMMON = /* wgsl */ `
+export const COMMON = /* wgsl */ `
 struct Camera {
   right: vec4f, up: vec4f, fwd: vec4f,
   view: vec4f,      // tan of half the vertical field of view, aspect, time, exposure
@@ -52,7 +52,68 @@ fn project(p: vec3f) -> vec4f {
 }
 `;
 
-export const SKY = COMMON + /* wgsl */ `
+// The background sky along one direction, so the black hole can look it up
+// along bent rays and the ground view can show the same stars. Its helpers have their
+// own names, as each viewer's shaders already have a hash and a noise.
+export const STARS = /* wgsl */ `
+fn starHash(p: vec3f) -> f32 {
+  var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yxz + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+fn starNoise(p: vec3f) -> f32 {
+  let i = floor(p); let f = fract(p);
+  let w = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(starHash(i), starHash(i + vec3f(1, 0, 0)), w.x), mix(starHash(i + vec3f(0, 1, 0)), starHash(i + vec3f(1, 1, 0)), w.x), w.y),
+             mix(mix(starHash(i + vec3f(0, 0, 1)), starHash(i + vec3f(1, 0, 1)), w.x), mix(starHash(i + vec3f(0, 1, 1)), starHash(i + vec3f(1, 1, 1)), w.x), w.y), w.z);
+}
+fn starFbm(p0: vec3f) -> f32 {
+  var p = p0; var a = 0.5; var s = 0.0;
+  for (var i = 0; i < 5; i++) { s += a * starNoise(p); p = p * 2.03 + vec3f(17.1, 3.7, 9.2); a *= 0.5; }
+  return s;
+}
+
+fn skyColour(rd: vec3f) -> vec3f {
+  var c = vec3f(0.0);
+  // Stars in three sizes of cell, so bright stars are rare and faint ones common.
+  // The band of the galaxy holds more of them.
+  let north = normalize(vec3f(0.3, 0.9, -0.2));
+  let core = normalize(cross(north, vec3f(0.1, 0.2, 1.0)));
+  let height = dot(rd, north);
+  let bulge = max(dot(rd, core), 0.0);
+  let band = exp(-pow(height * (6.5 - 3.0 * pow(bulge, 6.0)), 2.0)) * (0.35 + 0.65 * smoothstep(-0.6, 1.0, dot(rd, core)));
+  var scales = array<f32, 3>(120.0, 320.0, 760.0);
+  var chances = array<f32, 3>(0.9988, 0.9968, 0.9925);
+  var powers = array<f32, 3>(5.0, 0.7, 0.1);
+  for (var k = 0; k < 3; k++) {
+    let scale = scales[k];
+    let cell = floor(rd * scale);
+    let h = starHash(cell + f32(k) * 41.0);
+    if (h > chances[k] - band * (1.0 - chances[k]) * 2.0) {
+      let centre = (cell + 0.2 + 0.6 * vec3f(starHash(cell + 1.0), starHash(cell + 2.0), starHash(cell + 3.0))) / scale;
+      let d = length(rd - normalize(centre)) * scale * 760.0 / scale;
+      let t = starHash(cell + 7.0);
+      // Few blue stars, many yellow and red ones.
+      let tint = mix(mix(vec3f(1.0, 0.62, 0.38), vec3f(1.0, 0.93, 0.82), smoothstep(0.0, 0.6, t)), vec3f(0.62, 0.76, 1.0), smoothstep(0.7, 1.0, t));
+      let bright = pow(starHash(cell + 9.0), 3.0);
+      c += tint * exp(-d * d * select(5.0, 1.6, k == 0)) * powers[k] * (0.25 + 2.0 * bright);
+    }
+  }
+  // Light of the stars too faint to see singly, cut by dust lanes near the middle of the band.
+  if (band > 0.01) {
+    let cloud = starFbm(rd * 5.0 + 3.0) * 0.6 + starFbm(rd * 17.0) * 0.4;
+    let lane = smoothstep(0.42, 0.62, starFbm(rd * 8.0 + vec3f(9.0, 2.0, 5.0)) + 0.12 * exp(-pow(height * 22.0, 2.0)));
+    let glow = band * smoothstep(0.25, 0.75, cloud) * (1.0 - 0.85 * lane);
+    c += mix(vec3f(0.55, 0.66, 0.95), vec3f(1.0, 0.82, 0.6), pow(bulge, 3.0)) * glow * (0.06 + 0.09 * pow(bulge, 8.0));
+    // Pink patches where young stars light up hydrogen.
+    let knots = smoothstep(0.72, 0.85, starFbm(rd * 21.0 + 40.0)) * band;
+    c += vec3f(1.0, 0.3, 0.4) * knots * 0.05;
+  }
+  return c;
+}
+`;
+
+export const SKY = COMMON + STARS + /* wgsl */ `
 struct VOut { @builtin(position) pos: vec4f, @location(0) ndc: vec2f };
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
@@ -65,24 +126,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) ndc: vec2f };
 
 @fragment fn fs(in: VOut) -> @location(0) vec4f {
   let rd = rayDir(in.ndc);
-  var c = vec3f(0.0);
-  // Stars in two sizes of cell, so bright stars are rare and faint ones common.
-  for (var k = 0; k < 2; k++) {
-    let scale = select(900.0, 300.0, k == 0);
-    let cell = floor(rd * scale);
-    let h = hash3(cell + f32(k) * 41.0);
-    if (h > select(0.9975, 0.9994, k == 0)) {
-      let centre = (cell + vec3f(hash3(cell + 1.0), hash3(cell + 2.0), hash3(cell + 3.0))) / scale;
-      let d = length(rd - normalize(centre)) * scale;
-      let t = hash3(cell + 7.0);
-      let tint = mix(vec3f(1.0, 0.75, 0.55), vec3f(0.65, 0.78, 1.0), t);
-      c += tint * exp(-d * d * 6.0) * select(0.08, 0.5, k == 0) * (0.3 + 0.7 * hash3(cell + 9.0));
-    }
-  }
-  // A faint band of unresolved stars along one great circle, with dark lanes.
-  let band = exp(-pow(dot(rd, normalize(vec3f(0.3, 0.9, -0.2))) * 7.0, 2.0));
-  let dust = fbm(rd * 14.0);
-  c += vec3f(0.006, 0.0055, 0.005) * band * smoothstep(0.45, 0.7, dust) * (0.5 + fbm(rd * 60.0));
+  var c = skyColour(rd);
   // Glare and spikes around the star.
   let toStar = cam.star.xyz;
   let dist = length(toStar);

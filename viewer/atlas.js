@@ -27,12 +27,13 @@ export async function still() {
   const host = document.querySelector('#stageHost');
   let source = host.querySelector('canvas');
   if (!source) {
-    const frame = host.querySelector('iframe')?.contentWindow;
-    if (!frame?.__frames || frame.__error || !frame.__capture) throw new Error(frame?.__error || 'Scene unavailable. Wait or switch to Holo.');
+    const frame = host.querySelector('iframe:last-of-type')?.contentWindow;
+    if (!frame?.__frames || frame.__error || !frame.__view) throw new Error(frame?.__error || 'Scene unavailable. Wait or switch to Holo.');
     source = new Image();
-    try { source.src = await frame.__capture(); }
+    try { source.src = URL.createObjectURL(await frame.__view.picture()); }
     catch (err) { throw new Error(frame.__error || 'WebGPU capture failed. Switch to Holo or reload the renderer. ' + err.message); }
     await source.decode();
+    URL.revokeObjectURL(source.src);
   } else if (!source.sceneReady) throw new Error('Waiting for a Holo scene.');
   const canvas = surface(source.width, source.height);
   canvas.getContext('2d').drawImage(source, 0, 0);

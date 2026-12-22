@@ -29,7 +29,7 @@ const paths = {
   holo: 'M12 2 4 7v9l8 5 8-5V7zM4 7l8 5 8-5M12 12v9',
   real: disk + 'M8 9q1-2 4-2M7 18Q17 14 16 5',
   theme: disk + 'M12 3v18M8 7v10M5 10v4',
-  clean: 'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',
+  find: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.5 15.5 21 21',
   back: 'M20 12H4l7-7M4 12l7 7',
   bake: 'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
   reroll: 'M4 10a8 8 0 0 1 14-3l2 2m0-6v6h-6M20 14a8 8 0 0 1-14 3l-2-2m0 6v-6h6',

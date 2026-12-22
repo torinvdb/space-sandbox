@@ -25,11 +25,12 @@ Never call a planet done from the recipe alone. Review the baked result.
 | Biomes match the brief | The largest land biomes in `biomeShare` are the ones the brief describes |
 | No single plate dominates | `plates.largestShare` is below 0.45 |
 | Rivers exist on a wet world | `water.largestBasinKm2` is above 500000 on an Earth-sized world with rain |
+| Landforms are varied | On an Earth-like world `landformShare` has no single class above 0.4, and `mountains`, `river plain` and `delta` are above 0 |
 | Land masses match the brief | `regions` lists the continents the brief asks for, with fitting biomes and heat |
 
 ## Picture checks
 
-The sheet has a flat map on top, then the globe from front and back, then rainfall and temperature, then height and land masses. For a lit view with air and clouds, run `npm run sandbox -- shot out/<id> --out out/<id>/view.png`.
+The sheet has a flat map on top, then the globe from front and back, then rainfall and temperature, then height and land masses, then landforms and shaded relief. For a lit view with air and clouds, run `npm run sandbox -- shot out/<id> --out out/<id>/view.png`.
 
 | Check | Pass when |
 | --- | --- |

@@ -10,11 +10,14 @@ import { cellOfDirection } from './core/cubesphere.ts';
 import { BIOMES, SEABEDS, bakeGlobe } from './core/globe.ts';
 import { makeGrid } from './core/grid.ts';
 import { hash3, seedFromString } from './core/hash.ts';
+import { LANDFORMS, volcanoOf } from './core/landforms.ts';
 import { bakeRegion } from './core/region.ts';
 import { runDoctor } from './doctor.ts';
 import { DEFAULTS, validateRecipe, type Recipe } from './recipe.ts';
+import { systemEvents } from '../viewer/sim/smallbodies.js';
 import { SYSTEM_DEFAULTS, buildSystem, validateSystemRecipe, type StarSystem, type SystemRecipe } from './core/system.ts';
-import { writeRegion } from './regionstore.ts';
+import { planetHistory, regionHistory } from './life.ts';
+import { readRegionInfo, writeRegion } from './regionstore.ts';
 import { encodePng } from './render/png.ts';
 import { renderRegionSheet } from './render/regionsheet.ts';
 import { renderSheet } from './render/sheet.ts';
@@ -50,11 +53,22 @@ Planets:
   verify <planet>                Bake again from the stored recipe and compare every map hash.
   region <planet> [options]      Bake one explorable patch of ground on a baked planet.
       --biome <name>             A typical spot in that biome, on a river where there is one.
+      --landform <name>          Or the clearest case of a landform: volcano, canyon, glacial valley, fjord, delta, ...
       --seabed <name>            Or a spot on that kind of sea floor: coral reef, kelp forest, seagrass meadow, ...
       --lat <deg> --lon <deg>    Or an exact spot.
       --km <n>                   Edge length in km, 0.5 to 64. Default: 4
       --size <n>                 Cells along an edge, 64 to 2048. Default: 768
       --name <name>              Folder name under <planet>/regions. Default: the biome name.
+
+  history <planet>               Work out the planet's ice ages: cooling, ice, sea level and biomes, up to today.
+      --years <n>                Default: 400000
+  life <planet> --region <name>  Let the plants and animals of a patch live on for some years, and list what happened.
+      --years <n>                Default: 100
+      --warming <C>              Change the climate by this much from the first day. Default: 0
+
+Star systems:
+  events <system> [options]      List dated events: comets at their closest, meteor showers.
+      --from <y> --to <y>        Years since the start. Default: 0 to 10
 
 Viewing:
   view [dir] [options]           Serve the viewers for everything baked under dir. Default: out
@@ -65,14 +79,22 @@ Viewing:
       --day --focus --dist       Days since the start, body to look at, camera distance in AU.
       --yaw --pitch --boost      Camera angles in radians, smallest body size on screen in pixels.
       --mode rails|gravity       Kepler orbits or N-body gravity.
+      --orbits --comets --belts  0 hides them.
+      --frames --fps --speed     A run of numbered pictures, at --speed days for each second of film.
     A planet:
       --lon --lat --dist         Camera longitude and latitude in degrees, distance in planet radii.
-      --sun --sunh               Sun direction and height in degrees.
+      --sun --sunh               Sun direction and height in degrees. The height also sets the season.
       --clouds --air --size WxH  Cloud amount 0 to 100, air density percent, picture size.
+      --hours --aurora           Hours of weather since the start, aurora 0 to 100.
+      --ago <years>              The planet up to 400,000 years ago: ice sheets, sea level and biomes of that age.
       --airheight <n>            Air drawn n tenths as tall as true scale, 10 to 150. Default: 80
     A patch of ground (--region <name>):
       --x --z --h --yaw --pitch  Eye position (metres east and south of centre, height) and view angles.
-      --hour --clouds --rain --wind  Time of day 4 to 20, weather 0 to 100.
+      --hour --clouds --rain --wind  Time of day 0 to 24, weather 0 to 100.
+      --month --hours --auto 1  Time of year 1 to 12, and weather from the global simulation at that hour.
+      --years --warming --fire   Years of plant and animal life to pass first (0 for today's), C of climate change, hours since a fire was lit.
+      --snow --temp --aurora     Snow on the ground 0 to 1, air temperature in C, aurora 0 to 100.
+      --shower --meteors         Meteor shower by number from 0, and how many times its real rate.
 
 <recipe> is a path to a JSON file or the name of an example: ${exampleNames().join(', ')}.
 <planet> is a baked planet folder, a planet id under out/, or <system>/<body> for a world in a system.
@@ -194,8 +216,8 @@ function bakeSystem(recipe: SystemRecipe, args: string[]) {
   }
   return {
     ok: true, out: dir, seconds: (Date.now() - started) / 1000,
-    star: `${system.star.spectralClass} class, ${system.star.massSun} Sun masses, ${system.star.temperatureK} K`,
-    bodies: system.bodies.length, worlds: worlds.length, habitable: habitableWorlds(system),
+    star: system.star.blackHole ? `black hole, ${system.star.massSun} Sun masses` : `${system.star.spectralClass} class, ${system.star.massSun} Sun masses, ${system.star.temperatureK} K`,
+    bodies: system.bodies.length, comets: system.comets.length, belts: system.belts.length, worlds: worlds.length, habitable: habitableWorlds(system),
   };
 }
 
@@ -221,7 +243,26 @@ function region(planetArg: string | undefined, args: string[]) {
   let direction: [number, number, number];
   const wanted = option(args, '--biome');
   const wantedBed = option(args, '--seabed');
-  if (wantedBed) {
+  const wantedForm = option(args, '--landform');
+  if (wantedForm) {
+    const kind = (LANDFORMS as readonly string[]).indexOf(wantedForm);
+    if (kind < 1) fail(`Unknown landform "${wantedForm}".`, `Choose one of: ${LANDFORMS.slice(1).join(', ')}`);
+    // The clearest case of it: the most relief for high country, the biggest river for low, and green if there is a choice.
+    const grid = makeGrid(globe.n), rivers = kind >= 13, flat = kind === 1 || kind === 4 || kind === 11 || kind === 12;
+    let best = -1, bestScore = -Infinity;
+    for (let c = 0; c < grid.cells; c++) {
+      if (globe.landform[c] !== kind) continue;
+      let same = 0, lo = Infinity, hi = -Infinity;
+      for (let k = 0; k < 8; k++) { const nb = grid.nb[c * 8 + k], v = Math.max(0, globe.height[nb]); if (globe.landform[nb] === kind) same++; if (v < lo) lo = v; if (v > hi) hi = v; }
+      const relief = Math.min(1600, hi - lo);
+      const score = same * 6 + (rivers ? Math.min(900, globe.flow[c]) * 0.05 : flat ? -relief * 0.01 : relief * 0.03) + (globe.biome[c] === 1 && kind !== 11 ? -60 : 0) + (kind === 8 ? Math.min(400, globe.flow[c]) * 0.08 : 0)
+        // An erupting volcano makes the better picture.
+        + ((kind === 5 || kind === 6) && volcanoOf(seedFromString(recipe.seed), c, kind === 6).active ? 60 : 0);
+      if (score > bestScore) { bestScore = score; best = c; }
+    }
+    if (best < 0) fail(`This planet has no ${wantedForm}.`, `See landformShare in ${join(target, 'metrics.json')} for the landforms it has.`, 1);
+    direction = [grid.dir[best * 3], grid.dir[best * 3 + 1], grid.dir[best * 3 + 2]];
+  } else if (wantedBed) {
     const kind = (SEABEDS as readonly string[]).indexOf(wantedBed);
     if (kind < 1) fail(`Unknown seabed "${wantedBed}".`, `Choose one of: ${SEABEDS.slice(1).join(', ')}`);
     // A typical spot inside that kind of sea floor; for shallow kinds, one beside the coast.
@@ -254,13 +295,14 @@ function region(planetArg: string | undefined, args: string[]) {
     direction = [grid.dir[best * 3], grid.dir[best * 3 + 1], grid.dir[best * 3 + 2]];
   } else {
     if (option(args, '--lat') === undefined && option(args, '--lon') === undefined) {
-      fail('region needs a place.', `Pass --biome <name>, --seabed <name> or --lat <deg> --lon <deg>. Biomes: ${BIOMES.join(', ')}`);
+      fail('region needs a place.', `Pass --biome <name>, --landform <name>, --seabed <name> or --lat <deg> --lon <deg>. Biomes: ${BIOMES.join(', ')}`);
     }
     const lat = (numberOption(args, '--lat', 0, -90, 90) * Math.PI) / 180;
     const lon = (numberOption(args, '--lon', 0, -180, 180) * Math.PI) / 180;
     direction = [Math.cos(lat) * Math.sin(lon), Math.sin(lat), Math.cos(lat) * Math.cos(lon)];
   }
-  const km = numberOption(args, '--km', 4, 0.5, 64);
+  // A volcano or a trough needs more room than a meadow.
+  const km = numberOption(args, '--km', wantedForm && /volcano|glacial|fjord|canyon/.test(wantedForm) ? 8 : 4, 0.5, 64);
   const size = numberOption(args, '--size', 768, 64, 2048, true);
   const latDeg = (Math.asin(direction[1]) * 180) / Math.PI, lonDeg = (Math.atan2(direction[0], direction[2]) * 180) / Math.PI;
   const started = Date.now();
@@ -268,7 +310,7 @@ function region(planetArg: string | undefined, args: string[]) {
     centre: direction, sizeM: km * 1000, n: size, radiusKm: recipe.radiusKm, hasSea: recipe.oceanFraction > 0,
     hasAir: recipe.atmosphere !== 'none', wetness: recipe.wetness, seed: seedFromString(recipe.seed) ^ 0x3003,
   });
-  const name = option(args, '--name') ?? (wantedBed ?? BIOMES[globe.biome[cellOfDirection(globe.n, direction[0], direction[1], direction[2])]]).replace(/ /g, '-');
+  const name = option(args, '--name') ?? (wantedForm ?? wantedBed ?? BIOMES[globe.biome[cellOfDirection(globe.n, direction[0], direction[1], direction[2])]]).replace(/ /g, '-');
   const dir = join(target, 'regions', name);
   const info = writeRegion(dir, name, { latDeg: Math.round(latDeg * 100) / 100, lonDeg: Math.round(lonDeg * 100) / 100, direction }, patch);
   const sheet = renderRegionSheet(patch);
@@ -327,6 +369,10 @@ async function shot(planetArg: string | undefined, args: string[]) {
   if (air) query.set('air', air);
   const airHeight = option(args, '--airheight');
   if (airHeight) query.set('airHeight', airHeight);
+  for (const name of ['hours', 'aurora', 'exposure', 'ago']) {
+    const value = option(args, `--${name}`);
+    if (value !== undefined) query.set(name, value);
+  }
   // With --region the picture is taken on the ground, inside a baked patch.
   const regionName = option(args, '--region');
   let page = 'index.html';
@@ -335,7 +381,7 @@ async function shot(planetArg: string | undefined, args: string[]) {
     for (const key of [...query.keys()]) if (key !== 'ui' && key !== 'offscreen') query.delete(key);
     query.set('system', basename(dir));
     query.set('t', option(args, '--day') ?? '0');
-    for (const name of ['focus', 'dist', 'yaw', 'pitch', 'boost', 'exposure', 'mode', 'orbits']) {
+    for (const name of ['focus', 'dist', 'yaw', 'pitch', 'boost', 'exposure', 'mode', 'orbits', 'comets', 'belts', 'discK']) {
       const value = option(args, `--${name}`);
       if (value !== undefined) query.set(name, value);
     }
@@ -347,7 +393,7 @@ async function shot(planetArg: string | undefined, args: string[]) {
     for (const key of [...query.keys()]) if (key !== 'planet' && key !== 'ui' && key !== 'offscreen') query.delete(key);
     query.set('region', regionName);
     query.set('t', option(args, '--time') ?? '12');
-    for (const name of ['x', 'z', 'h', 'yaw', 'pitch', 'hour', 'clouds', 'rain', 'wind', 'haze', 'exposure', 'fov', 'step', 'flash', 'mist', 'soak', 'quality', 'flow', 'lamp', 'moon', 'off', 'winddir', 'auto']) {
+    for (const name of ['x', 'z', 'h', 'yaw', 'pitch', 'hour', 'clouds', 'rain', 'wind', 'haze', 'exposure', 'fov', 'step', 'flash', 'mist', 'soak', 'quality', 'flow', 'lamp', 'moon', 'off', 'winddir', 'auto', 'shower', 'meteors', 'month', 'years', 'warming', 'fire', 'hours', 'snow', 'temp', 'aurora', 'maglat']) {
       const value = option(args, `--${name}`);
       if (value !== undefined) query.set(name, value);
     }
@@ -366,15 +412,17 @@ async function shot(planetArg: string | undefined, args: string[]) {
       const dataUrl = (await tab.evaluate('window.__capture()')) as string;
       writeFileSync(file, Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
     };
-    // A ground view can be recorded as a run of numbered pictures, for a clip.
-    const frames = regionName ? numberOption(args, '--frames', 1, 1, 1000, true) : 1;
+    // A ground or system view can be recorded as a run of numbered pictures, for a clip.
+    const frames = regionName || systemAt ? numberOption(args, '--frames', 1, 1, 1000, true) : 1;
     if (frames === 1) { await save(out); return { ok: true, out }; }
     const fps = numberOption(args, '--fps', 12, 1, 60);
     const start = Number(query.get('t'));
+    // Ground clips run in seconds. System clips run in days, at --speed days for each second of film.
+    const rate = systemAt ? numberOption(args, '--speed', 3, 0, 1e6) : 1;
     const dot = out.lastIndexOf('.') > out.lastIndexOf('/') ? out.lastIndexOf('.') : out.length;
     const files: string[] = [];
     for (let i = 0; i < frames; i++) {
-      const drawn = (await tab.evaluate(`window.__seek(${start + i / fps})`)) as number;
+      const drawn = (await tab.evaluate(`window.__seek(${start + (i / fps) * rate})`)) as number;
       await tab.waitForFunction(`window.__frames > ${drawn + 1} || window.__error`, null, { timeout: 120000 });
       const file = `${out.slice(0, dot)}-${String(i).padStart(3, '0')}${out.slice(dot)}`;
       await save(file);
@@ -436,6 +484,37 @@ switch (command) {
   case 'bake':
     print(bake(target, rest));
     break;
+  case 'events': {
+    const dir = systemDir(target) ?? fail(target ? `${target} is not a baked star system.` : 'events needs a star system.', 'Bake one first: space-sandbox bake sunlike');
+    const system = JSON.parse(readFileSync(join(dir, 'system.json'), 'utf8')) as StarSystem;
+    if (!system.comets) fail(`${dir} was baked before comets were added.`, 'Bake it again: space-sandbox bake <recipe>');
+    const from = numberOption(rest, '--from', 0, -1e6, 1e6), to = numberOption(rest, '--to', from + 10, from, from + 10000);
+    const events = systemEvents(system, from, to).map((e) => ({ ...e, time: Math.round(e.time * 1e5) / 1e5, day: Math.round(e.time * 365.25 * 100) / 100 }));
+    print({ ok: true, from, to, count: events.length, events });
+    break;
+  }
+  case 'history': {
+    const dir = planetDir(target), recipe = storedRecipe(dir), years = numberOption(rest, '--years', 400000, 10000, 800000, true);
+    if (recipe.atmosphere === 'none' || !(recipe.wetness > 0) || recipe.poleTempC >= 40) fail(`${basename(dir)} has no ice ages: it has no air, no water or no cold.`, 'Pick a planet with an atmosphere, rain and cold poles.');
+    const { frames, ...summary } = planetHistory(readGlobe(dir), recipe.radiusKm, years);
+    writeFileSync(join(dir, 'history.json'), JSON.stringify({ ...summary, frames }, null, 1));
+    print({ ok: true, file: join(dir, 'history.json'), steps: frames.length, ...summary });
+    break;
+  }
+  case 'life': {
+    const dir = planetDir(target), name = option(rest, '--region') ?? fail('life needs a patch of ground.', 'Add --region <name>, one of the folders under <planet>/regions.');
+    const place = join(dir, 'regions', name);
+    if (!existsSync(join(place, 'region.json'))) fail(`${basename(dir)} has no region named ${name}.`, `space-sandbox region ${basename(dir)} --biome <name> --name ${name}`);
+    const years = numberOption(rest, '--years', 100, 1, 10000, true), warming = numberOption(rest, '--warming', 0, -15, 15);
+    const info = readRegionInfo(place), recipe = storedRecipe(dir);
+    if (info.setting?.seabed) fail(`${name} is sea floor. Life is simulated on land only.`, 'Pick a patch on land.');
+    if (recipe.atmosphere === 'none' || !(recipe.wetness > 0)) fail(`${basename(dir)} has no air or no water, so nothing grows there.`, 'Pick a planet with an atmosphere and rain.');
+    const history = regionHistory(place, info, `${recipe.seed}/${name}`, years, warming);
+    writeFileSync(join(place, 'life.json'), JSON.stringify(history, null, 1));
+    const { years: rows, ...summary } = history;
+    print({ ok: true, file: join(place, 'life.json'), yearsListed: rows.length, ...summary });
+    break;
+  }
   case 'measure': {
     const dir = planetDir(target);
     const recipe = storedRecipe(dir);

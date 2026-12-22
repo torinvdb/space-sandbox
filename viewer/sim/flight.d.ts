@@ -1,0 +1,12 @@
+export type Spot = { lon: number; lat: number };
+export type Camera = Spot & { dist: number };
+export function wrap(a: number): number;
+export function ease(p: number): number;
+export function direction(lon: number, lat: number): number[];
+export function angleBetween(a: Spot, b: Spot): number;
+export function localHour(lon: number, sunLon: number): number;
+export function sunLonFor(lon: number, hour: number): number;
+export function landingHour(hour: number): number;
+export function planetPath(from: Camera, to: Camera): (p: number) => Camera;
+export function groundPath(top: number, eye: number, pitch: number): (p: number) => { above: number; pitch: number };
+export function nearestPlace<T extends Spot>(places: T[], spot: Spot, radiusKm: number): (T & { km: number }) | null;

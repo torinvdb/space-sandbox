@@ -77,7 +77,7 @@ export function treeLevels(distance) {
 
 const TILE_COLS = 4, TILE_ROWS = 2;
 
-class Mesh {
+export class Mesh {
   constructor() { this.v = []; }
   push(p, n, u, v, col, tile, sway, shade) { this.v.push(p[0], p[1], p[2], n[0], n[1], n[2], u, v, col[0], col[1], col[2], tile, sway, shade); }
   /** A tapered tube through a list of {p, r}. */
@@ -154,7 +154,7 @@ function leafMass(m, r, c, axis, rad, cfg, heart, height, q, sway) {
     for (const v of [a, d, b, b, d, e]) m.push(v.p, v.n, 0, 0, col, -15, sway, v.shade);
   }
   // Leaf cards round the shell.
-  const cards = q === 0 ? (cfg.massCards ?? 8) : q === 1 ? 3 : 0;
+  const cards = q === 0 ? (cfg.massCards ?? 8) : q === 1 ? 6 : 0;
   for (let j = 0; j < cards; j++) {
     const th = Math.acos(1 - 2 * r()), ph = r() * 6.28;
     const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
@@ -500,7 +500,6 @@ const CLUMPS = {
   12: { stems: 11, spread: 0.18, foot: 0.35, height: 1.9, cards: 1, size: 1.9, wide: 0.42, tile: 5, sway: 0.45, leaf: [0.2, 0.27, 0.09], puff: 0.3 },
   13: { stems: 10, spread: 1.3, foot: 0.3, height: 0.3, cards: 2, size: 0.42, wide: 1, tile: 7, sway: 0.06, leaf: [0.17, 0.12, 0.13] },
   14: { stems: 7, spread: 0.5, foot: 0.08, height: 0.6, cards: 1, size: 0.62, wide: 0.75, tile: 5, sway: 0.4, leaf: [0.31, 0.28, 0.13], puff: 0.3 },
-  16: { stems: 4, spread: 0.45, foot: 0.25, height: 0.42, cards: 1, size: 0.46, wide: 1.1, tile: 5, sway: 0.4, leaf: [0.1, 0.17, 0.045], puff: 0.2 },
 };
 
 function cactus(seed, q) {
@@ -668,6 +667,20 @@ function fish(variant, q) {
  * A tuft of blades. Each blade is folded along its midrib, so it has a ridge that
  * catches light on one side and shades on the other, and it curves over as it grows.
  */
+/** Grass past the near blades: a few single triangles, wider with distance so that they stay a pixel across. */
+function farTuft(seed, q) {
+  const r = rng(seed), m = new Mesh(), count = [16, 14, 9][q], wide = [0.008, 0.011, 0.026][q];
+  for (let b = 0; b < count; b++) {
+    const a = r() * 6.283, rad = 0.42 * Math.sqrt(r()), h = 0.3 * (0.6 + 0.8 * r()), face = r() * 6.283, tone = 0.8 + 0.4 * r();
+    const x = Math.cos(a) * rad, z = Math.sin(a) * rad, dx = Math.cos(face) * wide, dz = Math.sin(face) * wide;
+    const tip = [x + (r() - 0.5) * 0.3 * h, h, z + (r() - 0.5) * 0.3 * h], n = norm([-Math.sin(face) * 0.6, 0.8, Math.cos(face) * 0.6]);
+    m.push([x - dx, -0.02, z - dz], n, 0, 0, mul([0.07, 0.115, 0.03], tone), -2, 0, 0.5);
+    m.push([x + dx, -0.02, z + dz], n, 0, 0, mul([0.07, 0.115, 0.03], tone), -2, 0, 0.5);
+    m.push(tip, n, 0, 1, mul([0.15, 0.24, 0.06], tone), -2, 0.5, 1);
+  }
+  return m.done();
+}
+
 function blades(seed, q, flowers, sea = false, o = {}) {
   const r = rng(seed), m = new Mesh();
   const count = Math.round((flowers ? 5 : o.count ?? 30) * (q === 0 ? 1 : q === 1 ? 0.55 : 0.3));
@@ -740,7 +753,7 @@ function tri(m, a, b, c, col, tile, sway, shade = 1) {
   for (const p of [a, b, c]) m.push(p, n, 0, 0, typeof col === 'function' ? col(p) : col, tile, typeof sway === 'function' ? sway(p) : sway, typeof shade === 'function' ? shade(p) : shade);
 }
 /** An ellipsoid about c. Pass a function as colour or sway to vary them over the surface. */
-function ball(m, c, rad, col, tile, sway, rings = 4, sides = 6, shade = 1) {
+export function ball(m, c, rad, col, tile, sway, rings = 4, sides = 6, shade = 1) {
   const at = (i, k) => {
     const th = (i / rings) * Math.PI, ph = (k / sides) * Math.PI * 2;
     const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
@@ -1286,6 +1299,7 @@ export function buildPlant(kind, variant, q) {
   if (kind === 9) return cactus(seed, q);
   if (kind === 11) return boulder(seed, q);
   if (kind === 15) return blades(seed, q, false);
+  if (kind === 16) return farTuft(seed, q);
   if (kind === 12) return blades(seed, q, false, false, { count: 26, spread: 0.35, height: 1.9, width: 0.011, arch: 0.08, stiff: 0.25, droop: 0.15, low: [0.1, 0.13, 0.05], high: [0.22, 0.27, 0.1], heads: 0.35 });
   if (kind === 14) return blades(seed, q, false, false, { count: 46, spread: 0.12, height: 0.62, width: 0.007, arch: 0.65, droop: 1.6, low: [0.18, 0.17, 0.07], high: [0.33, 0.3, 0.14], dryTip: 0.8 });
   if (kind === 17) return blades(seed, q, true);
@@ -1348,16 +1362,27 @@ function drawLeaf(g, x, y, angle, len, wide, light) {
   g.restore();
 }
 
+/** Leaves stop at a ragged edge inside the tile, so a card shows neither its square nor a smooth round outline. */
+function inCrown(x, y, r) {
+  const dx = x / DRAWN - 0.5, dy = y / DRAWN - 0.55;
+  const a = Math.atan2(dy, dx);
+  return Math.hypot(dx, dy) < 0.36 + 0.05 * Math.sin(a * 3 + 1) + 0.04 * Math.sin(a * 7 + 2) + 0.05 * (r() - 0.5);
+}
+
 function twig(g, r, x, y, angle, len, depth, leaf) {
+  // A twig that would leave the crown is cut back until its tip is inside.
+  while (len > leaf.gap && !inCrown(x + Math.sin(angle) * len, y - Math.cos(angle) * len, r)) len *= 0.85;
+  if (len <= leaf.gap) return;
   const ex = x + Math.sin(angle) * len, ey = y - Math.cos(angle) * len;
   g.strokeStyle = 'rgb(150,128,100)'; g.lineWidth = 1 + depth * 1.3;
   g.beginPath(); g.moveTo(x, y); g.lineTo(ex, ey); g.stroke();
   const steps = Math.ceil(len / leaf.gap);
   for (let i = 1; i <= steps; i++) {
     const t = i / steps, px = x + (ex - x) * t, py = y + (ey - y) * t;
+    if (!inCrown(px, py, r)) continue;
     for (const side of [-1, 1]) if (r() < leaf.chance) drawLeaf(g, px, py, angle + side * (leaf.angle + (r() - 0.5) * 0.5), leaf.len * (0.7 + 0.6 * r()), leaf.wide * (0.7 + 0.6 * r()), r());
   }
-  if (leaf.tip) drawLeaf(g, ex, ey, angle + (r() - 0.5) * 0.4, leaf.len, leaf.wide, r());
+  if (leaf.tip && inCrown(ex, ey, r)) drawLeaf(g, ex, ey, angle + (r() - 0.5) * 0.4, leaf.len, leaf.wide, r());
   if (depth > 0) for (let k = 0; k < leaf.forks; k++) {
     const t = 0.3 + 0.7 * r();
     twig(g, r, x + (ex - x) * t, y + (ey - y) * t, angle + (r() < 0.5 ? -1 : 1) * (0.45 + 0.5 * r()), len * (0.5 + 0.25 * r()), depth - 1, leaf);
@@ -1367,7 +1392,7 @@ function twig(g, r, x, y, angle, len, depth, leaf) {
 function drawTile(g, tile) {
   const r = rng(1000 + tile * 37);
   const cx = DRAWN / 2, by = DRAWN - 6;
-  if (tile === 0) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.5, 150 + 40 * r(), 3, { gap: 9, chance: 0.92, angle: 0.95, len: 22, wide: 8.5, tip: true, forks: 3 });
+  if (tile === 0) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.62, 150 + 50 * r(), 2, { gap: 10, chance: 0.8, angle: 0.95, len: 21, wide: 7.5, tip: true, forks: 4 });
   if (tile === 1) for (let k = 0; k < 5; k++) twig(g, r, cx, by, (k - 2) * 0.36, 190 - 30 * Math.abs(k - 2), 1, { gap: 2.6, chance: 0.98, angle: 1.0, len: 15, wide: 1.5, tip: false, forks: 4 });
   if (tile === 2) {
     g.strokeStyle = 'rgb(190,200,140)'; g.lineWidth = 5;
@@ -1406,6 +1431,9 @@ function drawTile(g, tile) {
   if (tile === 7) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.55, 140 + 60 * r(), 3, { gap: 14, chance: 0.4, angle: 0.8, len: 11, wide: 3.5, tip: true, forks: 3 });
 }
 
+/** The alpha below which the plant shader drops a pixel of a leaf card. */
+const ALPHA_TEST = 0.42;
+
 /** Returns mip levels of the leaf sheet as {width, height, data} with straight alpha. */
 export function buildLeafSheet() {
   const W = TILE * TILE_COLS, H = TILE * TILE_ROWS;
@@ -1418,7 +1446,7 @@ export function buildLeafSheet() {
     g.save(); g.scale(TILE / DRAWN, TILE / DRAWN);
     drawTile(g, t);
     g.restore();
-    if (t === 0 || t === 1 || t === 4 || t === 6 || t === 7) {
+    if (t === 6) {
       // Round off the cluster so a card never shows the square edge of its tile.
       const fade = g.createRadialGradient(TILE / 2, TILE * 0.52, TILE * 0.34, TILE / 2, TILE * 0.52, TILE * 0.5);
       fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
@@ -1445,7 +1473,16 @@ export function buildLeafSheet() {
       base[o] = base[o] * a + mr * (1 - a); base[o + 1] = base[o + 1] * a + mg * (1 - a); base[o + 2] = base[o + 2] * a + mb * (1 - a);
     }
   }
+  // The share of a tile that passes the alpha test must not change with distance:
+  // averaging alone either thins a crown out or closes its gaps (Castano 2010).
+  const share = (level, t, scale) => {
+    const w = level.width / TILE_COLS, h = level.height / TILE_ROWS, x0 = (t % TILE_COLS) * w, y0 = Math.floor(t / TILE_COLS) * h;
+    let kept = 0;
+    for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) if (level.data[(y * level.width + x) * 4 + 3] * scale >= ALPHA_TEST * 255) kept++;
+    return kept / (w * h);
+  };
   const levels = [{ width: W, height: H, data: base }];
+  const wanted = Array.from({ length: TILE_COLS * TILE_ROWS }, (_, t) => share(levels[0], t, 1));
   let prev = levels[0];
   while (prev.width > 8) {
     const w = prev.width >> 1, h = prev.height >> 1, data = new Uint8Array(w * h * 4);
@@ -1455,11 +1492,19 @@ export function buildLeafSheet() {
         const s = ((y * 2) * prev.width + x * 2) * 4 + k;
         data[o + k] = (prev.data[s] + prev.data[s + 4] + prev.data[s + prev.width * 4] + prev.data[s + prev.width * 4 + 4]) >> 2;
       }
-      // Smaller levels lose thin leaves. Lift their cover a little so crowns do not thin out with distance.
-      data[o + 3] = Math.min(255, data[o + 3] * 1.18);
     }
     prev = { width: w, height: h, data };
-    levels.push(prev);
+    const kept = { ...prev, data: data.slice() };
+    for (let t = 0; t < TILE_COLS * TILE_ROWS; t++) {
+      let low = 0.25, high = 4;
+      for (let i = 0; i < 9; i++) { const mid = (low + high) / 2; if (share(prev, t, mid) < wanted[t]) low = mid; else high = mid; }
+      const tw = w / TILE_COLS, th = h / TILE_ROWS, x0 = (t % TILE_COLS) * tw, y0 = Math.floor(t / TILE_COLS) * th;
+      for (let y = y0; y < y0 + th; y++) for (let x = x0; x < x0 + tw; x++) {
+        const o = (y * w + x) * 4 + 3;
+        kept.data[o] = Math.min(255, data[o] * high);
+      }
+    }
+    levels.push(kept);
   }
   return levels;
 }

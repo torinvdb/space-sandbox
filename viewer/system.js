@@ -2,8 +2,12 @@
 // Bodies move on Kepler orbits or under full N-body gravity (sim/orbit.js).
 // Rocky worlds use the same baked colour maps as the planet view.
 import { loadPlanet } from './data.js';
+import { embedded, hidePanels, keepDetail, nextFrame, offerPictures, renderScale, rest, tell, textureToCanvas } from './embed.js';
 import { AU_KM, G, Sim, SUN_EARTH_MASSES, keplerState, period } from './sim/orbit.js';
+import { cometFacts, createDeepSpace } from './deepspace.js';
+import { perihelia, systemEvents } from './sim/smallbodies.js';
 import { BODY, LINES, SKY, TONE } from './system-shaders.js';
+import { createTimeline } from './timeline.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -29,8 +33,10 @@ const offscreen = params.get('offscreen') === '1';
 const context = offscreen ? null : canvas.getContext('webgpu');
 const format = offscreen ? 'rgba8unorm' : navigator.gpu.getPreferredCanvasFormat();
 if (context) context.configure({ device, format, alphaMode: 'opaque' });
-if (params.get('ui') === '0') for (const id of ['panel', 'info', 'note', 'labels']) $(id).style.display = 'none';
-if (params.get('ui') === 'labels') for (const id of ['panel', 'info', 'note']) $(id).style.display = 'none';
+if (params.get('ui') === '0') for (const id of ['panel', 'info', 'note', 'labels', 'time']) $(id).style.display = 'none';
+keepDetail('system');
+hidePanels(['panel', 'info', 'note']);
+if (params.get('ui') === 'labels') for (const id of ['panel', 'info', 'note', 'time']) $(id).style.display = 'none';
 
 async function compile(code) {
   const module = device.createShaderModule({ code });
@@ -77,10 +83,11 @@ const tonePipeline = tonePipelineFor(format);
 const cameraData = new Float32Array(24);
 const cameraBuffer = device.createBuffer({ size: cameraData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 const cameraBind = device.createBindGroup({ layout: cameraLayout, entries: [{ binding: 0, resource: { buffer: cameraBuffer } }] });
+const deep = await createDeepSpace(device, { compile, cameraLayout, cameraBind, format: HDR, blend: premultiplied });
 const toneData = new Float32Array(4);
 const toneBuffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
-const MAX_BODIES = 96, STRIDE = 256;
+const MAX_BODIES = 104, STRIDE = 256;
 const bodyData = new Float32Array((MAX_BODIES * STRIDE) / 4);
 const bodyBuffer = device.createBuffer({ size: MAX_BODIES * STRIDE, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
@@ -91,7 +98,7 @@ const blankBind = device.createBindGroup({
 });
 
 const ORBIT_POINTS = 160, TRAIL_POINTS = 240;
-const lineCapacity = MAX_BODIES * Math.max(ORBIT_POINTS, TRAIL_POINTS) * 2;
+const lineCapacity = MAX_BODIES * Math.max(ORBIT_POINTS, TRAIL_POINTS) * 2 + 8 * 600 * 2;
 const lineData = new Float32Array(lineCapacity * 5);
 const lineBuffer = device.createBuffer({ size: lineData.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
 
@@ -122,12 +129,15 @@ const fmt = (v, digits = 2) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleStri
 const state = {
   system: null, sim: null, worlds: new Map(), focus: 'star', from: null, blend: 1,
   yaw: num('yaw', 0.6), pitch: num('pitch', 0.45), dist: num('dist', 0), paused: false,
-  trails: [], rogues: 0, colour: [1, 1, 1], orbitShapes: [],
+  trails: [], rogues: 0, colour: [1, 1, 1], orbitShapes: [], zoom: null, infoAt: 0,
 };
 
 function bodyRecord(id) { return state.system.bodies.find((b) => b.id === id); }
 function simBody(id) { return state.sim.bodies[state.sim.index.get(id)]; }
-function radiusAu(id) { return id === 'star' ? state.system.star.radiusKm / AU_KM : simBody(id).radiusKm / AU_KM; }
+function cometRecord(id) { return (state.system.comets ?? []).find((c) => c.id === id); }
+/** A comet is framed by its coma, which is far wider than its nucleus. */
+const COMET_VIEW_AU = 60000 / AU_KM;
+function radiusAu(id) { return cometRecord(id) ? COMET_VIEW_AU : id === 'star' ? state.system.star.radiusKm / AU_KM : simBody(id).radiusKm / AU_KM; }
 
 async function chooseSystem(id) {
   const system = await fetch(`data/${id}/system.json`).then((r) => (r.ok ? r.json() : null));
@@ -135,27 +145,22 @@ async function chooseSystem(id) {
   state.system = system;
   state.id = id;
   state.colour = starColour(system.star.temperatureK);
+  deep.load(system);
+  timeline.refresh();
   resetSim();
   const outer = Math.max(...system.bodies.filter((b) => b.parent === 'star').map((b) => b.orbit.a * (1 + b.orbit.e)));
   if (!state.dist) state.dist = outer * 2.4;
-  state.focus = params.get('focus') && system.bodies.some((b) => b.id === params.get('focus')) ? params.get('focus') : 'star';
-  if (params.has('focus') && !params.has('dist')) state.dist = radiusAu(state.focus) * 8;
+  state.focus = params.get('focus') && (system.bodies.some((b) => b.id === params.get('focus')) || cometRecord(params.get('focus'))) ? params.get('focus') : 'star';
+  if (params.has('focus') && !params.has('dist')) state.dist = framing(state.focus);
   // Arriving back from a planet: start close to it and pull out.
-  if (params.get('fly') === 'out' && state.focus !== 'star') {
-    const moons = system.bodies.filter((b) => b.parent === state.focus);
-    const r = radiusAu(state.focus);
-    const end = daySide(state.focus);
-    state.yaw = end.yaw; state.pitch = end.pitch;
-    state.dist = r * 3.2;
-    state.flight = { id: state.focus, start: performance.now(), dist0: r * 3.2, dist1: Math.max(r * 8, moons.length ? Math.max(...moons.map((m) => m.orbit.a)) * 2.2 : 0), yaw0: end.yaw, pitch0: end.pitch, yaw1: end.yaw + 0.5, pitch1: end.pitch, out: true };
-    $('fade').style.opacity = '0';
-  }
+  if (params.get('fly') === 'out' && state.focus !== 'star') { flyOut(state.focus); $('fade').style.opacity = '0'; }
   buildLabels();
   showInfo();
   document.title = `${id} | space-sandbox`;
-  // Load the colour maps of every rocky world, planets first.
+  // Load the colour maps of every rocky world: the one in view first, then planets.
+  const rank = (b) => (b.id === state.focus ? 0 : b.parent === 'star' ? 1 : 2);
   state.worlds = new Map();
-  const order = [...system.bodies].filter((b) => b.world).sort((a, b) => (a.parent === 'star' ? 0 : 1) - (b.parent === 'star' ? 0 : 1));
+  const order = [...system.bodies].filter((b) => b.world).sort((a, b) => rank(a) - rank(b));
   for (const b of order) {
     if (state.system !== system) return;
     try {
@@ -179,15 +184,22 @@ function resetSim() {
   state.trails = sim.bodies.map(() => ({ points: [], next: 0 }));
   sim.setMode($('mode').value);
   if (params.has('t')) { sim.advance(num('t', 0) / DAYS_PER_YEAR); }
-  // Orbit shapes: one period of each Kepler orbit, relative to its parent.
+  // Orbit shapes: one turn of each Kepler orbit, relative to its parent. Even steps in
+  // eccentric anomaly keep the sharp end of a long orbit smooth.
+  const around = (orbit, mu, count = ORBIT_POINTS) => Array.from({ length: count }, (_, k) => {
+    const E = (k / count) * 2 * Math.PI;
+    return keplerState({ ...orbit, meanAnomalyDeg: ((E - orbit.e * Math.sin(E)) * 180) / Math.PI }, mu, 0).pos;
+  });
   state.orbitShapes = state.system.bodies.map((b) => {
     const parentMass = b.parent === 'star' ? state.system.star.massSun * SUN_EARTH_MASSES : bodyRecord(b.parent).massEarth;
     const mu = G * (parentMass + b.massEarth);
     const T = period(b.orbit, mu);
-    const pts = [];
-    for (let k = 0; k < ORBIT_POINTS; k++) pts.push(keplerState(b.orbit, mu, (k / ORBIT_POINTS) * T).pos);
-    return { id: b.id, parent: b.parent, pts, periodYears: T };
+    return { id: b.id, parent: b.parent, pts: around(b.orbit, mu), periodYears: T };
   });
+  for (const c of state.system.comets ?? []) {
+    const mu = G * state.system.star.massSun * SUN_EARTH_MASSES;
+    state.orbitShapes.push({ id: c.id, parent: 'star', comet: true, pts: around(c.orbit, mu, 600), periodYears: period(c.orbit, mu) });
+  }
 }
 
 // Labels.
@@ -203,7 +215,8 @@ function buildLabels() {
     box.appendChild(el);
     state.labels.set(id, el);
   };
-  add('star', `${state.id} (${state.system.star.spectralClass} star)`, false);
+  add('star', state.system.star.blackHole ? `${state.id} (black hole)` : `${state.id} (${state.system.star.spectralClass} star)`, false);
+  for (const c of state.system.comets ?? []) add(c.id, c.name, true);
   for (const b of state.system.bodies) add(b.id, b.name.replace(`${state.id} `, ''), b.parent !== 'star');
 }
 
@@ -212,12 +225,20 @@ function focusOn(id) {
   state.from = focusPosition();
   state.blend = 0;
   state.focus = id;
+  tell('focus', { id });
   const r = radiusAu(id);
   // Frame the body and its moons.
   const moons = state.system.bodies.filter((b) => b.parent === id);
   const reach = moons.length ? Math.max(...moons.map((m) => m.orbit.a)) * 2.2 : r * 6;
-  state.dist = id === 'star' ? state.dist : Math.max(r * 3, reach);
+  state.dist = id === 'star' ? state.dist : cometRecord(id) ? framing(id) : Math.max(r * 3, reach);
   showInfo();
+}
+
+/** A camera distance that shows a body well: eight radii, or a comet with its tails. */
+function framing(id) {
+  if (!cometRecord(id)) return radiusAu(id) * 8;
+  const p = simBody(id).pos, s = state.sim.bodies[0].pos;
+  return Math.max(0.05, Math.min(0.9, 0.55 * Math.hypot(p[0] - s[0], p[1] - s[1], p[2] - s[2])));
 }
 
 function focusPosition() {
@@ -258,6 +279,14 @@ function flyTo(id) {
   const end = daySide(id);
   state.flight = { id, start: performance.now(), dist0: state.dist, dist1: radiusAu(id) * 3.2, yaw0: state.yaw, pitch0: state.pitch, yaw1: end.yaw, pitch1: end.pitch, out: false };
 }
+/** Pulls back from close to a world until its moons are in view. */
+function flyOut(id) {
+  if (state.focus !== id) { focusOn(id); state.blend = 1; }
+  const moons = state.system.bodies.filter((b) => b.parent === id), r = radiusAu(id), end = daySide(id);
+  state.yaw = end.yaw; state.pitch = end.pitch; state.dist = r * 3.2; state.zoom = null;
+  state.flight = { id, start: performance.now(), dist0: r * 3.2, dist1: Math.max(r * 8, moons.length ? Math.max(...moons.map((m) => m.orbit.a)) * 2.2 : 0), yaw0: end.yaw, pitch0: end.pitch, yaw1: end.yaw + 0.5, pitch1: end.pitch, out: true };
+}
+window.__view = { rest, focus: (id) => focusOn(id), fly: (id) => flyTo(id), out: (id) => flyOut(id) };
 function flyStep(now) {
   const f = state.flight;
   const p = Math.min(1, (now - f.start) / (FLY_SECONDS * 1000));
@@ -281,11 +310,14 @@ function flyStep(now) {
   const local = (v) => [dotv(bx, v), dotv(axis, v), dotv(bz, v)];
   const e1 = local(eye), s1 = local(toStar);
   const deg = 180 / Math.PI;
-  const query = new URLSearchParams({
-    planet: `${state.id}/worlds/${f.id}`, star: String(state.system.star.temperatureK),
+  const planet = `${state.id}/worlds/${f.id}`;
+  const camera = {
+    star: String(state.system.star.temperatureK),
     lon: Math.atan2(e1[0], e1[2]).toFixed(4), lat: Math.asin(Math.max(-1, Math.min(1, e1[1]))).toFixed(4), dist: '3.2',
-    sun: (Math.atan2(s1[0], s1[2]) * deg).toFixed(1), season: Math.max(-60, Math.min(60, Math.asin(s1[1]) * deg)).toFixed(1), fade: '1',
-  });
+    sun: (Math.atan2(s1[0], s1[2]) * deg).toFixed(1), season: Math.max(-60, Math.min(60, Math.asin(s1[1]) * deg)).toFixed(1),
+  };
+  if (embedded) { tell('arrive', { planet, camera }); return; }
+  const query = new URLSearchParams({ planet, ...camera, fade: '1' });
   $('fade').style.opacity = '1';
   setTimeout(() => { location.href = `index.html?${query}`; }, 350);
 }
@@ -297,13 +329,36 @@ function showInfo() {
   const s = state.system;
   if (state.focus === 'star') {
     const st = s.star;
+    const small = `${s.belts?.length ? row('Belts', s.belts.map((b) => `${b.name}, ${fmt(b.innerAu)} to ${fmt(b.outerAu)} AU`).join('<br>')) : ''}${s.comets?.length ? row('Comets', s.comets.length) : ''}`;
+    if (st.blackHole) {
+      const h = st.blackHole;
+      box.innerHTML = `<h1>${state.id}</h1><table>${row('Centre', 'Black hole')}${row('Mass', `${st.massSun} Sun`)}${row('Horizon', `${fmt(h.horizonKm)} km radius`)}${row('Shadow', `${fmt(h.shadowKm)} km radius`)}
+        ${row('Gas disc', `${fmt(h.discInnerKm)} to ${fmt(h.discOuterKm)} km`)}${row('Hottest gas', `${fmt(h.discPeakK)} K`)}${row('Light', `${fmt(st.luminosity)} Sun, mostly X-rays`)}
+        ${row('Habitable zone', `${s.zones.habitableInner} to ${s.zones.habitableOuter} AU, by total light`)}${row('Planets', s.bodies.filter((b) => b.parent === 'star').length)}${small}</table>
+        <div class="row"><button id="close">See it close up</button></div>`;
+      $('close').addEventListener('click', () => zoomTo((40 * h.horizonKm) / AU_KM));
+      return;
+    }
     box.innerHTML = `<h1>${state.id}</h1><table>${row('Star', `${st.spectralClass} class, ${st.temperatureK} K`)}${row('Mass', `${st.massSun} Sun`)}${row('Brightness', `${fmt(st.luminosity)} Sun`)}
       ${row('Radius', `${fmt(st.radiusKm)} km`)}${row('Habitable zone', `${s.zones.habitableInner} to ${s.zones.habitableOuter} AU`)}${row('Frost line', `${s.zones.frostLine} AU`)}
-      ${row('Bodies', `${s.bodies.filter((b) => b.parent === 'star').length} planets, ${s.bodies.filter((b) => b.parent !== 'star').length} moons`)}</table>`;
+      ${row('Bodies', `${s.bodies.filter((b) => b.parent === 'star').length} planets, ${s.bodies.filter((b) => b.parent !== 'star').length} moons`)}${small}</table>`;
+    return;
+  }
+  const comet = cometRecord(state.focus);
+  if (comet) {
+    const f = cometFacts(comet, s, state.sim);
+    box.innerHTML = `<h1>${comet.name}</h1><table>${row('Kind', `${comet.family} comet`)}${row('Distance', `<span id="cometR"></span> AU`)}${row('Speed', `<span id="cometV"></span> km/s`)}${row('Gas', `<span id="cometQ"></span>`)}
+      ${row('Closest', `${fmt(comet.perihelionAu, 3)} AU`)}${row('Orbit', `${fmt(comet.orbit.a)} AU, e ${comet.orbit.e}`)}${row('Year', `${fmt(f.periodDays / DAYS_PER_YEAR)} years`)}${row('Nucleus', `${comet.nucleusKm} km radius`)}
+      ${comet.crosses ? row('Crosses', `the orbit of ${comet.crosses}, twice`) : ''}</table><div class="row"><button id="nextPass">Go to its closest approach</button></div>`;
+    $('nextPass').addEventListener('click', () => {
+      const t = state.sim.time, next = perihelia(comet, s, t + 1e-4, t + f.periodDays / DAYS_PER_YEAR + 1e-3)[0];
+      if (next !== undefined) { jumpTo(next); state.dist = framing(comet.id); }
+    });
+    liveInfo();
     return;
   }
   const b = bodyRecord(state.focus);
-  if (!b) { box.innerHTML = `<h1>${state.focus}</h1><table>${row('Kind', 'Rogue planet')}${row('Mass', `${fmt(simBody(state.focus).mass)} Earth`)}</table>`; return; }
+  if (!b) { box.innerHTML = `<h1>${state.focus}</h1><table>${row('Kind', state.focus.startsWith('hole') ? 'Black hole' : 'Rogue planet')}${row('Mass', state.focus.startsWith('hole') ? `${fmt(simBody(state.focus).mass / SUN_EARTH_MASSES)} Sun` : `${fmt(simBody(state.focus).mass)} Earth`)}</table>`; return; }
   const shape = state.orbitShapes.find((o) => o.id === b.id);
   const days = shape.periodYears * DAYS_PER_YEAR;
   const w = b.world;
@@ -318,7 +373,38 @@ function showInfo() {
   if (w) $('go').addEventListener('click', () => flyTo(b.id));
 }
 
+/** The numbers in the panel that change as time runs. */
+function liveInfo() {
+  const comet = cometRecord(state.focus);
+  if (!comet || !$('cometR')) return;
+  const f = cometFacts(comet, state.system, state.sim);
+  $('cometR').textContent = fmt(f.r); $('cometV').textContent = fmt(f.speed);
+  $('cometQ').textContent = f.activity < 0.002 ? 'frozen, no tail' : `${fmt(f.activity * 100, 1)}% of its rate at 1 AU from the Sun`;
+}
+
+/** Moves the clock to a date. Only orbits on rails have a known place at every date. */
+function jumpTo(years) {
+  const sim = state.sim;
+  if (sim.mode === 'gravity' || state.rogues) { $('mode').value = 'rails'; resetSim(); buildLabels(); if (!simBody(state.focus)) { state.focus = 'star'; showInfo(); } }
+  state.sim.time = years;
+  state.sim.placeOnRails(years);
+}
+
+function zoomTo(dist) { state.zoom = { from: state.dist, to: dist, start: performance.now() }; }
+
 // Controls.
+const eventCache = new Map();
+const timeline = createTimeline($('time'), {
+  clock: { time: () => state.sim?.time ?? 0, jump: jumpTo, paused: () => state.paused, setPaused: (v) => { state.paused = v; } },
+  events: (from, to) => {
+    if (!state.system) return [];
+    const key = `${state.id}/${from.toFixed(6)}/${to.toFixed(6)}`;
+    if (!eventCache.has(key)) eventCache.set(key, systemEvents(state.system, from, to));
+    return eventCache.get(key);
+  },
+  onEvent: (e) => { if (state.focus === e.body) { state.dist = e.kind === 'comet' ? framing(e.body) : state.dist; showInfo(); } else focusOn(e.body); },
+  speed: num('speed', 3),
+});
 const list = await fetch('api/systems').then((r) => r.json());
 if (!list.length) fail('No baked star systems found. Run: space-sandbox bake sunlike');
 for (const id of list) $('system').add(new Option(id, id));
@@ -326,20 +412,12 @@ const first = params.get('system') && list.includes(params.get('system')) ? para
 $('system').value = first;
 $('system').addEventListener('change', () => { state.dist = 0; chooseSystem($('system').value); });
 if (params.has('mode')) $('mode').value = params.get('mode');
-for (const id of ['boost', 'exposure', 'speed']) if (params.has(id)) $(id).value = params.get(id);
-if (params.get('orbits') === '0') $('orbits').checked = false;
+for (const id of ['boost', 'exposure']) if (params.has(id)) $(id).value = params.get(id);
+for (const id of ['orbits', 'names', 'comets', 'belts']) if (params.get(id) === '0') $(id).checked = false;
 $('mode').addEventListener('change', () => state.sim.setMode($('mode').value));
-$('play').addEventListener('click', () => { state.paused = !state.paused; $('play').textContent = state.paused ? 'Play' : 'Pause'; });
 $('reset').addEventListener('click', () => { $('mode').value = 'rails'; resetSim(); buildLabels(); state.focus = 'star'; state.blend = 1; showInfo(); });
 $('throw').addEventListener('click', throwPlanet);
-
-const daysPerSecond = () => 10 ** (-1 + Number($('speed').value) * 0.05);
-function updateSpeedText() {
-  const d = daysPerSecond();
-  $('speedText').textContent = d < 1 ? `${fmt(d * 24)} hours a second` : d < 400 ? `${fmt(d)} days a second` : `${fmt(d / DAYS_PER_YEAR)} years a second`;
-}
-$('speed').addEventListener('input', updateSpeedText);
-updateSpeedText();
+$('throwHole').addEventListener('click', throwHole);
 
 // A rogue planet thrown across the orbit of the selected body (or 1 AU out).
 function throwPlanet() {
@@ -354,15 +432,30 @@ function throwPlanet() {
   // Moving along the orbit, falling inward, so it crosses the target's path.
   const tangent = [-out[2], 0, out[0]].map((v) => v / 1.7);
   const vel = tangent.map((v, k) => star.vel[k] + v * vCirc * 0.55 - (out[k] / 1.7) * vCirc * 0.35);
+  addRogue(30, 25000, pos, vel);
+}
+
+/** A black hole of ten Suns coming in from beyond the last planet, slower than it would need to escape. */
+function throwHole() {
+  const star = state.sim.bodies[0], massSun = 10;
+  const reach = Math.max(...state.system.bodies.filter((b) => b.parent === 'star').map((b) => b.orbit.a)) * 2;
+  const speed = Math.sqrt((2 * G * (star.mass + massSun * SUN_EARTH_MASSES)) / reach);
+  const pos = [star.pos[0] + reach, star.pos[1] + reach * 0.08, star.pos[2]];
+  const vel = [star.vel[0] - speed * 0.85, star.vel[1], star.vel[2] + speed * 0.4];
+  addRogue(massSun * SUN_EARTH_MASSES, 2.95325 * massSun, pos, vel, 'hole');
+}
+
+function addRogue(mass, radiusKm, pos, vel, kind = 'rogue') {
+  const sim = state.sim;
   state.rogues++;
-  const id = `rogue-${state.rogues}`;
-  sim.addBody(id, 30, 25000, pos, vel);
+  const id = `${kind}-${state.rogues}`;
+  sim.addBody(id, mass, radiusKm, pos, vel);
   state.trails.push({ points: [], next: 0 });
   $('mode').value = 'gravity';
   sim.setMode('gravity');
   const el = document.createElement('div');
   el.className = 'label';
-  el.textContent = id;
+  el.textContent = kind === 'hole' ? 'black hole' : id;
   el.addEventListener('click', () => focusOn(id));
   $('labels').appendChild(el);
   state.labels.set(id, el);
@@ -385,17 +478,20 @@ canvas.addEventListener('pointermove', (e) => {
 });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  const min = radiusAu(state.focus) * 1.2;
+  const min = radiusAu(state.focus) * (isHole(state.focus) ? 4 : 1.2);
+  state.zoom = null;
   state.dist = Math.max(min, Math.min(400, state.dist * Math.exp(e.deltaY * 0.0015)));
 }, { passive: false });
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
-  if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
+  if (e.code === 'Space' && e.target.tagName !== 'BUTTON') { e.preventDefault(); state.paused = !state.paused; }
   if (e.code === 'Escape') focusOn('star');
   if (e.code === 'Enter') flyTo(state.focus);
   const n = Number(e.key);
   if (n >= 1 && n <= 9) { const planets = state.system.bodies.filter((b) => b.parent === 'star'); if (planets[n - 1]) focusOn(planets[n - 1].id); }
 });
+
+const isHole = (id) => id.startsWith('hole') || (id === 'star' && Boolean(state.system.star.blackHole));
 
 let screen = [];
 function pick(x, y) {
@@ -421,13 +517,13 @@ function recordTrails() {
 
 let last = performance.now(), trailClock = 0;
 function frame(now) {
-  requestAnimationFrame(frame);
+  nextFrame(frame);
   if (!state.sim) return;
   const realDt = Math.min(0.1, (now - last) / 1000);
   last = now;
   const sim = state.sim;
   if (!state.paused && !params.has('t')) {
-    let dtYears = (daysPerSecond() * realDt) / DAYS_PER_YEAR;
+    let dtYears = (timeline.daysPerSecond() * realDt) / DAYS_PER_YEAR;
     // Keep gravity mode responsive: at most 3000 sub-steps a frame.
     if (sim.mode === 'gravity') dtYears = Math.min(dtYears, sim.maxStep * 3000);
     sim.advance(dtYears);
@@ -436,10 +532,15 @@ function frame(now) {
   }
   state.blend = Math.min(1, state.blend + realDt * 1.5);
   if (state.flight) flyStep(now);
-  const years = sim.time;
-  $('clock').textContent = `Year ${Math.floor(years)}, day ${Math.floor((((years % 1) + 1) % 1) * DAYS_PER_YEAR)}${sim.mode === 'gravity' ? ', gravity' : ''}`;
+  if (state.zoom) {
+    const p = Math.min(1, (now - state.zoom.start) / 3500), e = p * p * (3 - 2 * p);
+    state.dist = Math.exp(Math.log(state.zoom.from) * (1 - e) + Math.log(state.zoom.to) * e);
+    if (p >= 1) state.zoom = null;
+  }
+  timeline.draw();
+  if (now - state.infoAt > 250) { state.infoAt = now; liveInfo(); }
 
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const dpr = Math.min(2, window.devicePixelRatio || 1) * renderScale();
   const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   ensureTargets(w, h);
@@ -473,12 +574,27 @@ function frame(now) {
   const pixelAngle = (2 * tanHalf) / canvas.clientHeight;
   const boostPx = Number($('boost').value);
 
+  // The black hole drawn, if one is wide enough on screen to show its shape: the centre, or one thrown in.
+  let hole = null, holeId = null;
+  for (const b of sim.bodies) {
+    if (!isHole(b.id)) continue;
+    const away = Math.hypot(...rel(b.pos)), at = b.radiusKm / AU_KM;
+    if ((at * 14) / away < pixelAngle * 1.5 || (hole && hole.away < away)) continue;
+    const facts = b.id === 'star' ? state.system.star.blackHole : null;
+    const tilt = ((facts?.discTiltDeg ?? 0) * Math.PI) / 180;
+    // The disc's real light is X-rays. It is shown as if it peaked at this temperature, so its colours can be seen.
+    hole = { pos: b.pos, horizonKm: b.radiusKm, away, peakK: num('discK', 6000), disc: facts ? { axis: [Math.sin(tilt), Math.cos(tilt), 0], outer: facts.discOuterKm / facts.horizonKm } : null };
+    holeId = b.id;
+  }
+  deep.update({ sim, rel, pixelAngle, time: now / 1000, hole });
+
   // Bodies: star first, then the rest, each with a display radius.
   const draws = [];
   screen = [];
   const lumStrength = Math.sqrt(state.system.star.luminosity);
   sim.bodies.forEach((sb, i) => {
     const record = i === 0 ? null : bodyRecord(sb.id);
+    const comet = record || i === 0 ? null : cometRecord(sb.id);
     const p = rel(sb.pos);
     const dist = Math.hypot(...p);
     const trueR = sb.radiusKm / AU_KM;
@@ -492,16 +608,22 @@ function frame(now) {
       if (sep / (dist * pixelAngle) < 6) hidden = true;
     }
     if (i === 0) r = Math.max(trueR, 3 * pixelAngle * dist);
+    // What lies behind a black hole's disc or shadow is not seen in its true place, so it is left out.
+    if (hole && sb.id !== holeId && dist > hole.away) {
+      const to = rel(hole.pos), cosine = (p[0] * to[0] + p[1] * to[1] + p[2] * to[2]) / (dist * hole.away);
+      if (Math.acos(Math.min(1, cosine)) < ((hole.disc?.outer ?? 5) * hole.horizonKm) / AU_KM / hole.away) hidden = true;
+    }
     const s = toScreen(p);
     const label = state.labels.get(sb.id);
     if (label) {
-      const show = s && !hidden && $('names').checked;
+      const show = s && !hidden && $('names').checked && (!comet || $('comets').checked);
       label.style.display = show ? '' : 'none';
       if (show) { label.style.left = `${s.x}px`; label.style.top = `${s.y}px`; }
       label.classList.toggle('selected', sb.id === state.focus);
     }
     if (s && !hidden) screen.push({ id: sb.id, x: s.x, y: s.y, r: r / (s.z * pixelAngle) });
-    if (hidden) return;
+    // Comets and black holes have their own passes.
+    if (hidden || comet || sb.id === holeId) return;
     draws.push({ sb, record, p, dist, r, i });
   });
   draws.sort((a, b) => b.dist - a.dist);
@@ -566,10 +688,10 @@ function frame(now) {
         const size = Math.hypot(...shape.pts[0]);
         // Moon orbits fade in as the camera comes close to their planet.
         const near = Math.hypot(...base);
-        const alpha = (moon ? Math.min(1, Math.max(0, (size / (near * pixelAngle) - 8) / 40)) : 1) * (shape.id === state.focus ? 0.9 : 0.35);
+        const alpha = (shape.comet ? 0.45 * $('comets').checked : 1) * (moon ? Math.min(1, Math.max(0, (size / (near * pixelAngle) - 8) / 40)) : 1) * (shape.id === state.focus ? 0.9 : 0.35);
         if (alpha <= 0.01) continue;
-        for (let k = 0; k < ORBIT_POINTS; k++) {
-          const a = shape.pts[k], b = shape.pts[(k + 1) % ORBIT_POINTS];
+        for (let k = 0; k < shape.pts.length; k++) {
+          const a = shape.pts[k], b = shape.pts[(k + 1) % shape.pts.length];
           push([base[0] + a[0], base[1] + a[1], base[2] + a[2]], [base[0] + b[0], base[1] + b[1], base[2] + b[2]], alpha, shape.id === state.focus ? 1 : 0);
         }
       }
@@ -589,6 +711,8 @@ function frame(now) {
       });
     }
   }
+  // Close to a black hole the orbits are straight lines across the picture.
+  if (hole && (hole.horizonKm * 14) / AU_KM / hole.away > 0.02) lines = 0;
   if (lines) device.queue.writeBuffer(lineBuffer, 0, lineData, 0, lines * 5);
 
   window.__frames = (window.__frames || 0) + 1;
@@ -600,8 +724,10 @@ function frame(now) {
 function render(targetView, tone, toneGroup, draws, lines) {
   const encoder = device.createCommandEncoder();
   const pass = encoder.beginRenderPass({ colorAttachments: [{ view: hdrView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
-  pass.setPipeline(skyPipeline); pass.setBindGroup(0, cameraBind); pass.draw(3);
+  if (deep.hole) deep.drawHole(pass);
+  else { pass.setPipeline(skyPipeline); pass.setBindGroup(0, cameraBind); pass.draw(3); }
   if (lines) { pass.setPipeline(linePipeline); pass.setBindGroup(0, cameraBind); pass.setVertexBuffer(0, lineBuffer); pass.draw(lines); }
+  deep.draw(pass, { belts: $('belts').checked, comets: $('comets').checked });
   pass.setPipeline(bodyPipeline); pass.setBindGroup(0, cameraBind);
   draws.forEach((d, slot) => { pass.setBindGroup(1, d.bind, [slot * STRIDE]); pass.draw(6); });
   pass.end();
@@ -610,27 +736,19 @@ function render(targetView, tone, toneGroup, draws, lines) {
   device.queue.submit([encoder.finish()]);
 }
 
-// Draws the current view into a texture and returns it as a PNG data URL.
-window.__capture = async () => {
-  const w = canvas.width, h = canvas.height;
-  const target = device.createTexture({ size: [w, h], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+// Sets the date in days, for recording a clip frame by frame. Returns the count of frames drawn so far.
+window.__seek = (days) => { jumpTo(days / DAYS_PER_YEAR); return window.__frames; };
+
+// Draws the current view into a texture of its own, for pictures.
+window.__view.picture = offerPictures(async () => {
+  const target = device.createTexture({ size: [canvas.width, canvas.height], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
   const tone = tonePipelineFor('rgba8unorm');
   const group = device.createBindGroup({ layout: tone.getBindGroupLayout(0), entries: [{ binding: 0, resource: hdrView }, { binding: 1, resource: { buffer: toneBuffer } }] });
   render(target.createView(), tone, group, state.pending.draws, state.pending.lines);
-  const rowBytes = Math.ceil((w * 4) / 256) * 256;
-  const buffer = device.createBuffer({ size: rowBytes * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const encoder = device.createCommandEncoder();
-  encoder.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: rowBytes }, [w, h]);
-  device.queue.submit([encoder.finish()]);
-  await buffer.mapAsync(GPUMapMode.READ);
-  const raw = new Uint8Array(buffer.getMappedRange());
-  const flat = document.createElement('canvas'); flat.width = w; flat.height = h;
-  const image = new ImageData(w, h);
-  for (let y = 0; y < h; y++) image.data.set(raw.subarray(y * rowBytes, y * rowBytes + w * 4), y * w * 4);
-  flat.getContext('2d').putImageData(image, 0, 0);
-  buffer.unmap(); target.destroy();
-  return flat.toDataURL('image/png');
-};
+  const picture = await textureToCanvas(device, target);
+  target.destroy();
+  return picture;
+});
 
 await chooseSystem(first);
 requestAnimationFrame(frame);

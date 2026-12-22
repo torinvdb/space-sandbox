@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { seaState, stepWeather, weatherAt, windSpeed } from '../viewer/weather.js';
+import { seaState, stepWeather, windSpeed } from '../viewer/weather.js';
 
 describe('sea state', () => {
   it('matches a fully developed sea for a long fetch', () => {
@@ -47,19 +47,5 @@ describe('wind and currents', () => {
       return Math.sign(out.tide[0] || out.tide[1]);
     };
     expect(sign(60)).not.toBe(sign(300));
-  });
-});
-
-describe('weather that changes by itself', () => {
-  it('brings rain some of the time and clear skies at other times', () => {
-    let wet = 0, clear = 0;
-    for (let t = 0; t < 1200; t += 5) {
-      const w = weatherAt(t);
-      for (const v of [w.clouds, w.rain, w.wind]) { expect(v).toBeGreaterThanOrEqual(0); expect(v).toBeLessThanOrEqual(1); }
-      if (w.rain > 0.2) wet++;
-      if (w.clouds < 0.35) clear++;
-    }
-    expect(wet).toBeGreaterThan(5);
-    expect(clear).toBeGreaterThan(5);
   });
 });

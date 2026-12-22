@@ -26,6 +26,7 @@ Skills are plain SKILL.md files. `.agents/skills` and `.claude/skills` link to `
 | `npm test` | Unit and command line tests, including the determinism checks |
 | `npm run typecheck` | TypeScript, no emit |
 | `npm run sandbox -- bake recipes/temperate.json` | Bake an example planet into `out/` |
+| `npm run sandbox -- events sunlike` | List a baked system's comets and meteor showers by date |
 | `npm run sandbox -- region out/temperate --biome "temperate forest"` | Bake a patch of ground on it |
 
 There is no build step in development. Node runs the TypeScript sources directly, so use only erasable syntax: no enums, no namespaces, no parameter properties. `npm run build` compiles `src/` to `dist/` for the installed `space-sandbox` command and runs on install. Code that finds bundled files does so relative to `import.meta.url` one level up, which works from both `src/` and `dist/`.
@@ -53,19 +54,25 @@ A patch of ground is reviewed the same way: read the `numbers` in its `region.js
 | --- | --- |
 | `src/recipe.ts` | Planet recipe fields, defaults, validation |
 | `src/core/system.ts` | Star systems: the star, orbits, moons, rings, hand edits, and a planet recipe for each rocky world |
+| `src/core/smallbodies.ts` | Comets and belts of a star system |
 | `src/core/interior.ts` | Interior solver: equations of state, phases, hydrostatic layers |
 | `src/core/composition.ts` | Bulk make-up, elements, air from escape speed, giant heavy elements, Roche limit |
 | `src/core/elements.ts` | Periodic table data from the sources in its header. Change it only from a source |
-| `src/core/` | Deterministic generation: the globe, and `region.ts` and `plants.ts` for a patch of ground |
+| `src/core/` | Deterministic generation: the globe, `region.ts` and `plants.ts` for a patch of ground, and `landforms.ts`, `glacier.ts`, `dunes.ts` and `meander.ts` for its landforms |
 | `src/regionstore.ts` | On-disk format of a baked patch |
 | `src/render/` | Check sheet and PNG writer |
 | `src/report/` | The numbers file |
 | `src/serve.ts` | Local server for the viewer |
 | `src/studio.ts` | Studio API under `/api/studio/`: library, previews, physics, holo maps, background bakes, delete |
-| `viewer/` | The browser viewers: plain WebGPU and WGSL, no libraries. `studio.html` is the studio served at `/`, `holo.js` its holo table (Canvas 2D, so it also renders in headless screenshots), `hud.css` the terminal skin shared by the full-screen viewers, `system.html` is the star system, `index.html` the planet, `ground.html` the ground, `sim/orbit.js` the orbit and gravity maths shared with the tests, `flora.js` the plant, sea life and animal models, `cloud-noise.js` the cloud volumes, `water-sim.js` the moving water, `weather.js` wind, waves and currents from the weather sliders |
+| `viewer/` | The browser viewers: plain WebGPU and WGSL, no libraries. `studio.html` is the studio served at `/`, `holo.js` its holo table (Canvas 2D, so it also renders in headless screenshots), `hud.css` the terminal skin shared by the full-screen viewers, `system.html` is the star system, `index.html` the planet, `ground.html` the ground, `sim/` the orbit, comet, meteor and black hole maths shared with the tests and the command line, `deepspace.js` comets, belts and black holes, `timeline.js` the time bar, `flora.js` the plant, sea life and animal models, `cloud-noise.js` the cloud volumes, `water-sim.js` the moving water, `weather.js` wind, waves and currents from the weather sliders, `sim/air.js` sky physics, `sim/globalweather.js` the global weather, `sim/magnetic.js` fields and aurora rings, `*-gpu.js` their textures and shader chunks, `localweather.js` the weather over one patch, `sound.js` wind, rain, surf and thunder |
+| `viewer/scenes.js`, `viewer/embed.js` | How the studio keeps one viewer on screen while the next loads over it, and what each viewer offers the studio as `window.__view`. `viewer/sim/flight.js` holds the camera paths |
+| `viewer/inspector.js`, `viewer/palette.js`, `viewer/camera.js` | Copies of a viewer's controls in the side panel, the command palette, camera mode |
+| `viewer/life.js`, `viewer/life-worker.js`, `viewer/beasts.js`, `viewer/era.js` | The living ground, its worker, the grazers and predators, and the ice ages on the globe |
+| `src/life.ts` | The `life` and `history` commands: they run `viewer/sim/ecosystem.js` and `viewer/sim/deeptime.js` on baked files |
+| `viewer/sim/` | Simulations with no drawing, shared by the viewers, the command line and the tests: orbits, air, weather, small bodies, forest, fire, wildlife and ice ages |
 | `src/store.ts` | On-disk format of a baked planet |
 | `src/cli.ts` | The command line tool |
 | `src/doctor.ts` | The `doctor` checks |
-| `test/` | `globe.test.ts` for generation, `system.test.ts` for systems and orbits, `cli.test.ts` for the commands, `physics.test.ts` for interiors against real planets, `studio.test.ts` for the studio API |
+| `test/` | `globe.test.ts` for generation, `system.test.ts` for systems and orbits, `deepspace.test.ts` for comets, belts, meteors and black holes, `cli.test.ts` for the commands, `air.test.ts` and `globalweather.test.ts` for sky, magnetic fields and weather, `physics.test.ts` for interiors against real planets, `landscape.test.ts` for landforms, `life.test.ts` and `deeptime.test.ts` for living worlds, `studio.test.ts` for the studio API |
 | `recipes/` | Example planets and systems |
 | `skills/` | Agent skills |

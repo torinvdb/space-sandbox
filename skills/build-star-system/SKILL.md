@@ -17,6 +17,7 @@ Goal: a system recipe that validates, bakes, and gives the star and bodies the b
    - `star`: `massSun`, `temperatureK`, `spectralClass`, `luminosity`.
    - `zones`: `habitableInner`, `habitableOuter` and `frostLine`, in AU.
    - Each entry in `bodies`: `kind` (rocky, ice giant, gas giant), `orbit.a` in AU, `massEarth`, `radiusKm`, `surfaceK`, `atmosphere`, `rings`, and `parent` (`star` for planets, a planet id for moons).
+   - `comets`: `perihelionAu` and `crosses`, the planet that gets its meteor showers. `belts`: `innerAu`, `outerAu` and `resonances`. `space-sandbox events <id>` lists the dates.
 6. To change one body, add it to `edits` and bake again. Change one thing at a time.
 7. Review rocky worlds with `skills/review-planet`, using the folder `out/<id>/worlds/<body>`.
 8. Show it: `space-sandbox view`, then `system.html?system=<id>`, or take a picture with `skills/take-pictures`.
@@ -28,11 +29,14 @@ Goal: a system recipe that validates, bakes, and gives the star and bodies the b
 | A Sun-like star | `starMass` | 1 |
 | A red dwarf | `starMass` | 0.1 to 0.5 |
 | A hot blue-white star | `starMass` | 2 to 8 |
+| A black hole at the centre | `centre`, `starMass` | `black hole`, 3 to 40 |
 | Let the seed pick the star | `starMass` | 0 |
 | A set number of planets | `planets` | 1 to 12. 0 lets the seed pick 5 to 9 |
 | Many moons, or none | `moons` | 2 for twice the usual, 0 for none |
 | A world with liquid water | `habitable` | true (the default) |
 | Metal-rich star, iron-heavy worlds, more giants | `metallicity` | 0.2 to 0.5 |
+| Many comets, or none | `comets` | 6 to 8, or 0 |
+| Thick belts, or none | `belts` | 1.5 to 2, or 0 |
 | Old metal-poor star, fewer giants | `metallicity` | -1 to -0.3 |
 | Same kind of system, different layout | `seed` | any new text |
 

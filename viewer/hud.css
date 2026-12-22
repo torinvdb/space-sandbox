@@ -56,6 +56,47 @@ td { color: var(--cyan); }
 .label.selected { color: var(--amber) !important; border-left-color: var(--amber); }
 #clock { color: var(--cyan) !important; }
 
+/* Places on the globe. */
+#labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+#labels .place, #labels .spot { position: absolute; white-space: nowrap; }
+#labels .place { pointer-events: auto; cursor: pointer; background: rgba(2, 14, 20, 0.72) !important; border: 1px solid rgba(95, 240, 255, 0.4) !important; padding: 4px 8px !important; transform: translate(12px, -50%); text-shadow: none; }
+#labels .place::before { content: ''; position: absolute; left: -16px; top: 50%; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; background: var(--amber); }
+#labels .place:hover, #labels .place:focus-visible { border-color: var(--amber) !important; }
+#labels .spot { width: 22px; height: 22px; padding: 0; border: 2px solid var(--amber); border-radius: 50%; transform: translate(-50%, -50%); }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+/* Inside the studio: no frame or scan lines, and the time bar keeps clear of the panels. */
+.embedded body::before, .embedded body::after { display: none; }
+.embedded.bare #labels, .embedded.bare .timeline { display: none; }
+.embedded .timeline { background: rgba(2, 14, 20, 0.92); left: calc(14px + var(--left, 0px)); right: calc(14px + var(--right, 0px)); bottom: 14px; border-radius: 9px; flex-wrap: wrap; gap: 8px 16px; }
+.embedded .timeline .tl-date { width: auto; min-width: 150px; }
+.embedded .timeline .tl-track { flex: 1 1 300px; }
+
+/* The time bar. */
+.timeline { position: fixed; left: 22px; right: 22px; bottom: 20px; z-index: 20; display: flex; align-items: center; gap: 16px; padding: 8px 14px;
+  background: rgba(2, 14, 20, 0.82); border: 1px solid var(--line); }
+.timeline .tl-controls { display: flex; gap: 4px; }
+.timeline #play { min-width: 62px; }
+.timeline .tl-date { width: 210px; line-height: 1.35; }
+.timeline .tl-date strong { display: block; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.timeline .tl-note { display: block; font-size: 10px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.timeline .tl-track { position: relative; flex: 1; height: 34px; cursor: pointer; touch-action: none; border-bottom: 1px solid rgba(95, 240, 255, 0.4); }
+.timeline .tl-track:focus-visible, .timeline button:focus-visible, .timeline select:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.timeline .tl-years span { position: absolute; bottom: 2px; padding-left: 4px; font-size: 10px; color: var(--dim); border-left: 1px solid rgba(95, 240, 255, 0.25); height: 12px; pointer-events: none; }
+.timeline .tl-now { position: absolute; top: 0; bottom: -4px; width: 2px; margin-left: -1px; background: var(--cyan); box-shadow: 0 0 8px var(--cyan); pointer-events: none; }
+.timeline .tl-mark { position: absolute; top: 3px; width: 9px; height: 9px; margin-left: -5px; padding: 0 !important; border: 1px solid var(--amber) !important; background: rgba(255, 176, 64, 0.55) !important; transform: rotate(45deg); cursor: pointer; }
+.timeline .tl-mark.shower { top: 6px; width: 2px; height: 10px; margin-left: -1px; border: 0 !important; background: rgba(160, 230, 245, 0.75) !important; transform: none; }
+.timeline .tl-mark:hover { box-shadow: 0 0 8px var(--amber); }
+.timeline .tl-pick { margin: 0; white-space: nowrap; }
+.timeline .tl-pick select { width: auto; margin-left: 6px; }
+.timeline ~ #note, #note:has(~ .timeline) { bottom: 82px !important; }
+@media (max-width: 900px) {
+  .timeline { flex-wrap: wrap; gap: 8px; }
+  .timeline .tl-track { order: 9; flex-basis: 100%; }
+  .timeline .tl-date { width: auto; flex: 1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   body::after { display: none; }
 }

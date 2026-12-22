@@ -247,8 +247,8 @@ export async function handleStudio(req: IncomingMessage, res: ServerResponse, pa
       const dir = inside(dataRoot, planet);
       if (!dir || !existsSync(join(dir, 'manifest.json'))) { json(res, 400, { errors: [`No baked planet ${planet}.`] }); return true; }
       const args = ['region', dir];
-      for (const key of ['biome', 'seabed', 'lat', 'lon', 'km', 'name']) if (body[key] !== undefined && body[key] !== '') args.push(`--${key}`, String(body[key]));
-      const name = String(body.name || body.seabed || body.biome || 'place').replace(/ /g, '-');
+      for (const key of ['biome', 'landform', 'seabed', 'lat', 'lon', 'km', 'name']) if (body[key] !== undefined && body[key] !== '') args.push(`--${key}`, String(body[key]));
+      const name = String(body.name || body.seabed || body.landform || body.biome || 'place').replace(/ /g, '-');
       json(res, 200, startJob(dataRoot, 'region', `Bake a place on ${planet.replace('/worlds/', ' ')}`, args, { planet, region: name }));
       return true;
     }

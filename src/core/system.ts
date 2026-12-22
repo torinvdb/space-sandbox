@@ -11,13 +11,19 @@ import { DEFAULTS as PLANET_DEFAULTS, type Atmosphere, type Recipe } from '../re
 import { rand01, seedFromString } from './hash.ts';
 import { estimateAir, giantComposition, rockyBulk, rockyComposition, rocheLimit, type Bulk, type Composition } from './composition.ts';
 import { detExp } from './interior.ts';
+import { makeBelts, makeComets, type Belt, type Comet } from './smallbodies.ts';
+
+export const CENTRES = ['star', 'black hole'] as const;
+export type Centre = (typeof CENTRES)[number];
 
 export interface SystemRecipe {
   kind: 'system';
   id: string;
   description: string;
   seed: string;
-  /** Star mass in Sun masses, 0.08 to 8. 0 picks one from the seed. */
+  /** What the planets go round. */
+  centre: Centre;
+  /** Mass of the centre in Sun masses: 0.08 to 8 for a star, 3 to 40 for a black hole. 0 picks one from the seed. */
   starMass: number;
   /** Number of planets, 1 to 12. 0 picks a number from the seed. */
   planets: number;
@@ -27,6 +33,10 @@ export interface SystemRecipe {
   habitable: boolean;
   /** Star metallicity [Fe/H] in dex, -1 to 0.5. Metal-rich stars form more giant planets. */
   metallicity: number;
+  /** Number of bright comets, 0 to 8. */
+  comets: number;
+  /** Debris in the belts, 0 (none) to 2 (twice the solar system's). */
+  belts: number;
   /** Changes to single bodies, by id: mass, layer shares, orbit. Everything else follows from the physics. */
   edits: Record<string, BodyEdit>;
 }
@@ -50,11 +60,11 @@ export const EDIT_RANGES: Record<keyof BodyEdit, [number, number]> = {
 
 export const SYSTEM_DEFAULTS: SystemRecipe = {
   kind: 'system', id: 'system', description: '', seed: 'first-light',
-  starMass: 0, planets: 0, moons: 1, habitable: true, metallicity: 0, edits: {},
+  centre: 'star', starMass: 0, planets: 0, moons: 1, habitable: true, metallicity: 0, comets: 3, belts: 1, edits: {},
 };
 
 export const SYSTEM_RANGES: Record<string, [number, number]> = {
-  starMass: [0, 8], planets: [0, 12], moons: [0, 2], metallicity: [-1, 0.5],
+  starMass: [0, 40], planets: [0, 12], moons: [0, 2], metallicity: [-1, 0.5], comets: [0, 8], belts: [0, 2],
 };
 
 export type BodyKind = 'rocky' | 'gas giant' | 'ice giant';
@@ -65,10 +75,28 @@ export interface Star {
   luminosity: number;
   radiusKm: number;
   temperatureK: number;
-  /** Harvard class letter, O to M. */
+  /** Harvard class letter, O to M, or BH for a black hole. */
   spectralClass: string;
   /** [Fe/H] in dex. */
   metallicity?: number;
+  /** Set for a black hole. The radius is then that of the event horizon. */
+  blackHole?: BlackHole;
+}
+
+export interface BlackHole {
+  /** Radius of the event horizon, 2GM/c^2, in km. */
+  horizonKm: number;
+  /** Radius of the dark disc a distant viewer sees, sqrt(27)/2 horizon radii. */
+  shadowKm: number;
+  /** The last stable circular orbit, 3 horizon radii: the inner edge of the gas disc. */
+  discInnerKm: number;
+  discOuterKm: number;
+  /** Hottest part of the disc. */
+  discPeakK: number;
+  /** Gas falling in, in Earth masses a year. */
+  feedEarthPerYear: number;
+  /** Tilt of the disc from the plane of the planets. */
+  discTiltDeg: number;
 }
 
 export interface Orbit {
@@ -118,6 +146,8 @@ export interface StarSystem {
   /** Habitable zone and frost line in AU. */
   zones: { habitableInner: number; habitableOuter: number; frostLine: number };
   bodies: Body[];
+  comets: Comet[];
+  belts: Belt[];
 }
 
 const EARTH_RADIUS_KM = 6371;
@@ -147,6 +177,33 @@ export function makeStar(massSun: number): Star {
   return { massSun: m, luminosity, radiusKm: Math.round(radius * SUN_RADIUS_KM), temperatureK: Math.round(temperatureK), spectralClass };
 }
 
+/**
+ * A quiet black hole with a thin gas disc, as in an old X-ray binary. The disc
+ * is the only light, so its feeding rate is set by the light wanted: half a Sun
+ * for each Sun mass, about 1/60,000 of the most the hole could give off.
+ */
+export function makeBlackHole(massSun: number, tilt: number): Star {
+  const luminosity = 0.5 * massSun;
+  const horizonKm = 2.95325 * massSun;
+  // A thin disc around a hole that does not spin turns 5.72 percent of the falling mass to light.
+  const watts = luminosity * 3.828e26;
+  const feedKgPerS = watts / (0.0572 * 8.98755e16);
+  // Shakura and Sunyaev (1973): T^4 = 3GM m' / (8 pi sigma r^3) (1 - sqrt(r_in / r)), hottest at 49/36 r_in, where T is 0.488 T*.
+  const inner = 3 * horizonKm * 1000;
+  const star4 = (3 * 1.32712e20 * massSun * feedKgPerS) / (8 * 3.14159265 * 5.670374e-8 * inner * inner * inner);
+  const discPeakK = 0.488 * quarter(star4);
+  return {
+    massSun, luminosity, radiusKm: Math.round(horizonKm * 100) / 100,
+    // Past about 40,000 K a body's visible colour no longer changes.
+    temperatureK: Math.round(Math.min(discPeakK, 40000)), spectralClass: 'BH',
+    blackHole: {
+      horizonKm: Math.round(horizonKm * 100) / 100, shadowKm: Math.round(horizonKm * 2.598076 * 100) / 100,
+      discInnerKm: Math.round(horizonKm * 300) / 100, discOuterKm: Math.round(horizonKm * 1400) / 100,
+      discPeakK: Math.round(discPeakK), feedEarthPerYear: Math.round((feedKgPerS * 3.15576e7 / 5.9722e24) * 1e9) / 1e9,
+      discTiltDeg: Math.round(tilt * 10) / 10,
+    },
+  };
+}
 
 /** Giant radii flatten out near Jupiter's size whatever the mass. */
 function giantRadiusKm(massEarth: number): number {
@@ -259,8 +316,10 @@ export function buildSystem(recipe: SystemRecipe): StarSystem {
   const seed = seedFromString(recipe.seed) ^ 0x5157;
   const r = (index: number, ch: number) => rand01(seed, index, ch);
   // Most stars are small. Draw the mass so dwarfs come up more than bright stars.
-  const massSun = recipe.starMass > 0 ? recipe.starMass : Math.round((0.35 + 1.1 * r(0, 1) * r(0, 2) + 0.25 * r(0, 3)) * 100) / 100;
-  const star = { ...makeStar(massSun), metallicity: recipe.metallicity };
+  const hole = recipe.centre === 'black hole';
+  const massSun = recipe.starMass > 0 ? recipe.starMass : hole ? Math.round((5 + 10 * r(0, 1)) * 10) / 10
+    : Math.round((0.35 + 1.1 * r(0, 1) * r(0, 2) + 0.25 * r(0, 3)) * 100) / 100;
+  const star: Star = { ...(hole ? makeBlackHole(massSun, 4 + 14 * r(0, 2)) : makeStar(massSun)), metallicity: recipe.metallicity };
   const sqrtL = Math.sqrt(star.luminosity);
   const zones = {
     habitableInner: Math.round(0.95 * sqrtL * 1000) / 1000,
@@ -414,7 +473,13 @@ export function buildSystem(recipe: SystemRecipe): StarSystem {
       ma *= 1.5 + 0.9 * r(mi, 50);
     }
   }
-  return { formatVersion: 1, recipe, star, zones, bodies };
+  const planets = bodies.filter((b) => b.parent === 'star').sort((p, q) => p.orbit.a - q.orbit.a);
+  // Showers go to the first world with a sea, or failing that to the first with air to burn meteors in.
+  const home = planets.find((p) => p.world && p.world.oceanFraction > 0 && p.surfaceK > 263 && p.surfaceK < 310) ?? planets.find((p) => p.world && p.atmosphere !== 'none');
+  return {
+    formatVersion: 1, recipe, star, zones, bodies,
+    comets: makeComets(recipe.comets, seed, planets, sqrtL, home), belts: makeBelts(recipe.belts, seed, planets),
+  };
 }
 
 /** Checks a parsed system recipe and fills defaults. Never throws. */
@@ -455,7 +520,11 @@ export function validateSystemRecipe(input: unknown): { recipe: SystemRecipe | n
     if ((e.iron ?? 0) + (e.water ?? 0) > 0.98) errors.push(`"edits.${id}": iron and water together leave no room for rock.`);
   }
   if (typeof out.id === 'string' && !/^[a-z0-9][a-z0-9-]{0,47}$/.test(out.id)) errors.push('"id" must be lowercase letters, digits and hyphens, at most 48 characters.');
-  if (typeof out.planets === 'number' && !Number.isInteger(out.planets)) errors.push('"planets" must be a whole number.');
-  if (typeof out.starMass === 'number' && out.starMass > 0 && out.starMass < 0.08) errors.push('"starMass" below 0.08 is a brown dwarf, not a star. Use 0.08 to 8, or 0 to pick one.');
+  for (const key of ['planets', 'comets']) if (typeof out[key] === 'number' && !Number.isInteger(out[key])) errors.push(`"${key}" must be a whole number.`);
+  if (typeof out.centre === 'string' && !(CENTRES as readonly string[]).includes(out.centre)) errors.push(`"centre" is "${out.centre}". Choose one of: ${CENTRES.join(', ')}.`);
+  const mass = typeof out.starMass === 'number' ? out.starMass : 0;
+  if (out.centre === 'black hole' && mass > 0 && mass < 3) errors.push('"starMass" below 3 is too light for a black hole. Use 3 to 40, or 0 to pick one.');
+  if (out.centre === 'star' && mass > 8) errors.push('"starMass" above 8 burns out before planets settle. Use 0.08 to 8, 0 to pick one, or set "centre" to "black hole".');
+  if (out.centre === 'star' && mass > 0 && mass < 0.08) errors.push('"starMass" below 0.08 is a brown dwarf, not a star. Use 0.08 to 8, or 0 to pick one.');
   return { recipe: errors.length ? null : (out as unknown as SystemRecipe), errors, defaulted };
 }

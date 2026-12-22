@@ -4,6 +4,7 @@
 //   row 2  the globe from the front and from the back, lit by a sun
 //   row 3  rainfall from tan to blue (left) and temperature from blue to red (right)
 //   row 4  height in grey (left) and land masses, one colour each (right)
+//   row 5  landforms, one colour each, in the order of LANDFORMS (left) and shaded relief alone (right)
 // This is a software preview for review. It is not the real-time viewer.
 // Display code may use sin and cos; nothing here feeds back into the globe data.
 
@@ -38,6 +39,12 @@ const LAND: Rgb[] = [
 
 // Sea floor tints over the depth colour.
 const SEABED: (Rgb | null)[] = [null, null, null, [64, 196, 190], [58, 104, 84], [70, 150, 120], null, [4, 12, 40], [110, 70, 60], null];
+
+// One colour per landform, in the order of LANDFORMS.
+const FORMS: Rgb[] = [
+  [16, 22, 40], [176, 196, 130], [150, 150, 84], [120, 84, 60], [204, 160, 96], [230, 50, 30], [255, 130, 40], [170, 70, 140],
+  [210, 100, 60], [130, 180, 220], [40, 120, 200], [236, 240, 245], [240, 208, 120], [70, 160, 90], [30, 200, 160],
+];
 
 const mixRgb = (a: Rgb, b: Rgb, t: number): Rgb => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -102,7 +109,7 @@ function put(img: Uint8Array, width: number, px: number, py: number, c: Rgb): vo
 export interface Sheet { width: number; height: number; rgb: Uint8Array }
 
 export function renderSheet(globe: Globe, recipe: Recipe): Sheet {
-  const W = 1024, H = 512 + 512 + 256 + 256;
+  const W = 1024, H = 512 + 512 + 256 + 256 + 256;
   const img = new Uint8Array(W * H * 3);
   const exaggerate = 26 * (6371 / recipe.radiusKm) ** 0.5;
 
@@ -183,6 +190,11 @@ export function renderSheet(globe: Globe, recipe: Recipe): Sheet {
       put(img, W, 512 + px, 1024 + py, t < 0.5 ? mixRgb(cold, mild, t * 2) : mixRgb(mild, hot, t * 2 - 1));
       const g = ((globe.height[cell] - hMin) / (hMax - hMin || 1)) * 255;
       put(img, W, px, 1280 + py, [g, g, g]);
+      put(img, W, px, 1536 + py, FORMS[globe.landform[cell]]);
+      const x = Math.cos(lat) * Math.sin(lon), y = Math.sin(lat), z = Math.cos(lat) * Math.cos(lon), tan = tangents(x, y, z);
+      const [dE, dN] = tan ? slope(globe, recipe, x, y, z, tan) : [0, 0];
+      const lit = 255 * clamp01(0.5 + 0.35 * exaggerate * (dE - dN));
+      put(img, W, 512 + px, 1536 + py, globe.landform[cell] ? [lit, lit, lit] : [lit * 0.35, lit * 0.4, lit * 0.6]);
       const id = globe.region[cell];
       const k = Math.imul(id, 0x9e3779b1) >>> 0;
       put(img, W, 512 + px, 1280 + py, id === 0 ? [16, 22, 40] : [90 + (k & 127), 90 + ((k >>> 8) & 127), 90 + ((k >>> 16) & 127)]);

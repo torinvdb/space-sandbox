@@ -198,5 +198,5 @@ export function setupFiles(api, active, openDraft) {
   el('closeFile').onclick = () => dialog.close();
   el('fileButton').onclick = () => show(false);
   el('exportButton').onclick = () => show(true);
-  return { reset, refresh: () => { el('exportButton').disabled = !active() || !!active().regionName; } };
+  return { reset, refresh: () => { el('exportButton').disabled = !active(); } };
 }

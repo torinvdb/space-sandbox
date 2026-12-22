@@ -5,6 +5,9 @@
 // 2. Drainage area is summed down those paths.
 // 3. The stream power law, solved implicitly (Braun and Willett 2013), lowers
 //    each cell toward its downstream neighbour, faster where more water flows.
+// 4. What is worn off travels downstream, and part of it settles again where
+//    the river has more than it can carry (Yuan et al. 2019). This builds
+//    plains at the feet of mountains, and tells how much silt reaches the sea.
 // Repeating this while the land rises carves branching valleys and leaves
 // ridges between them.
 
@@ -111,28 +114,52 @@ export interface ErosionOptions {
   /** Extra steps with the uplift nearly off, to wear an old world down. */
   restSteps: number;
   sinkLevel: number | null;
+  /** How readily silt settles again. 0 carries everything to the sea; rivers on Earth fit 0.4 to 1.4 (Guerit et al. 2019). */
+  settle?: number;
+  /** Height in metres near which rock and ice stop letting mountains grow. */
+  ceiling?: number;
 }
 
-export function erode(grid: Grid, h: Float64Array, uplift: Float64Array, sink: Uint8Array, o: ErosionOptions): void {
+/** Wears the land down in place. Returns the silt each cell passes on at the end, in cubic metres a year. */
+export function erode(grid: Grid, h: Float64Array, uplift: Float64Array, sink: Uint8Array, o: ErosionOptions): Float64Array {
   const { cells, nb, nbDist } = grid;
   const scratch = new Float64Array(cells);
-  const total = o.steps + o.restSteps;
+  const total = o.steps + o.restSteps, settle = o.settle ?? 0, ceiling = o.ceiling ?? 1e9;
+  const silt = new Float64Array(cells), risen = new Float64Array(cells), next = new Float64Array(cells);
+  const r2 = o.radiusM * o.radiusM;
+  const room = (v: number) => { const u = Math.max(0, v) / ceiling; return Math.max(0, 1 - u * u); };
   for (let step = 0; step < total; step++) {
-    const rising = step < o.steps ? 1 : 0.08;
+    const rising = step < o.steps ? 1 : 0.2;
     const d = flood(grid, h, sink, o.sinkLevel);
     const area = drainageArea(grid, d, sink, o.radiusM);
-    for (let i = 0; i < d.orderLength; i++) {
-      const c = d.order[i];
-      if (sink[c]) continue;
-      const r = d.recv[c];
-      const below = sink[r] ? (o.sinkLevel === null ? h[r] : o.sinkLevel) : h[r];
-      const dist = nbDist[c * 8 + d.recvSlot[c]] * o.radiusM;
-      const f = (o.k * o.dt * Math.sqrt(area[c])) / dist;
-      let next = (h[c] + o.dt * uplift[c] * rising + f * below) / (1 + f);
-      // A hollow fills with sediment, quickly on a wet world and slowly on a dry one.
-      if (next < below + 0.5) next = Math.min(below + 0.5, h[c] + (below + 0.5 - h[c]) * Math.min(1, o.k * 4e5));
-      h[c] = next;
+    for (let c = 0; c < cells; c++) { risen[c] = sink[c] ? h[c] : h[c] + o.dt * uplift[c] * rising * room(h[c]); next[c] = risen[c]; }
+    // Silt from upstream depends on how far the land there drops, which depends on the silt: go round a few times.
+    const rounds = settle > 0 ? 4 : 1;
+    silt.fill(0);
+    for (let round = 0; round < rounds; round++) {
+      for (let i = 0; i < d.orderLength; i++) {
+        const c = d.order[i];
+        if (sink[c]) continue;
+        const r = d.recv[c];
+        const below = sink[r] ? (o.sinkLevel === null ? h[r] : o.sinkLevel) : next[r];
+        const dist = nbDist[c * 8 + d.recvSlot[c]] * o.radiusM;
+        const f = (o.k * o.dt * Math.sqrt(area[c])) / dist;
+        const own = grid.area[c] * r2;
+        // Silt can fill a cell only as fast as it arrives, and lift it no higher than a gentle fan above its outlet.
+        const drop = Math.min((settle * Math.max(0, silt[c])) / area[c], Math.max(0, silt[c]) / own, Math.max(0, below + dist * 0.004 - risen[c]) + 0.5 * f * Math.max(0, risen[c] - below));
+        let to = (risen[c] + f * below + drop) / (1 + f);
+        // A hollow fills with sediment, quickly on a wet world and slowly on a dry one.
+        if (to < below + 0.5) to = Math.min(below + 0.5, risen[c] + (below + 0.5 - risen[c]) * Math.min(1, o.k * 4e5));
+        next[c] = to;
+      }
+      silt.fill(0);
+      for (let i = d.orderLength - 1; i >= 0; i--) {
+        const c = d.order[i];
+        if (sink[c]) continue;
+        silt[d.recv[c]] += silt[c] + (risen[c] - next[c]) * grid.area[c] * r2;
+      }
     }
+    for (let c = 0; c < cells; c++) if (!sink[c]) h[c] = next[c];
     // Hillslopes creep: each land cell moves a little toward the mean of its neighbours.
     for (let c = 0; c < cells; c++) {
       if (sink[c]) { scratch[c] = h[c]; continue; }
@@ -142,4 +169,6 @@ export function erode(grid: Grid, h: Float64Array, uplift: Float64Array, sink: U
     }
     for (let c = 0; c < cells; c++) if (!sink[c]) h[c] = scratch[c];
   }
+  for (let c = 0; c < cells; c++) silt[c] = Math.max(0, silt[c]) / o.dt;
+  return silt;
 }

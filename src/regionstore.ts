@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BIOMES, SEABEDS } from './core/globe.ts';
+import { LANDFORMS } from './core/landforms.ts';
 import { PLANT_KINDS } from './core/plants.ts';
 import { COVERS, DRY, type Region } from './core/region.ts';
 
@@ -36,7 +37,7 @@ export interface RegionInfo {
   sizeM: number; cells: number; cellM: number; dryValue: number;
   axes: string;
   covers: readonly string[]; plantKinds: readonly string[];
-  setting: Region['setting'] & { biomeName: string; seabedName: string };
+  setting: Region['setting'] & { biomeName: string; seabedName: string; landformName: string };
   numbers: Record<string, unknown>;
   files: Record<string, string>;
   sha256: Record<string, string>;
@@ -76,7 +77,7 @@ export function writeRegion(dir: string, name: string, centre: RegionInfo['centr
     formatVersion: 1, name, centre, sizeM: region.sizeM, cells: region.n, cellM: region.cellM, dryValue: DRY,
     axes: 'Maps: row 0 is the south edge, column 0 the west edge. Plants: x east, y up, z south, metres from the centre.',
     covers: COVERS, plantKinds: PLANT_KINDS,
-    setting: { ...region.setting, biomeName: BIOMES[region.setting.biome], seabedName: SEABEDS[region.setting.seabed] },
+    setting: { ...region.setting, biomeName: BIOMES[region.setting.biome], seabedName: SEABEDS[region.setting.seabed], landformName: LANDFORMS[region.setting.landform] },
     numbers: measureRegion(region),
     files: { ...FILES, plantsPlace: 'plants.f32', plantsLook: 'plants.u8' },
     sha256: hashRegion(region),

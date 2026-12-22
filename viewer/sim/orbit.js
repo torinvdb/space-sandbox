@@ -42,13 +42,15 @@ export function keplerState(orbit, mu, t) {
   const vx = -rdot * sinE, vy = rdot * root * cosE;
   const O = orbit.nodeDeg * DEG, w = orbit.periapsisDeg * DEG, i = orbit.inclinationDeg * DEG;
   const cO = Math.cos(O), sO = Math.sin(O), cw = Math.cos(w), sw = Math.sin(w), ci = Math.cos(i), si = Math.sin(i);
-  // Rotate into the reference plane. y is up, so the system lies in x and z.
+  // Rotate into the reference plane. y is up, so the system lies in x and z. Worlds
+  // turn eastward about y, from z toward x, and z is negated here so orbits run the
+  // same way round, as nearly all do in the solar system.
   const r11 = cO * cw - sO * sw * ci, r12 = -cO * sw - sO * cw * ci;
   const r21 = sO * cw + cO * sw * ci, r22 = -sO * sw + cO * cw * ci;
   const r31 = sw * si, r32 = cw * si;
   return {
-    pos: [r11 * px + r12 * py, r31 * px + r32 * py, r21 * px + r22 * py],
-    vel: [r11 * vx + r12 * vy, r31 * vx + r32 * vy, r21 * vx + r22 * vy],
+    pos: [r11 * px + r12 * py, r31 * px + r32 * py, -(r21 * px + r22 * py)],
+    vel: [r11 * vx + r12 * vy, r31 * vx + r32 * vy, -(r21 * vx + r22 * vy)],
   };
 }
 
@@ -58,8 +60,8 @@ export function period(orbit, mu) {
 }
 
 /**
- * A running simulation. Bodies are the star plus every body in system.json, in
- * that order, each with mass, position and velocity in the star's starting frame.
+ * A running simulation. Bodies are the star, every body in system.json and
+ * every comet, in that order, each with mass, position and velocity in the star's starting frame.
  */
 export class Sim {
   constructor(system) {
@@ -72,6 +74,11 @@ export class Sim {
     for (const b of system.bodies) {
       this.index.set(b.id, this.bodies.length);
       this.bodies.push({ id: b.id, parent: b.parent, mass: b.massEarth, radiusKm: b.radiusKm, pos: [0, 0, 0], vel: [0, 0, 0], orbit: b.orbit });
+    }
+    // Comets feel every pull but are far too light to give one back.
+    for (const c of system.comets ?? []) {
+      this.index.set(c.id, this.bodies.length);
+      this.bodies.push({ id: c.id, parent: 'star', mass: 0, radiusKm: c.nucleusKm, pos: [0, 0, 0], vel: [0, 0, 0], orbit: c.orbit });
     }
     this.placeOnRails(0);
     this.acc = this.bodies.map(() => [0, 0, 0]);

@@ -8,6 +8,7 @@
 //   <out>/globe/plate.u8       plate number
 //   <out>/globe/swing.i16, flow.u16, region.u16   seasons, rivers, land masses
 //   <out>/globe/seabed.u8      index into the seabed list
+//   <out>/globe/landform.u8    index into the landform list
 //   <out>/manifest.json        resolution, formats and a SHA-256 of every map
 //   <out>/metrics.json         the numbers file
 //   <out>/sheet.png            the check sheet
@@ -16,11 +17,12 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BIOMES, SEABEDS, type Globe } from './core/globe.ts';
+import { LANDFORMS } from './core/landforms.ts';
 import type { Recipe } from './recipe.ts';
 
 export const FORMAT_VERSION = 1;
-const MAPS = ['height', 'temp', 'swing', 'rain', 'biome', 'plate', 'flow', 'region', 'seabed'] as const;
-const EXT: Record<string, string> = { height: 'i16', temp: 'i16', swing: 'i16', rain: 'u16', biome: 'u8', plate: 'u8', flow: 'u16', region: 'u16', seabed: 'u8' };
+const MAPS = ['height', 'temp', 'swing', 'rain', 'biome', 'plate', 'flow', 'region', 'seabed', 'landform'] as const;
+const EXT: Record<string, string> = { height: 'i16', temp: 'i16', swing: 'i16', rain: 'u16', biome: 'u8', plate: 'u8', flow: 'u16', region: 'u16', seabed: 'u8', landform: 'u8' };
 
 function bytesOf(array: ArrayBufferView): Buffer {
   // Typed arrays are little-endian on every platform Node runs on.
@@ -40,6 +42,7 @@ export interface Manifest {
   byteOrder: 'little-endian';
   biomes: readonly string[];
   seabeds: readonly string[];
+  landforms: readonly string[];
   maps: Record<string, { file: string; type: string; unit: string; sha256: string }>;
 }
 
@@ -53,6 +56,7 @@ const UNITS: Record<string, string> = {
   flow: 'square root of the drained area, in km',
   region: 'land mass number, largest first from 1; 0 is sea',
   seabed: 'index into seabeds; 0 is land',
+  landform: 'index into landforms; 0 is sea',
 };
 
 export function writeGlobe(dir: string, recipe: Recipe, globe: Globe): Manifest {
@@ -64,7 +68,7 @@ export function writeGlobe(dir: string, recipe: Recipe, globe: Globe): Manifest 
     writeFileSync(join(dir, file), bytesOf(globe[name]));
     maps[name] = { file, type: EXT[name], unit: UNITS[name], sha256: hashes[name] };
   }
-  const manifest: Manifest = { formatVersion: FORMAT_VERSION, faceSize: globe.n, faces: 6, byteOrder: 'little-endian', biomes: BIOMES, seabeds: SEABEDS, maps };
+  const manifest: Manifest = { formatVersion: FORMAT_VERSION, faceSize: globe.n, faces: 6, byteOrder: 'little-endian', biomes: BIOMES, seabeds: SEABEDS, landforms: LANDFORMS, maps };
   writeFileSync(join(dir, 'recipe.json'), JSON.stringify(recipe, null, 2) + '\n');
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   return manifest;
@@ -91,5 +95,7 @@ export function readGlobe(dir: string): Globe {
     flow: new Uint16Array(load('flow')),
     region: new Uint16Array(load('region')),
     seabed: manifest.maps.seabed ? new Uint8Array(load('seabed')) : new Uint8Array(6 * manifest.faceSize * manifest.faceSize),
+    // Globes baked before landforms were added read as all plain.
+    landform: manifest.maps.landform ? new Uint8Array(load('landform')) : new Uint8Array(6 * manifest.faceSize * manifest.faceSize).fill(1),
   };
 }

@@ -8,6 +8,8 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 | 1. Planet from orbit | Plates, climate, rivers and biomes on the graphics card; sky, sea and clouds in a live viewer | Six planet classes pass the orbit and limb checklists |
 | 1b. Star systems | Star from mass, stable planet spacing, moons and rings, Kepler and N-body viewer, one globe per rocky world | Two example systems bake and run; energy drift under 1e-4 a year in gravity mode |
 | 1c. Studio and physics | Browser studio for making, editing and viewing; interiors solved from composition; periodic table data; air from Jeans escape | Solar system planets within 3.5% of real radius; every studio action covered by a test |
+| 1d. Deep space | Comets, belts, meteor showers, black holes, and a time bar of dated events | The shadow and light bending match the textbook values; dust tails point away from the star; resonances land where the solar system has them |
+| 1e. Air and weather | Sky from each world's gases, global weather simulation, volumetric cloud layers, aurora, seasons, snow, sound | Sky colours and optical depth match Earth and Mars; belts and storm spin match Earth; same seed gives the same weather |
 | 2. Orbit to ground | Detail levels, erosion that follows global rivers, ground materials | A seamless descent; vista and ground checklists pass |
 | 3. Living surface | Rocks, plants, lakes, weather, time of day | Three biomes pass at eye height at 60 frames a second |
 | 4. Exports and skills | Godot first, then other engines; the full skill set | Two agents from different vendors finish the same brief |
@@ -21,12 +23,12 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - Shading smooths cliff normals and suggests talus and channels. Grid steps in the outline and tall single-cell river banks remain in the mesh. The cliff shadow offset can soften contact at a narrow ledge.
 - There are three variants per kind. Dark areas remain beneath closed canopies.
 - Water moves by a shallow-water model on the patch grid, 5 m to a cell. Rivers are held near their baked level by springs, and rain runs off far faster than real rain. There are no breaking waves, splashes or waterfalls.
-- Clouds are one layer of volumes. There is no high cirrus, and no rain shafts under single clouds. March steps show as a fine dither, most at low `quality`.
-- Lightning has bolts and lights the clouds and ground, but makes no sound and casts no shadows.
-- At night the moon and stars light the ground, but there is no twilight glow after sunset and the moon has no phases.
+- Clouds on the ground view are one layer of volumes, with no high cirrus and no rain shafts under single clouds. The planet view has three layers. March steps show as a fine dither, most at low `quality`.
+- Lightning casts no shadows. Thunder has the right delay for its distance but does not echo off hills.
+- The moon seen from the ground has no phases.
 - Local lights (vents, glowing animals, fireflies, the lamp) cast no shadows, and only the eight nearest are used at a time.
 - The ground view has only been run in a software renderer. Its speed on a real graphics card is not measured.
-- Clouds and storms are drawn in the viewers. They follow climate belts and the sea but are not stored maps from the baked climate.
+- Weather is simulated in the viewers on a 128 by 64 grid, about 300 km a cell on an Earth-sized world. Fronts and storm spirals below that size are drawn, not simulated.
 - Gas giants and the star are drawn, not simulated. Flying from the system to a planet hands over between two pages with a short fade.
 - N-body mode uses a fixed step tied to the shortest orbit. Very close passes can still lose accuracy.
 - Worlds in a system bake at 128 cells per face edge by default, so one cell is 50 to 100 km. Bake the system with `--size 256` for finer coasts and rivers.
@@ -42,10 +44,24 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - Under water, sun shafts are shadowed with the sun's shadow map from above the water, so shadows fall along the unbent sun direction.
 - Erosion strength depends a little on resolution.
 - Tree leaves fade to cards from 24 to 32 m. Near broadleaf trees use about 57,000 triangles each. Both meshes are submitted in a narrow band around the fade. Understory and the switch to distant crown masses still use hard thresholds.
-- The studio's holograms are drawn from a 192 by 96 resample of the baked globe, about 200 km a cell on an Earth-sized world. They show where land, sea and ice are, not fine detail. Use "Real view" for the rendered globe.
+- The sun glint seen from orbit uses wind of 2 to 13 m/s from a noise pattern, not from the simulated wind.
+- The flight from a planet to the ground joins two viewers with a fade near 200 km up. The planet's cells are tens of km wide, so the country between 200 km and 1 km up is not drawn. The weather on the ground starts from the simulated weather there, but single clouds do not match across the fade.
+- A landing at night moves the sun on to 8:00 or 16:30 local time.
+- The studio's holograms are drawn from a 192 by 96 resample of the baked globe, about 200 km a cell on an Earth-sized world. They show where land, sea and ice are, not fine detail. Use Rendered for the globe itself.
 - The holo table draws orbits flat, with distances on a log scale so inner and outer planets both show. Inclinations are left out. The rendered 3D view uses true scale.
 
 ## Physics simplifications
+
+- Black holes do not spin and carry no charge. Only the background sky and the disc are bent; planets, orbits and belts near the line of sight are drawn unbent, and planets behind the disc are hidden.
+- A black hole's disc shines mostly in X-rays. It is drawn as if its hottest part were 6,000 K (`--discK` changes this), and its turning is slowed: near the inner edge a real orbit takes about seven thousandths of a second at ten Suns. The habitable zone counts total light and ignores what X-rays would do to air.
+- The camera near a black hole is treated as standing still and far away, so the view is not corrected for its own depth in the pull.
+- The supernova that makes a black hole would strip or scatter most planets. How these came to be there is not modelled.
+- Comets give off water only. Jets, outbursts, break-up and the slow drift that jets cause are left out, and a comet never runs out of ice.
+- Comet tails are drawn brighter than an eye would see them. Sizes and shapes are to scale.
+- Belt bodies follow fixed Kepler orbits in both modes, so a thrown planet does not scatter them. About 14,000 stand for the millions in a real belt.
+- Resonance gaps are placed by formula, not cleared by simulation. The 5:2 and 7:3 gaps use measured solar system widths scaled by the giant's mass.
+- Meteor streams are the same every year, with a width taken from strong showers on Earth. The ground view has a clock for the hour but not yet for the date, so a shower is chosen from a list.
+- The sky's stars are generated. They are the same from every world and do not shift with position.
 
 - Equations of state are cold: no thermal pressure. Hot interiors would be a few percent larger.
 - Three materials only: iron alloy, silicate rock and water. No separate crust, light elements in the core, or high pressure ice phases past ice VII.
@@ -54,6 +70,27 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - The surface air pressure and greenhouse warming are taken from the atmosphere class, not computed from the gases.
 - Ocean cover comes from a global water layer depth compared with the relief, calibrated on Earth's hypsometry, not from the baked terrain.
 - Hand edits to orbits are not checked for stability. Two planets can be placed on crossing orbits; N-body mode in the viewer shows what follows.
+- Rock wears at one rate everywhere on the globe. Hard and soft beds exist only in canyon patches.
+- Each landform is set by the globe cell a patch sits in, so a patch does not blend from one landform to the next.
+- The Earth check uses one seed: mean land height, landform shares and river lengths are tested on the default recipe at 128 cells a face.
+- Glaciers are not simulated. Valleys are cut to the shape and size ice leaves, where it would have been cold enough in an ice age.
+- Volcanoes have one vent and do not grow. An erupting one keeps a lava lake but sends out no flows, ash or gas.
+- Dune fields repeat every 3 km and do not move while you watch.
+- The living world has six kinds of tree and three kinds of animal: a light grazer, a heavy grazer and a predator. Shrubs, ferns, reeds, birds, insects and sea life do not live or die.
+- A year of the living world is 365 days on every planet.
+- Predators come to a tenth to a half of the 0.9% of prey mass measured on Earth (Carbone and Gittleman 2002).
+- Traits change faster than in nature, so that a change shows within a few centuries.
+- The land around a patch is taken to be like the patch. Animals that walk out of the simulated country come back in on the other side.
+- The same seed gives the same history at the same step length. The viewer takes longer steps at higher speeds, so a history watched at 100 years a second differs in detail from one at a year a second.
+- Fire does not make its own wind, and rain does not put it out.
+- Ice ages use the cycles of Earth's orbit on every planet, with Earth's cooling. The real cycles of a system's own planets are not worked out.
+- Ice sheets have no moving ice inside, no bedrock that sinks under them and no icebergs. Mountains and rivers do not change over the 400,000 years.
+- Weather is one layer of air with random stirring where the temperature falls fastest toward the pole. It has highs, lows, belts and moist air, but no true fronts, no jet at height and no mountains that split the flow.
+- Tropical cyclones form and move by rule over sea warmer than 26.5 C. Their winds are added to the layer, not grown from it.
+- The baked climate gives the mean temperature and rain. The simulated weather does not feed back into it.
+- Air pressure is one value for each atmosphere class. Dust on thin worlds and haze on thick ones are set amounts, with no dust storms.
+- Snow on the ground view builds and melts by simple rates per hour. It has no depth, and does not drift or slide.
+- Magnetic poles are tilted 10 degrees on every world, and stellar wind is taken as the Sun's, thinned by distance.
 - Planets made on their own (not in a system) get physics numbers in the studio, but their bake still uses the recipe's radius.
 - Systems baked before the physics was added have no make-up data. Bake them again to see it.
 - Element shares come from fixed Earth mantle and core compositions scaled by the star's iron to magnesium ratio. Trace elements outside those tables show as zero.

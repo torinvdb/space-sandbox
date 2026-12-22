@@ -55,8 +55,10 @@ export async function loadRegion(device, planet, name) {
     const kind = k === 0 ? (sea ? 1 : 8) : k;
     if (kind === 2) splatA[o] = 255; else if (kind === 3) splatA[o + 1] = 255; else if (kind === 1) splatA[o + 2] = 255; else if (kind === 4) splatA[o + 3] = 255;
     else if (kind === 5) splatB[o] = 255; else if (kind === 6 || kind === 9) splatB[o + 1] = 255; else if (kind === 7) splatB[o + 2] = 255;
-    else if (kind === 10) { splatB[o + 2] = 190; splatA[o + 2] = 65; } else splatB[o + 3] = 255;
-    misc[o] = moist[c]; misc[o + 1] = Math.max(0, Math.min(255, temp[c] / 100 * 4 + 100)); misc[o + 2] = Math.min(255, flowMap[c] / 8); misc[o + 3] = 255;
+    else if (kind === 10) { splatB[o + 2] = 190; splatA[o + 2] = 65; } else if (kind === 11) splatA[o + 3] = 255; else if (kind === 12) splatB[o] = 255; else splatB[o + 3] = 255;
+    misc[o] = moist[c]; misc[o + 1] = Math.max(0, Math.min(255, temp[c] / 100 * 4 + 100)); misc[o + 2] = Math.min(255, flowMap[c] / 8);
+    // Below 255 the ground is volcanic: dark ash and basalt.
+    misc[o + 3] = k === 11 || k === 12 ? 0 : 255;
     // Which way the water runs: down the slope of its own surface.
     let fx = 0, fz = 0, speed = 0;
     if (level[c] > NONE + 1) {

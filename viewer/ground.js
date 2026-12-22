@@ -1,12 +1,23 @@
+import { hidePanels, keepDetail, nextFrame, offerPictures, renderScale, rest, textureToCanvas } from './embed.js';
+import { groundPath } from './sim/flight.js';
 import { beetlePose, MAX_BEETLES, POSE_FLOATS, SCALE } from './beetle.js';
 // The ground-level view. Plain WebGPU, no libraries.
 import { buildLeafSheet, buildPlant, KINDS, PICK_STEP, treeLevels, VARIANTS, VENT_TOP, VERTEX_FLOATS } from './flora.js';
 import { buildCloudNoise } from './cloud-noise.js';
 import { buildMaterials, surfaceInfo } from './materials.js';
 import { CHUNK, loadRegion } from './ground-data.js';
+import { meteorsAt, sourcesAt } from './sim/meteors.js';
+import { meteorShowers } from './sim/smallbodies.js';
 import { createWaterSim } from './water-sim.js';
-import { stepWeather, weatherAt } from './weather.js';
-import { CLOUD_SHADOW, MAX_LIGHTS, POST, SCENE, SHADOW, SKY_BAKE, UNIFORM_FLOATS } from './ground-shaders.js';
+import { stepWeather } from './weather.js';
+import { createAirTables } from './air-gpu.js';
+import { loadLocalWeather } from './localweather.js';
+import { transmittance } from './sim/air.js';
+import { createSound, soundSpeed } from './sound.js';
+import { startLife } from './life.js';
+import { seedOf } from './sim/forest.js';
+import { auroraColours, worldFacts } from './worldair.js';
+import { CLOUD_SHADOW, MAX_LIGHTS, MAX_METEORS, POST, SCENE, SHADOW, SKY_BAKE, UNIFORM_FLOATS } from './ground-shaders.js';
 
 const $ = (id) => document.getElementById(id);
 // A script error stops the view; record it so a headless shot fails at once instead of waiting.
@@ -70,7 +81,7 @@ const lightLayout = device.createBindGroupLayout({ entries: [
   texEntry(3, 'unfilterable-float'), texEntry(4, 'unfilterable-float'), texEntry(11, 'float'),
 ] });
 const mainLayout = device.createBindGroupLayout({ entries: [
-  { binding: 24, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+  { binding: 24, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 25, visibility: GPUShaderStage.FRAGMENT, texture: {} },
   footLayout,
   { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
   { binding: 2, visibility: BOTH, sampler: { type: 'comparison' } },
@@ -88,13 +99,18 @@ const volumeLayout = device.createBindGroupLayout({ entries: [
 const postLayout = device.createBindGroupLayout({ entries: [
   { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
   { binding: 2, visibility: BOTH, sampler: { type: 'comparison' } },
-  texEntry(9, 'float'), texEntry(10, 'depth'), texEntry(13, 'float'), texEntry(14, 'float'), texEntry(15, 'depth'), vol(16), vol(17),
+  texEntry(9, 'float'), texEntry(10, 'depth'), texEntry(13, 'float'), texEntry(14, 'float'), texEntry(15, 'depth'), vol(16), vol(17), texEntry(19, 'unfilterable-float'),
   { binding: 18, visibility: BOTH, buffer: {} },
+] });
+const skyLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} }, { binding: 2, visibility: BOTH, buffer: {} },
+  texEntry(3, 'float'), texEntry(4, 'float'), texEntry(5, 'float'),
 ] });
 const lightPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [lightLayout] });
 const mainPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [mainLayout] });
 const volumePipeLayout = device.createPipelineLayout({ bindGroupLayouts: [volumeLayout] });
 const postPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [postLayout] });
+const postPipeline = (target) => device.createRenderPipeline({ layout: postPipeLayout, vertex: { module: postModule, entryPoint: 'vsFull' }, fragment: { module: postModule, entryPoint: 'fs', targets: [{ format: target }] } });
 
 const STRIDE = VERTEX_FLOATS * 4;
 const plantBuffers = [
@@ -110,20 +126,25 @@ const premultiplied = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alp
 const SKY_W = 256, SKY_H = 128, SHADOW_SIZE = 2048, CLOUD_SHADOW_SIZE = 512, HDR = 'rgba16float';
 
 const pipes = {
-  skyBake: device.createRenderPipeline({ layout: lightPipeLayout, vertex: { module: skyModule, entryPoint: 'vsFull' }, fragment: { module: skyModule, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] } }),
+  skyBake: device.createRenderPipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [skyLayout] }), vertex: { module: skyModule, entryPoint: 'vsFull' }, fragment: { module: skyModule, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] } }),
   shadowTerrain: device.createRenderPipeline({ layout: lightPipeLayout, vertex: { module: shadowModule, entryPoint: 'vsTerrain' }, depthStencil: { ...depthOn, depthBias: 2, depthBiasSlopeScale: 2.5 } }),
   shadowPlant: device.createRenderPipeline({ layout: lightPipeLayout, vertex: { module: shadowModule, entryPoint: 'vsPlant', buffers: plantBuffers }, fragment: { module: shadowModule, entryPoint: 'fsPlant', targets: [] }, depthStencil: { ...depthOn, depthBias: 2, depthBiasSlopeScale: 2.5 } }),
   cloudShadow: device.createRenderPipeline({ layout: volumePipeLayout, vertex: { module: cloudShadowModule, entryPoint: 'vsFull' }, fragment: { module: cloudShadowModule, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] } }),
-  post: device.createRenderPipeline({ layout: postPipeLayout, vertex: { module: postModule, entryPoint: 'vsFull' }, fragment: { module: postModule, entryPoint: 'fs', targets: [{ format }] } }),
+  post: postPipeline(format),
   terrain: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsTerrain' }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn }),
   plant: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsPlant', buffers: plantBuffers }, fragment: { module: sceneModule, entryPoint: 'fsPlant', targets: [{ format: HDR }] }, depthStencil: depthOn }),
   detail: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsDetail' }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn }),
+  fire: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsFire', buffers: [{ arrayStride: 32, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] }] },
+    fragment: { module: sceneModule, entryPoint: 'fsFire', targets: [{ format: HDR, blend: premultiplied }] }, depthStencil: { ...depthOn, depthWriteEnabled: false } }),
   water: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsWater' }, fragment: { module: sceneModule, entryPoint: 'fsWater', targets: [{ format: HDR, blend: premultiplied }] }, depthStencil: depthOn }),
 };
 
 const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat', maxAnisotropy: 4 });
 const shadowSampler = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
 const uniforms = new Float32Array(UNIFORM_FLOATS);
+// Stands in for the map of the living world while there is none: full grass, no soot, full shade.
+const calmTex = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+device.queue.writeTexture({ texture: calmTex }, new Uint8Array([255, 0, 255, 255]), { bytesPerRow: 4 }, [1, 1]);
 // The fine ground mesh that follows the eye: DETAIL_SIDE vertices a side, DETAIL_STEP metres apart.
 const DETAIL_STEP = 0.25, DETAIL_SIDE = 193;
 const detailIndex = new Uint32Array((DETAIL_SIDE - 1) * (DETAIL_SIDE - 1) * 6);
@@ -164,15 +185,18 @@ for (let kind = 0; kind < KINDS.length; kind++) for (let variant = 0; variant < 
 const modelIndex = (kind, variant, lod) => (kind * VARIANTS + variant) * LODS + lod;
 window.__models = models.map((m) => m.vertices / 3);
 
-// What the air of each kind of atmosphere looks like.
-const AIR = {
-  none: { density: 0, tint: [1, 1, 1], haze: 1 }, thin: { density: 0.3, tint: [2.4, 1.25, 0.55], haze: 2.5 },
-  standard: { density: 1, tint: [1, 1, 1], haze: 1 }, thick: { density: 2.4, tint: [1.5, 1.15, 0.7], haze: 2.2 },
-};
+const clampSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+const airTables = createAirTables(device);
+const skyBind = device.createBindGroup({ layout: skyLayout, entries: [
+  { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: clampSampler }, { binding: 2, resource: { buffer: airTables.buffer } },
+  { binding: 3, resource: airTables.transmit.createView() }, { binding: 4, resource: airTables.multi.createView() }, { binding: 5, resource: airTables.sky.createView() },
+] });
 
 const state = {
   weather: {}, weatherSeed: num('weatherseed', 0),
-  region: null, water: null, soaked: false, land: { mean: 0, relief: 0, low: 0, tone: [0, 0, 0] }, bolt: null, mainBind: null, lightBind: null, air: AIR.standard,
+  region: null, water: null, soaked: false, land: { mean: 0, relief: 0, low: 0, tone: [0, 0, 0] }, bolt: null, mainBind: null, lightBind: null, facts: null, air: null, airKey: '', local: null, wx: null,
+  // Hours of weather since the start, and snow on the ground from 0 to 1.
+  weatherHour: num('hours', 0), snow: null,
   x: num('x', 0), z: num('z', 0), y: 0, above: num('h', 1.7), lamp: params.has('lamp') ? params.get('lamp') === '1' : undefined, yaw: (num('yaw', 0) * Math.PI) / 180, pitch: (num('pitch', -4) * Math.PI) / 180,
   time: num('t', 0), flash: num('flash', 0), instances: null, instanceBuffer: null, draws: [], lastPick: null, meshStep: num('step', 1),
   indexBuffer: null, indexCount: 0, grid: 0, skyKey: '',
@@ -192,10 +216,65 @@ function multiply(a, b) {
   return o;
 }
 
+// ---- The living world --------------------------------------------------------
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+// Days of the simulation in one second of viewing.
+const SPEEDS = [['Paused', 0], ['Real time', 1 / 86400], ['1 minute a second', 1 / 1440], ['1 hour a second', 1 / 24], ['1 day a second', 1], ['1 month a second', 30.4], ['1 year a second', 365], ['10 years a second', 3650], ['100 years a second', 36500]];
+for (const [name, days] of SPEEDS) $('speed').add(new Option(name, String(days)));
+$('speed').value = params.get('speed') ?? String(1 / 86400);
+const yearPhase = () => ((Number($('month').value) - 0.5) / 12) % 1;
+const showMonth = () => { $('monthName').textContent = MONTHS[Math.floor(yearPhase() * 12) % 12]; };
+function beginLife(region) {
+  state.life?.stop(); state.life = null;
+  const setting = region.info.setting, wanted = offscreen ? params.has('years') : params.get('life') !== '0';
+  const can = wanted && setting && !setting.seabed && region.recipe.atmosphere !== 'none' && region.recipe.wetness > 0;
+  $('life').hidden = !can;
+  if (!can) return;
+  state.life = startLife(device, region, planetId, {
+    planetSeed: seedOf(region.recipe.seed), seed: seedOf(`${region.recipe.seed}/${region.info.name}`), phase: yearPhase(), pace: Number($('speed').value), years: num('years', 0), warming: num('warming', 0), still: offscreen, fireHours: params.has('fire') ? num('fire') : null,
+    eye: [state.x, state.z, state.yaw], onPlants: () => { state.lastPick = null; }, onState: showLife,
+  });
+}
+const plural = (n, word) => `${n.toLocaleString('en')} ${word}${n === 1 ? '' : 's'}`;
+function showLife(s) {
+  if (params.get('ui') === '0') return;
+  const w = s.now.wildlife?.species ?? [], f = s.now.forest;
+  // The speed actually reached, over the last few reports.
+  const at = performance.now(), seen = (state.lifeSeen ??= []);
+  seen.push([at, s.day]); while (seen.length > 8) seen.shift();
+  const rate = seen.length > 1 ? (seen[seen.length - 1][1] - seen[0][1]) / Math.max(0.001, (at - seen[0][0]) / 1000) : 0;
+  const asked = state.life?.pace ?? 0;
+  $('lifeFacts').textContent = [
+    `Year ${Math.floor(s.day / 365) + 1}${asked > 1 && rate < asked * 0.7 ? `, reaching ${rate > 365 ? `${(rate / 365).toFixed(1)} years` : `${rate.toFixed(0)} days`} a second` : ''}`,
+    `${plural(f.trees, 'tree')}, leaf area ${f.leafArea.toFixed(2)}`,
+    ...w.map((k, i) => `${plural(k.count, ['light grazer', 'heavy grazer', 'predator'][i])}${k.count ? `, ${k.massKg.toFixed(0)} kg` : ''}`),
+    s.fire ? 'Fire burning' : s.dry > 0.6 ? 'Fuel is dry' : 'Fuel is damp',
+  ].join('\n');
+  $('lifeLog').replaceChildren(...s.log.slice(-4).reverse().map((l) => { const li = document.createElement('li'); li.textContent = `Year ${Math.floor(l.year) + 1}: ${l.text}`; return li; }));
+  drawLifeChart(s.years);
+}
+/** Leaf area and the three kinds of animal over the last centuries, each on its own scale. */
+function drawLifeChart(years) {
+  const c = $('lifeChart'), g = c.getContext('2d'), w = c.width, h = c.height;
+  g.clearRect(0, 0, w, h);
+  c.hidden = years.length < 2;
+  if (c.hidden) return;
+  const rows = [['Leaves', '#7ad38b', (y) => y.leafArea], ['Light grazers', '#ffc56b', (y) => y.animals[0] ?? 0], ['Heavy grazers', '#e08a5a', (y) => y.animals[1] ?? 0], ['Predators', '#ff6f7d', (y) => y.animals[2] ?? 0]];
+  g.font = '16px ui-monospace, monospace'; g.lineWidth = 2;
+  rows.forEach(([name, colour, of], i) => {
+    const top = (i * h) / 4 + 2, tall = h / 4 - 6, most = Math.max(...years.map(of), 1e-6);
+    g.strokeStyle = colour; g.beginPath();
+    years.forEach((y, k) => { const px = 130 + ((w - 134) * k) / (years.length - 1), py = top + tall * (1 - of(y) / most); if (k) g.lineTo(px, py); else g.moveTo(px, py); });
+    g.stroke(); g.fillStyle = colour; g.fillText(name, 0, top + tall * 0.75);
+  });
+}
+
 async function choose(name) {
   const region = await loadRegion(device, planetId, name);
   state.region = region;
-  state.air = AIR[region.recipe.atmosphere] ?? AIR.standard;
+  beginLife(region);
+  state.facts = worldFacts(region.recipe, surface.world, surface.info);
+  state.airKey = ''; state.local = null; state.snow = null;
   const t = region.textures;
   const view = (tex) => tex.createView();
   // Moving water, unless switched off or the world has none.
@@ -214,7 +293,7 @@ async function choose(name) {
     { binding: 4, resource: view(waterLevel) }, { binding: 11, resource: view(leafTex) },
   ] });
   state.mainBind = device.createBindGroup({ layout: mainLayout, entries: [
-    { binding: 24, resource: view(t.landform) },
+    { binding: 24, resource: view(t.landform) }, { binding: 25, resource: view(state.life?.texture ?? calmTex) },
     footEntry,
     { binding: 19, resource: materials.tiles }, { binding: 20, resource: { buffer: materials.palette } },
     { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 2, resource: shadowSampler },
@@ -232,7 +311,7 @@ async function choose(name) {
     low = Math.min(low, hgt); high = Math.max(high, hgt); sum += hgt;
   }
   // The colour of the country around the patch: the mix of ground covers found in it.
-  const TONES = [[0.03, 0.07, 0.08], [0.5, 0.43, 0.3], [0.13, 0.17, 0.05], [0.05, 0.1, 0.03], [0.33, 0.25, 0.16], [0.26, 0.25, 0.24], [0.31, 0.29, 0.27], [0.8, 0.82, 0.86], [0.11, 0.09, 0.06], [0.3, 0.28, 0.25], [0.78, 0.76, 0.72]];
+  const TONES = [[0.03, 0.07, 0.08], [0.5, 0.43, 0.3], [0.13, 0.17, 0.05], [0.05, 0.1, 0.03], [0.33, 0.25, 0.16], [0.26, 0.25, 0.24], [0.31, 0.29, 0.27], [0.8, 0.82, 0.86], [0.11, 0.09, 0.06], [0.3, 0.28, 0.25], [0.78, 0.76, 0.72], [0.09, 0.085, 0.08], [0.055, 0.05, 0.05]];
   const tone = [0, 0, 0];
   for (let c = 0; c < region.cover.length; c += 7) { const k = TONES[region.cover[c]] ?? TONES[5]; tone[0] += k[0]; tone[1] += k[1]; tone[2] += k[2]; }
   const seen = Math.ceil(region.cover.length / 7);
@@ -295,12 +374,40 @@ const firstRegion = params.get('region') && regions.includes(params.get('region'
 $('region').value = firstRegion;
 $('region').addEventListener('change', () => choose($('region').value));
 $('back').href = `index.html?planet=${encodeURIComponent(planetId)}`;
-for (const id of ['hour', 'clouds', 'rain', 'wind', 'haze', 'mist', 'exposure']) if (params.has(id)) $(id).value = params.get(id);
-if (params.get('auto') === '1') $('auto').checked = true;
+// A world in a star system has the meteor showers its comets give it.
+const [systemId, worldId] = planetId.split('/worlds/');
+if (worldId) {
+  const system = await fetch(`data/${systemId}/system.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const body = system?.bodies.find((b) => b.id === worldId);
+  if (body?.parent === 'star') {
+    state.sky = { system, body, showers: meteorShowers(system, worldId) };
+    state.sky.showers.forEach((s, i) => $('shower').add(new Option(`${s.name}, ${s.perHour} an hour`, String(i))));
+  }
+}
+for (const id of ['hour', 'month', 'warming', 'pace', 'clouds', 'rain', 'wind', 'haze', 'mist', 'exposure', 'shower', 'meteors', 'aurora']) if (params.has(id)) $(id).value = params.get(id);
+// Weather runs by itself unless a still picture or a set weather was asked for.
+$('auto').checked = params.has('auto') ? params.get('auto') === '1' : !offscreen && !['clouds', 'rain', 'wind'].some((k) => params.has(k));
+keepDetail('ground');
+if (params.has('fov')) $('lens').value = params.get('fov');
 if (params.get('ui') === '0') { $('panel').style.display = 'none'; $('note').style.display = 'none'; }
+hidePanels(['panel', 'note']);
 if (params.has('h') && (num('h', 1.7) > 3 || num('h', 1.7) < 0)) $('walk').checked = false;
-const materials = await buildMaterials(device, (await surfaceInfo(planetId)).elements);
+showMonth();
+$('month').addEventListener('input', () => { showMonth(); state.life?.setPhase(yearPhase()); });
+$('speed').addEventListener('change', () => { state.lifeSeen = []; state.life?.setPace(Number($('speed').value)); });
+$('warming').addEventListener('input', () => { const v = Number($('warming').value); $('warmingName').textContent = v ? `${v > 0 ? '+' : ''}${v} C` : 'none'; state.life?.setWarming(v); });
+$('burn').addEventListener('click', () => {
+  if (!state.life) return;
+  // A front takes hours to cross the patch, so slow time down enough to watch it.
+  if (Number($('speed').value) > 1 / 1440 || Number($('speed').value) === 0) $('speed').value = String(1 / 1440), state.life.setPace(1 / 1440);
+  state.life.fire(state.x + Math.sin(state.yaw) * 90, state.z - Math.cos(state.yaw) * 90);
+});
+const surface = await surfaceInfo(planetId);
+const materials = await buildMaterials(device, surface.elements);
 await choose(firstRegion);
+
+const sound = createSound({ speed: state.facts.air ? soundSpeed(state.facts.air.mass, state.facts.kelvin) : 343 });
+$('sound').addEventListener('change', () => sound.toggle($('sound').checked));
 
 // ---- Moving about ----------------------------------------------------------
 const keys = new Set();
@@ -319,10 +426,38 @@ canvas.addEventListener('pointermove', (e) => {
   state.pitch = Math.max(-1.5, Math.min(1.5, state.pitch - (e.clientY - drag.y) * 0.004));
   drag.x = e.clientX; drag.y = e.clientY;
 });
+
+// ---- Coming down from orbit, and going back up --------------------------------------
+/** As high as the patch still fills the picture. */
+const topHeight = () => Math.min(1200, state.region.size * 0.42);
+if (params.get('arrive') === '1') state.flight = { path: groundPath(topHeight(), state.above, state.pitch), start: Infinity, seconds: 1, way: 1, done: () => {} };
+function travel(way, seconds) {
+  // Going up starts from wherever the eye is now. Coming down keeps the path it was held on.
+  const path = way > 0 ? state.flight?.path : groundPath(topHeight(), Math.max(0.5, state.above), state.pitch);
+  if (!path) return Promise.resolve();
+  return new Promise((done) => { state.flight = { path, start: performance.now(), seconds, way, done }; });
+}
+function flightStep() {
+  const f = state.flight, p = Math.max(0, Math.min(1, (performance.now() - f.start) / (f.seconds * 1000)));
+  const at = f.path(f.way > 0 ? p : 1 - p);
+  state.above = at.above; state.pitch = at.pitch;
+  if (p < 1) return;
+  if (f.way > 0) state.flight = null; else f.start = Infinity, f.path = () => at;
+  f.done();
+}
+window.__view = {
+  rest, land: (seconds = 5) => travel(1, seconds), rise: (seconds = 2.5) => travel(-1, seconds), 
+  /** Takes over the hour and the month from the planet view. */
+  setClock({ hour, month }) { $('hour').value = hour; $('month').value = month; $('month').dispatchEvent(new Event('input')); },
+  /** Turns the camera without moving it, in degrees. */
+  look: (yaw, pitch) => { state.yaw = (yaw * Math.PI) / 180; state.pitch = (pitch * Math.PI) / 180; },
+};
+
 function move(dt) {
   const region = state.region;
   const fast = keys.has('shift') ? 8 : 1;
   const walk = $('walk').checked;
+  if (state.flight) { flightStep(); keys.clear(); }
   const speed = (walk ? 5 : 30) * fast * dt;
   const f = [Math.sin(state.yaw), -Math.cos(state.yaw)], r = [Math.cos(state.yaw), Math.sin(state.yaw)];
   let dx = 0, dz = 0;
@@ -333,7 +468,7 @@ function move(dt) {
   state.z = Math.max(-half, Math.min(half, state.z + dz * speed));
   // Flying, Q takes the eye down through the water surface to the bed.
   if (!walk) { if (keys.has('e')) state.above += speed; if (keys.has('q')) state.above = Math.max(-12000, state.above - speed); }
-  else if (!params.has('h')) state.above = 1.7;
+  else if (!params.has('h') && !state.flight) state.above = 1.7;
   const bed = region.heightAt(state.x, state.z);
   const ground = Math.max(bed, region.waterAt(state.x, state.z));
   state.y = Math.max(bed + 0.6, ground + state.above);
@@ -393,6 +528,8 @@ const CLUTTER = {
   6: [[43, 0.6, 0.06, 0.3]],
   8: [[44, 0.06, 0.6, 1.1], [43, 0.03, 0.04, 0.1]],
   9: [[43, 0.7, 0.03, 0.1]],
+  11: [[43, 0.35, 0.03, 0.14]],
+  12: [[43, 0.4, 0.08, 0.4]],
 };
 function placeClutter(region, buckets) {
   const cell = 0.9, reach = 22, half = region.size / 2 - 2;
@@ -634,7 +771,8 @@ function pickPlants(fwd) {
       // Past the middle distance, draw every other bush: the ground colour carries the rest.
       if (kind >= 7 && kind !== 11 && dist > range[1] * 1.4 && (p & 1)) continue;
       const variant = look[p * 4 + 1], scale = place[p * 4 + 3];
-      const turn = (look[p * 4 + 2] / 255) * 6.283, tint = look[p * 4 + 3] / 255;
+      // Broadleaved trees and bushes are marked so that they turn and drop their leaves.
+      const turn = (look[p * 4 + 2] / 255) * 6.283, tint = look[p * 4 + 3] / 255 + (kind === 0 || kind === 5 ? 2 : 0);
       if (kind < 7) {
         for (const lod of treeLevels(dist)) put(kind, variant, lod, x, y, z, scale, turn, tint);
       } else {
@@ -652,7 +790,8 @@ function pickPlants(fwd) {
     if (deep > 0.3 && deep < 12 && seagrass) return seagrass * (1 - deep / 12);
     if (deep > -0.02) return 0;
     const cell = region.cellAt(x, z), k = region.cover[cell];
-    return k === 2 ? 0.35 + 0.65 * (region.moist[cell] / 255) : k === 3 ? 0.14 : k === 4 ? 0.1 : k === 8 ? 0.25 : 0;
+    const stand = state.life?.ready ? 0.12 + 0.88 * state.life.stand(x, z) : 1;
+    return stand * (k === 2 ? 0.35 + 0.65 * (region.moist[cell] / 255) : k === 3 ? (state.life?.ready ? 0.14 + 0.45 * state.life.open(x, z) : 0.14) : k === 4 ? 0.1 : k === 8 ? 0.25 : 0);
   };
   if (state.region.recipe.atmosphere !== 'none' && !OFF.has('grass')) {
     const near = 24, stepN = 0.34;
@@ -708,37 +847,44 @@ function pickPlants(fwd) {
   window.__drawn = { draws: draws.length, plants: total / 8, triangles: draws.reduce((s, d) => s + (d.model.vertices / 3) * d.count, 0) };
 }
 
-// Sunlight left after its path through the air, as the ground receives it.
-function sunColour(sunY, air, haze, tint, planetR, height) {
-  if (air.density <= 0) return [6.4, 6.4, 6.4];
-  const r0 = planetR + Math.max(height, 0);
-  const b = r0 * sunY;
-  const top = planetR + 100000;
-  const far = -b + Math.sqrt(Math.max(0, b * b - (r0 * r0 - top * top)));
-  let dr = 0, dm = 0;
-  const steps = 40;
-  for (let i = 0; i < steps; i++) {
-    const s = ((i + 0.5) / steps) * far;
-    const h = Math.max(0, Math.sqrt(r0 * r0 + 2 * b * s + s * s) - planetR);
-    dr += Math.exp(-h / 8000) * (far / steps); dm += Math.exp(-h / 1200) * (far / steps);
+// Works out the sky again when the haze changes. Returns the air as the ground sees it, or null.
+const HAZE_BASE = { thin: 1, standard: 1.6, thick: 1 };
+function airNow() {
+  const { facts, region } = state;
+  if (!facts.air) return null;
+  const haze = Math.round((0.25 + (Number($('haze').value) / 100) * 2.5) * 20) / 20;
+  if (state.airKey !== String(haze)) {
+    state.airKey = String(haze);
+    const k = haze * HAZE_BASE[region.recipe.atmosphere];
+    state.air = { ...facts.air, mieScatter: facts.air.mieScatter.map((v) => v * k), mieExtinct: facts.air.mieExtinct.map((v) => v * k) };
+    airTables.set(state.air);
+    state.skyKey = '';
   }
-  const beta = [5.8e-6, 13.5e-6, 33.1e-6];
-  const below = Math.max(0, Math.min(1, (sunY + 0.06) / 0.08));
-  return beta.map((bR, k) => 6.4 * below * Math.exp(-(bR * tint[k] * dr + 21e-6 * 1.1 * haze * dm) * air.density));
+  return state.air;
+}
+/** Sunlight left after its path through the air, as the ground receives it. */
+function sunColour(sunY, height) {
+  if (!state.facts.air) return [6.4, 6.4, 6.4].map((v) => v * Math.max(0, Math.min(1, sunY / 0.01 + 0.5)));
+  const h = Math.max(height, 1) / state.air.radius;
+  // The sun keeps shining on the eye a little past the horizon, as its light bends round.
+  return transmittance(airTables.scaled, airTables.tables.transmit, h, Math.max(sunY, 0.002)).map((v) => 6.4 * v * Math.max(0, Math.min(1, (sunY + 0.02) / 0.03)));
 }
 
-let depthTex = null, colourTex = null, hdrTex = null, postBind = null;
+let depthTex = null, colourTex = null, hdrTex = null, veilTex = null, postBind = null;
 function targets(w, h) {
   if (depthTex && depthTex.width === w && depthTex.height === h) return;
-  depthTex?.destroy(); colourTex?.destroy(); hdrTex?.destroy();
+  state.veilClear = false;
+  depthTex?.destroy(); colourTex?.destroy(); hdrTex?.destroy(); veilTex?.destroy();
   depthTex = device.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
   hdrTex = device.createTexture({ size: [w, h], format: HDR, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+  // Smoke and flames, laid over the scene and its sky in the last pass.
+  veilTex = device.createTexture({ size: [w, h], format: HDR, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
   colourTex = offscreen ? device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }) : null;
   postBind = device.createBindGroup({ layout: postLayout, entries: [
     { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 2, resource: shadowSampler },
     { binding: 9, resource: skyTex.createView() }, { binding: 10, resource: shadowTex.createView() }, { binding: 13, resource: cloudShadowTex.createView() },
     { binding: 14, resource: hdrTex.createView() }, { binding: 15, resource: depthTex.createView() },
-    { binding: 16, resource: vol3(noise.shape) }, { binding: 17, resource: vol3(noise.detail) }, { binding: 18, resource: { buffer: boltBuffer } },
+    { binding: 16, resource: vol3(noise.shape) }, { binding: 17, resource: vol3(noise.detail) }, { binding: 18, resource: { buffer: boltBuffer } }, { binding: 19, resource: veilTex.createView() },
   ] });
 }
 
@@ -779,7 +925,7 @@ let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   const region = state.region;
-  const dpr = Math.min(2, window.devicePixelRatio || 1) * num('scale', 1);
+  const dpr = Math.min(2, window.devicePixelRatio || 1) * renderScale();
   const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   targets(w, h);
@@ -790,32 +936,66 @@ function frame(now) {
   const fwd = [Math.sin(state.yaw) * cp, Math.sin(state.pitch), -Math.cos(state.yaw) * cp];
   const right = normalize(cross(fwd, [0, 1, 0])), up = cross(right, fwd);
   const eye = [state.x, state.y, state.z];
-  const fov = (num('fov', 62) * Math.PI) / 180, tanHalf = Math.tan(fov / 2), aspect = w / h;
+  const fov = (Number($('lens').value) * Math.PI) / 180, tanHalf = Math.tan(fov / 2), aspect = w / h;
   const nearP = 0.25, farP = 40000, f = 1 / tanHalf;
   const proj = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, farP / (nearP - farP), -1, 0, 0, (nearP * farP) / (nearP - farP), 0];
   const viewProj = multiply(proj, lookAt(eye, fwd, [0, 1, 0]));
 
+  if (state.life?.ready && !offscreen) {
+    // Days pass on the clock and months on the calendar only while they are slow enough to watch without flicker.
+    const pace = state.life.pace;
+    if (pace > 0 && pace < 0.5) $('hour').value = (Number($('hour').value) + dt * pace * 24) % 24;
+    if (pace < 200) { $('month').value = 0.5 + 12 * ((state.life.today() / 365) % 1); showMonth(); }
+  }
+  // Warmest in the middle of July in the north.
+  const season = Math.cos((yearPhase() - 0.54) * 2 * Math.PI), place = region.info.centre ?? { latDeg: 0, lonDeg: 0 };
   // The sun rises in the east, stands in the south at noon and sets in the west.
   const hour = Number($('hour').value);
   const day = ((hour - 6) / 12) * Math.PI;
   const el = Math.sin(day) * ((num('noon', 58) * Math.PI) / 180), az = Math.PI / 2 - day;
   const sun = normalize([Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)]);
-  // Weather that changes by itself moves the sliders.
-  if ($('auto').checked) {
-    const wx = weatherAt(state.time, state.weatherSeed);
-    $('clouds').value = Math.round(wx.clouds * 100); $('rain').value = Math.round(wx.rain * 100); $('wind').value = Math.round(wx.wind * 100);
+  // Weather that changes by itself moves the sliders. It comes from the global simulation.
+  const setting = region.info.setting;
+  let hoursPast = 0;
+  if ($('auto').checked && state.facts.air && region.recipe.wetness > 0) {
+    if (!state.local) {
+      state.local = 'loading';
+      loadLocalWeather(planetId, region.recipe, state.facts, place, season, state.weatherHour).then((w) => { state.local = w; }).catch((e) => { state.local = 'failed'; console.error(e); });
+    } else if (state.local.at) {
+      // A capture at a set time steps the weather with that time, so it comes out the same every run.
+      const was = state.weatherHour, pace = Number($('pace').value);
+      state.weatherHour = params.has('t') ? num('hours', 0) + (state.time - num('t')) * pace : was + dt * pace;
+      const wx = state.wx = state.local.at(state.weatherHour, season);
+      state.weatherHour = wx.hour; hoursPast = Math.max(0, wx.hour - was);
+      $('clouds').value = Math.round(wx.cloud * 85); $('rain').value = Math.round(100 * Math.min(1, wx.rain * (0.5 + 0.8 * wx.deep)));
+      $('wind').value = Math.round(Math.min(100, (Math.hypot(...wx.wind) / 16) * 60));
+    }
   }
   const clouds = Number($('clouds').value) / 100, rain = Number($('rain').value) / 100;
+  // Broadleaves turn as the year cools and are bare in the depth of winter, in places with a cold season.
+  const local = place.latDeg >= 0 ? 1 : -1, coldest = (setting?.tempC ?? 15) + Number($('warming').value) - (setting?.swingC ?? 0);
+  const cooling = -Math.sin((yearPhase() - 0.54) * 2 * Math.PI) * local < 0, through = 0.5 + 0.5 * season * local;
+  const share = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const autumn = (setting?.seabed ? 0 : 1) * share(13, 8, coldest) * (cooling ? share(0.5, 0.3, through) + share(0.3, 0.1, through) : 2 * share(0.32, 0.18, through));
+  // Air temperature here and now: the yearly mean, the season, the time of day, and the air mass overhead.
+  const mean = (setting?.tempC ?? 15) + Number($('warming').value) + (setting?.swingC ?? 0) * season * (place.latDeg >= 0 ? 1 : -1);
+  const celsius = params.has('temp') ? num('temp') : (state.wx && $('auto').checked ? state.wx.celsius * 0.5 + mean * 0.5 : mean) + 4 * (1 - 0.7 * clouds) * Math.cos(((hour - 15) / 12) * Math.PI) - 3 * rain;
+  const snowShare = Math.max(0, Math.min(1, (1.8 - celsius) / 2.5));
+  // Snow builds up when it falls and melts when it is warm. It starts at what the season would have left.
+  const usual = (setting?.rainMm ?? 0) > 60 ? Math.max(0, Math.min(1, (0.5 - mean) / 5)) : 0;
+  if (params.has('snow')) state.snow = num('snow');
+  else if (state.life && !offscreen && state.life.pace >= 1) state.snow = usual;
+  else if (state.snow === null || !$('auto').checked) state.snow = Math.max(usual, params.has('t') || !$('auto').checked ? snowShare * Math.min(1, rain * 2) : 0);
+  else state.snow = Math.max(0, Math.min(1, state.snow + hoursPast * (0.12 * rain * snowShare - 0.012 * Math.max(0, celsius - 0.5))));
   const weatherDt = Math.max(0, Math.min(1, state.time - (state.weatherTime ?? state.time)));
   state.weatherTime = state.time;
   const flow = stepWeather(state.weather, state.time, weatherDt, {
-    wind: Number($('wind').value) / 100, rain, heading: (num('winddir', 35) * Math.PI) / 180, seed: state.weatherSeed, size: region.size,
+    wind: Number($('wind').value) / 100, rain, heading: state.wx && $('auto').checked ? Math.atan2(-state.wx.wind[1], state.wx.wind[0]) : (num('winddir', 35) * Math.PI) / 180, seed: state.weatherSeed, size: region.size,
   });
   const wind = flow.strength;
-  const air = state.air;
+  const air = airNow(), hasAir = air ? 1 : 0;
   const overcast0 = Math.max(0, Math.min(1, (Math.max(clouds, rain) - 0.55) / 0.4));
-  const cover = air.density > 0 ? Math.max(clouds, rain * 0.6 + 0.4 * Math.min(1, rain * 4)) : 0;
-  const haze = air.haze * (0.4 + (Number($('haze').value) / 100) * 6);
+  const cover = hasAir ? Math.max(clouds, rain * 0.6 + 0.4 * Math.min(1, rain * 4)) : 0;
   const planetR = region.recipe.radiusKm * 1000;
   const mist = Number($('mist').value) / 100;
   // The eye gets used to dim light, as a camera on automatic does.
@@ -825,9 +1005,11 @@ function frame(now) {
   const daylight = under ? Math.exp(-0.06 * (waterTop - state.y)) * Math.max(0.05, sun[1]) : 1;
   // Under water the eye adapts only part of the way, so going deeper looks darker,
   // as it does to a diver. Past about 150 m only the lamp and living lights show much.
+  // The eye opens up as twilight fades, then the stars take over.
+  const down = -sun[1], twilight = !hasAir || down < 0 ? 1 : 1 + 60 * Math.min(1, down / 0.16) ** 2 * Math.max(0, Math.min(1, (0.3 - down) / 0.1));
   const auto = (1 + 1.5 * (1 - Math.max(0, Math.min(1, sun[1] / 0.45))) + overcast0 * (1.0 + 1.6 * Math.max(0, Math.min(1, (rain - 0.25) / 0.6))))
     * (under ? 1 + 0.8 * (1 - Math.min(1, daylight * 4)) : 1);
-  const sunCol = sunColour(sun[1], air, haze, air.tint, planetR, state.y);
+  const sunCol = sunColour(sun[1], state.y);
   const overcast = Math.max(0, Math.min(1, (cover - 0.55) / 0.4));
   const storm = Math.max(0, Math.min(1, (rain - 0.25) / 0.6));
   const cloudBase = state.land.mean + 1300 + state.land.relief * 0.45 - 450 * storm;
@@ -849,6 +1031,7 @@ function frame(now) {
     } else if (storm > 0.4 && Math.random() < dt * 0.22 * storm) {
       const [bx, bz] = ahead(900 + Math.random() * 5200, (Math.random() - 0.5) * 2.4);
       state.bolt = strike((Math.random() * 1e9) | 0, bx, bz, cloudBase + 150, groundAt(bx, bz));
+      sound.thunder(Math.hypot(bx - state.x, bz - state.z), 0.6 + Math.random() * 0.6);
     }
   }
   boltData[1] = state.bolt ? Math.min(1.5, state.flash) : 0;
@@ -867,9 +1050,9 @@ function frame(now) {
   const shadowVP = multiply(ortho, lightView);
 
   uniforms.set(viewProj, 0); uniforms.set(shadowVP, 16);
-  uniforms.set([...eye, state.time, ...sun, 0, ...sunCol, 0, ...right, tanHalf, ...up, aspect, ...fwd, (Number($('exposure').value) / 100) * auto,
-    cover, rain, wind, state.flash, air.density, haze, planetR, Math.min(1, rain * 2.5),
-    ...air.tint, air.density > 0 ? mist : 0, region.size, region.n, range, state.meshStep, flow.dir[0], flow.dir[1], state.grid, overcast,
+  uniforms.set([...eye, state.time, ...sun, 0, ...sunCol, 0, ...right, tanHalf, ...up, aspect, ...fwd, (Number($('exposure').value) / 100) * auto * twilight,
+    cover, rain, wind, state.flash, hasAir, 1, planetR, Math.min(1, rain * 2.5) * (1 - snowShare),
+    1, 1, 1, hasAir ? mist : 0, region.size, region.n, range, state.meshStep, flow.dir[0], flow.dir[1], state.grid, overcast,
     cloudBase, cloudDeep, storm, groundAt(state.x, state.z), ...light, state.bolt ? Math.min(1.5, state.flash) : 0,
     Math.round(96 * QUALITY), Math.round(20 * QUALITY), nearP, farP, ...state.land.tone, state.land.low - 2,
     region.waterAt(state.x, state.z), state.y < region.waterAt(state.x, state.z) - 0.05 ? 1 : 0, region.info.setting?.seabed ?? 0, 0], 32);
@@ -879,12 +1062,19 @@ function frame(now) {
   const moonEl = Math.sin(moonDay) * ((num('noon', 58) * Math.PI) / 180) * 0.9 + 0.12, moonAz = Math.PI / 2 - moonDay + 0.3;
   const moon = normalize([Math.cos(moonEl) * Math.sin(moonAz), Math.sin(moonEl), Math.cos(moonEl) * Math.cos(moonAz)]);
   const night = Math.max(0, Math.min(1, (0.04 - sun[1]) / 0.2));
-  const moonPower = night * Math.max(0, Math.min(1, moon[1] * 4)) * num('moon', 1) * 0.22 * (1 - 0.7 * overcast);
+  const moonPower = night * Math.max(0, Math.min(1, moon[1] * 4)) * num('moon', 1) * 0.22 * (1 - 0.7 * overcast) / twilight;
   // The lamp comes on by itself where little daylight is left: deep water or night under the sea.
   const lampOn = state.lamp ?? (under && daylight < 0.12);
   state.lampOn = lampOn;
   // Nearby lights: a lightning stroke first, then the closest glowing things.
   const spots = (state.lightSpots ?? []).map((l) => ({ ...l, d: Math.hypot(l.x - state.x, l.y - state.y, l.z - state.z) })).filter((l) => l.d < l.r * 8).sort((a, b) => a.d - b.d);
+  // A lava lake lights the crater walls. The light nearest the eye stands for the whole lake.
+  const lava = region.info.setting?.lava;
+  if (lava) {
+    const dx = state.x - lava.x, dz = state.z - lava.z, far = Math.hypot(dx, dz) || 1, k = Math.min(1, (lava.radiusM * 0.6) / far);
+    spots.unshift({ x: lava.x + dx * k, y: lava.levelM + 25, z: lava.z + dz * k, r: lava.radiusM * 0.9, col: [1, 0.32, 0.07], power: (1.6 + 0.25 * Math.sin(state.time * 1.3)) / twilight ** 0.75 });
+  }
+  for (const l of state.life?.lights ?? []) spots.unshift({ ...l, power: l.power / twilight ** 0.75 });
   if (state.bolt && state.flash > 0.01) spots.unshift({ x: light[0], y: light[1], z: light[2], r: 900, col: [0.72, 0.8, 1.0], power: 5 * Math.min(1.5, state.flash) });
   const lit = spots.slice(0, MAX_LIGHTS);
   uniforms.set([lampOn ? 12 : 0, lit.length, 0, 0, ...moon, moonPower], 96);
@@ -902,7 +1092,39 @@ function frame(now) {
   const snap = (v) => Math.round(v / DETAIL_STEP) * DETAIL_STEP;
   state.detailOn = detailOn;
   uniforms.set([snap(state.x), snap(state.z), detailOn ? ((DETAIL_SIDE - 1) / 2) * DETAIL_STEP : 0, DETAIL_STEP], 188);
+  // Meteors, on worlds with air to burn them in.
+  let streaks = [];
+  if (night > 0 && hasAir) {
+    const over = Number($('meteors').value);
+    const sky = state.sky, shower = sky && Number($('shower').value) >= 0 ? sky.showers[Number($('shower').value)] : null;
+    const sources = sky ? sourcesAt(sky.system, sky.body, shower ? [shower] : [], shower?.peak ?? 0, place.latDeg, hour) : [{ radiant: null, perHour: 8, speedKmS: 30 }];
+    streaks = meteorsAt(state.time, sources.map((x) => ({ ...x, perHour: x.perHour * over })), state.weatherSeed + 1, MAX_METEORS);
+  }
+  uniforms.set([streaks.length, (2 * tanHalf) / h, ((hour - 12) * Math.PI) / 12, (place.latDeg * Math.PI) / 180], 192);
+  streaks.forEach((m, i) => uniforms.set([...m.from, m.glow, ...m.to, m.green], 196 + i * 8));
+  // The air for haze in front of things, and the aurora ring as seen from this latitude.
+  const poleLat = (Math.max(-90, Math.min(90, num('maglat', place.latDeg + 10 * Math.cos((place.lonDeg * Math.PI) / 180)))) * Math.PI) / 180;
+  const magnetic = state.facts.magnetic, [glow, glowHigh] = auroraColours(state.facts);
+  const auroraPower = hasAir && sun[1] < 0.05 ? (Number($('aurora').value) / 50) * Math.min(1.5, Math.sqrt(magnetic.equatorMicrotesla / 31)) : 0;
+  uniforms.set([
+    ...(air ? air.rayleigh : [0, 0, 0]), air?.height ?? 8000, ...(air ? air.mieScatter : [0, 0, 0]), air?.mieHeight ?? 1200,
+    ...(air ? air.mieExtinct : [0, 0, 0]), state.snow, ...(air ? air.g : [0, 0, 0]), snowShare,
+    0, Math.sin(poleLat), -Math.cos(poleLat), magnetic.ovalLat, ...glow, auroraPower, ...glowHigh, 0, twilight, setting?.landform === 8 ? 1 : 0, state.life?.ready ? 1 : 0, autumn,
+    ...(lava ? [lava.x, lava.z, lava.radiusM, lava.levelM] : [0, 0, 0, 0]),
+  ], 252);
   device.queue.writeBuffer(uniformBuffer, 0, uniforms);
+  if (sound.on) {
+    const sea = region.info.numbers?.seaShare > 0.02 || waterTop > -1 ? Math.max(0, 1 - Math.abs(state.y - Math.max(waterTop, 0)) / 60) : 0;
+    sound.set({ windSpeed: flow.speed * hasAir, rainAmount: rain, snow: snowShare, sea, waves: flow.waves.hs, gust: flow.gustiness * Math.sin(state.time * 0.9), underwater: under });
+  }
+  if ((state.readAt ?? -1) !== Math.floor(now / 500)) {
+    state.readAt = Math.floor(now / 500);
+    $('facts').textContent = !hasAir ? 'No air' : [
+      `${celsius.toFixed(0)} C, wind ${(flow.speed * 3.6).toFixed(0)} km/h`,
+      state.local?.at ? `Weather day ${Math.floor(state.weatherHour / 24) + 1}, ${String(Math.floor(state.weatherHour % 24)).padStart(2, '0')}:00` : state.local === 'loading' ? 'Working out the weather' : 'Weather set by hand',
+      rain > 0.02 ? (snowShare > 0.5 ? 'Snow' : storm > 0.4 ? 'Thunderstorm' : 'Rain') : clouds > 0.6 ? 'Overcast' : clouds > 0.25 ? 'Some cloud' : 'Clear',
+    ].join('\n');
+  }
 
   // Choose plants again only after moving or turning a little.
   const lp = state.lastPick;
@@ -910,6 +1132,12 @@ function frame(now) {
     pickPlants(fwd);
     state.lastPick = { x: state.x, y: state.y, z: state.z, yaw: state.yaw, pitch: state.pitch };
   }
+
+  const lifeDt = offscreen ? Math.max(0, state.time - (state.lifeTime ?? state.time)) : dt;
+  state.lifeTime = state.time;
+  if (state.life && offscreen) state.life.clip = (state.time - num('t', 0)) / 86400;
+  state.lifeDraws = state.life && !OFF.has('animals') ? state.life.draw(eye, lifeDt, state.time, flow) : [];
+  if (state.life?.error) window.__error = state.life.error;
 
   if (state.water) {
     // A still picture first lets the water run for a while, so it shows a settled state.
@@ -930,15 +1158,18 @@ function frame(now) {
   } else {
     encoder.clearBuffer(footBuffer, 0, 16);
   }
-  const skyKey = [hour, haze, Math.round(state.y / 50), air.density].join();
+  const skyKey = [hour, state.airKey, Math.round(state.y / 50)].join();
   if (skyKey !== state.skyKey) {
     state.skyKey = skyKey;
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: skyTex.createView(), loadOp: 'clear', storeOp: 'store' }] });
-    pass.setPipeline(pipes.skyBake); pass.setBindGroup(0, state.lightBind); pass.draw(3); pass.end();
+    pass.setPipeline(pipes.skyBake); pass.setBindGroup(0, skyBind); pass.draw(3); pass.end();
   }
   const drawPlants = (pass) => {
     pass.setVertexBuffer(1, state.instanceBuffer);
     for (const d of state.draws) { pass.setVertexBuffer(0, d.model.buffer); pass.draw(d.model.vertices, d.count, 0, d.first); }
+    if (!state.lifeDraws.length) return;
+    pass.setVertexBuffer(1, state.life.instances);
+    for (const d of state.lifeDraws) { pass.setVertexBuffer(0, d.model.buffer); pass.draw(d.model.vertices, d.count, 0, d.first); }
   };
   {
     const pass = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: shadowTex.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
@@ -963,35 +1194,40 @@ function frame(now) {
     if (!OFF.has('water')) { pass.setPipeline(pipes.water); pass.drawIndexed(state.indexCount); }
     pass.end();
   }
+  if (state.life?.fireCount || !state.veilClear) {
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: veilTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
+      depthStencilAttachment: { view: depthTex.createView(), depthReadOnly: true },
+    });
+    if (state.life?.fireCount) { pass.setPipeline(pipes.fire); pass.setBindGroup(0, state.mainBind); pass.setVertexBuffer(0, state.life.fireBuffer); pass.draw(6, state.life.fireCount); }
+    pass.end();
+    state.veilClear = !state.life?.fireCount;
+  }
   {
-    const target = offscreen ? colourTex.createView() : context.getCurrentTexture().createView();
-    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
-    pass.setPipeline(pipes.post); pass.setBindGroup(0, postBind); pass.draw(3); pass.end();
+    const finish = (target, pipeline) => {
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
+      pass.setPipeline(pipeline); pass.setBindGroup(0, postBind); pass.draw(3); pass.end();
+    };
+    finish(offscreen ? colourTex : context.getCurrentTexture(), pipes.post);
+    if (state.copy) finish(state.copy.texture, pipes.copy);
   }
   device.queue.submit([encoder.finish()]);
+  state.copy?.done(); state.copy = null;
   // Wait for the graphics card before starting the next frame, so slow machines do not fall behind.
-  device.queue.onSubmittedWorkDone().then(() => { window.__frames = (window.__frames || 0) + 1; requestAnimationFrame(frame); });
+  device.queue.onSubmittedWorkDone().then(() => { if (!offscreen || (state.local !== 'loading' && (!state.life || state.life.ready))) window.__frames = (window.__frames || 0) + 1; nextFrame(frame); });
 }
 
 // Set the clock for the next frame (used to record clips). Returns the frames drawn so far.
 window.__seek = (t) => { state.time = t; return window.__frames || 0; };
-// Returns the last frame as a PNG data URL. Check pictures use this with offscreen=1.
-window.__capture = async () => {
-  if (!colourTex) throw new Error('Capture needs offscreen=1 in the address.');
+// A picture of the last frame offscreen, and of the next one on screen.
+window.__view.picture = offerPictures(async () => {
   await device.queue.onSubmittedWorkDone();
-  const w = colourTex.width, h = colourTex.height;
-  const rowBytes = Math.ceil((w * 4) / 256) * 256;
-  const buffer = device.createBuffer({ size: rowBytes * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const encoder = device.createCommandEncoder();
-  encoder.copyTextureToBuffer({ texture: colourTex }, { buffer, bytesPerRow: rowBytes }, [w, h]);
-  device.queue.submit([encoder.finish()]);
-  await buffer.mapAsync(GPUMapMode.READ);
-  const raw = new Uint8Array(buffer.getMappedRange());
-  const flat = document.createElement('canvas'); flat.width = w; flat.height = h;
-  const image = new ImageData(w, h);
-  for (let y = 0; y < h; y++) image.data.set(raw.subarray(y * rowBytes, y * rowBytes + w * 4), y * w * 4);
-  flat.getContext('2d').putImageData(image, 0, 0);
-  buffer.unmap();
-  return flat.toDataURL('image/png');
-};
+  if (colourTex) return textureToCanvas(device, colourTex);
+  const texture = device.createTexture({ size: [canvas.width, canvas.height], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+  pipes.copy ??= postPipeline('rgba8unorm');
+  await new Promise((done) => { state.copy = { texture, done }; });
+  const picture = await textureToCanvas(device, texture);
+  texture.destroy();
+  return picture;
+});
 requestAnimationFrame(frame);

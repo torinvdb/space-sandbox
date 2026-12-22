@@ -40,7 +40,8 @@ export function orbitAt(o, days, centralSunMasses) {
 function orbitPoint(o, E) {
   const x = o.a * (Math.cos(E) - o.e), y = o.a * Math.sqrt(1 - o.e * o.e) * Math.sin(E);
   const w = ((o.periapsisDeg + o.nodeDeg) * Math.PI) / 180;
-  return [x * Math.cos(w) - y * Math.sin(w), x * Math.sin(w) + y * Math.cos(w)];
+  // The second axis points toward the viewer, so it is negated to run the same way round as the rendered view.
+  return [x * Math.cos(w) - y * Math.sin(w), -(x * Math.sin(w) + y * Math.cos(w))];
 }
 
 // ---- Planet point clouds ----------------------------------------------------------------
@@ -441,8 +442,42 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
       }
       c.stroke();
     }
-    // Star.
-    if (proj(0, Y, 0)) {
+    // Belts, as dust turning with the planets, and comets with their tails.
+    for (const [bi, b] of (sys.belts ?? []).entries()) {
+      const count = mini ? 160 : 700, ice = b.kind === 'ice belt';
+      c.fillStyle = ice ? 'rgba(170,215,255,0.5)' : 'rgba(255,196,130,0.55)';
+      for (let i = 0; i < count; i++) {
+        const f = (i * 0.7548776662) % 1, a = b.innerAu + (b.outerAu - b.innerAu) * f;
+        if (b.resonances.some((r) => r.effect === 'gap' && Math.abs(r.a - a) < r.halfWidthAu)) continue;
+        const r = scale(a);
+        if (r > 1.02) continue;
+        const angle = i * 2.399963 + bi + (h.days / (365.25 * Math.sqrt(a ** 3 / sys.star.massSun))) * TAU;
+        if (!proj(Math.cos(angle) * r, Y + (((i * 0.5698402) % 1) - 0.5) * 0.03, -Math.sin(angle) * r)) continue;
+        c.fillRect(P[0], P[1], s * 1.2, s * 1.2);
+      }
+    }
+    for (const k of sys.comets ?? []) {
+      const [x, y] = orbitAt(k.orbit, h.days, sys.star.massSun), away = Math.hypot(x, y), [X, Z] = place(x, y), at = Math.hypot(X, Z);
+      if (at > 1.02 || !proj(X, Y, Z)) continue;
+      const hx = P[0], hy = P[1], heat = Math.min(1, (1.5 * Math.sqrt(sys.star.luminosity)) / away);
+      if (heat > 0.35 && proj(X * (1 + (0.22 * heat) / at), Y, Z * (1 + (0.22 * heat) / at))) {
+        const tail = c.createLinearGradient(hx, hy, P[0], P[1]);
+        tail.addColorStop(0, `rgba(190,240,255,${0.9 * heat})`); tail.addColorStop(1, 'rgba(120,190,255,0)');
+        c.strokeStyle = tail; c.lineWidth = 2.5 * s; c.beginPath(); c.moveTo(hx, hy); c.lineTo(P[0], P[1]); c.stroke();
+      }
+      c.fillStyle = 'rgba(200,255,235,0.95)'; c.beginPath(); c.arc(hx, hy, 2 * s, 0, TAU); c.fill();
+    }
+    // Star, or a black hole as a dark disc inside a bright ring.
+    if (sys.star.blackHole && proj(0, Y, 0)) {
+      const [cx, cy, d] = P, sr = px(0.05, d);
+      c.globalCompositeOperation = 'source-over';
+      const g = c.createRadialGradient(cx, cy, sr * 0.9, cx, cy, sr * 3.4);
+      g.addColorStop(0, 'rgba(255,240,215,0.95)'); g.addColorStop(0.25, 'rgba(255,190,120,0.6)'); g.addColorStop(1, 'rgba(255,150,70,0)');
+      c.fillStyle = g; c.beginPath(); c.ellipse(cx, cy, sr * 3.4, sr * 3.4 * Math.max(0.12, Math.sin(h.pitch)), 0, 0, TAU); c.fill();
+      c.fillStyle = 'rgba(0,4,8,1)'; c.beginPath(); c.arc(cx, cy, sr, 0, TAU); c.fill();
+      c.strokeStyle = 'rgba(255,236,205,0.95)'; c.lineWidth = 2 * s; c.beginPath(); c.arc(cx, cy, sr * 1.04, 0, TAU); c.stroke();
+      c.globalCompositeOperation = 'lighter';
+    } else if (proj(0, Y, 0)) {
       const [cx, cy, d] = P;
       const sr = px(0.05 * Math.max(0.6, Math.min(2.2, Math.sqrt(sys.star.radiusKm / 695700))), d);
       const col = sc.starRgb ?? [255, 230, 180];

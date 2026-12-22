@@ -53,6 +53,12 @@ describe('orbits', () => {
     sim.advance(period(b.orbit, G * (s.star.massSun * SUN_EARTH_MASSES + b.massEarth)));
     expect(Math.hypot(...sim.bodies[1].pos.map((v, k) => v - start[k]))).toBeLessThan(1e-9);
   });
+  it('runs orbits the way worlds spin, eastward about the up axis', () => {
+    const sim = new Sim(buildSystem(recipe));
+    for (const b of sim.bodies.filter((x) => x.parent === 'star' && !x.id.startsWith('comet'))) {
+      expect(b.pos[2] * b.vel[0] - b.pos[0] * b.vel[2]).toBeGreaterThan(0);
+    }
+  });
   it('conserves energy under gravity to one part in ten thousand over a year', () => {
     const sim = new Sim(buildSystem(recipe));
     sim.setMode('gravity');

@@ -23,7 +23,7 @@ export async function surfaceInfo(id) {
   if (!response.ok) return {};
   const info = await response.json();
   const world = info.bodies.find((b) => b.id === body);
-  return { elements: world?.composition?.elements, kelvin: info.star.temperatureK };
+  return { elements: world?.composition?.elements, kelvin: info.star.temperatureK, world, info };
 }
 
 // Eight 128 square tiles cover two metres each. The first eight layers store
