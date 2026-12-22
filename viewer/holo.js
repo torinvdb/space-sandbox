@@ -8,6 +8,8 @@
 //   holo.onPick = (id) => {};
 //   holo.destroy();
 
+import { SUN_EARTH_MASSES, centreLight, centreMass } from './sim/orbit.js';
+
 const TAU = Math.PI * 2;
 const CYAN = [95, 240, 255];
 const AMBER = [255, 176, 64];
@@ -413,7 +415,7 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
     const sc = h.scene, sys = sc.system, s = h.dpr;
     const Y = 0.13;
     if (!reduced) h.days += dt * (sc.daysPerSecond ?? 30);
-    const planets = sys.bodies.filter((b) => b.parent === 'star');
+    const planets = sys.bodies.filter((b) => b.parent === 'star'), central = centreMass(sys) / SUN_EARTH_MASSES;
     const amin = Math.min(...planets.map((p) => p.orbit.a * (1 - p.orbit.e))), amax = Math.max(...planets.map((p) => p.orbit.a * (1 + p.orbit.e)), sys.zones.frostLine);
     const scale = (a) => 0.16 + (0.8 * Math.log(a / (amin * 0.8))) / Math.log((amax * 1.04) / (amin * 0.8));
     const place = (x, y) => { const r = Math.hypot(x, y) || 1e-9; const k = scale(r) / r; return [x * k, -y * k]; };
@@ -451,15 +453,15 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
         if (b.resonances.some((r) => r.effect === 'gap' && Math.abs(r.a - a) < r.halfWidthAu)) continue;
         const r = scale(a);
         if (r > 1.02) continue;
-        const angle = i * 2.399963 + bi + (h.days / (365.25 * Math.sqrt(a ** 3 / sys.star.massSun))) * TAU;
+        const angle = i * 2.399963 + bi + (h.days / (365.25 * Math.sqrt(a ** 3 / central))) * TAU;
         if (!proj(Math.cos(angle) * r, Y + (((i * 0.5698402) % 1) - 0.5) * 0.03, -Math.sin(angle) * r)) continue;
         c.fillRect(P[0], P[1], s * 1.2, s * 1.2);
       }
     }
     for (const k of sys.comets ?? []) {
-      const [x, y] = orbitAt(k.orbit, h.days, sys.star.massSun), away = Math.hypot(x, y), [X, Z] = place(x, y), at = Math.hypot(X, Z);
+      const [x, y] = orbitAt(k.orbit, h.days, central), away = Math.hypot(x, y), [X, Z] = place(x, y), at = Math.hypot(X, Z);
       if (at > 1.02 || !proj(X, Y, Z)) continue;
-      const hx = P[0], hy = P[1], heat = Math.min(1, (1.5 * Math.sqrt(sys.star.luminosity)) / away);
+      const hx = P[0], hy = P[1], heat = Math.min(1, (1.5 * Math.sqrt(centreLight(sys))) / away);
       if (heat > 0.35 && proj(X * (1 + (0.22 * heat) / at), Y, Z * (1 + (0.22 * heat) / at))) {
         const tail = c.createLinearGradient(hx, hy, P[0], P[1]);
         tail.addColorStop(0, `rgba(190,240,255,${0.9 * heat})`); tail.addColorStop(1, 'rgba(120,190,255,0)');
@@ -481,9 +483,11 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
       const [cx, cy, d] = P;
       const sr = px(0.05 * Math.max(0.6, Math.min(2.2, Math.sqrt(sys.star.radiusKm / 695700))), d);
       const col = sc.starRgb ?? [255, 230, 180];
-      const g = c.createRadialGradient(cx, cy, 0, cx, cy, sr * 6);
+      // In a close pair the glow is kept in, so both stars can be told apart.
+      const reach = sys.companion?.mode === 'close' ? 3.4 : 6;
+      const g = c.createRadialGradient(cx, cy, 0, cx, cy, sr * reach);
       g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.1, 'rgba(255,255,255,0.95)'); g.addColorStop(0.2, rgba(col, 0.75)); g.addColorStop(0.45, rgba(col, 0.16)); g.addColorStop(1, rgba(col, 0));
-      c.fillStyle = g; c.beginPath(); c.arc(cx, cy, sr * 6, 0, TAU); c.fill();
+      c.fillStyle = g; c.beginPath(); c.arc(cx, cy, sr * reach, 0, TAU); c.fill();
       // Wire shell turning round the star, and four flare rays.
       c.strokeStyle = rgba(col, 0.55); c.lineWidth = s;
       for (let k = 0; k < 3; k++) { c.beginPath(); c.ellipse(cx, cy, sr * 1.5, sr * 1.5 * Math.abs(Math.sin(t * 0.0005 + k * 1.05)), 0, 0, TAU); c.stroke(); }
@@ -494,11 +498,25 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
       // Its foot on the table.
       if (proj(0, 0, 0)) { c.strokeStyle = rgba(col, 0.5); c.setLineDash([2 * s, 3 * s]); c.beginPath(); c.moveTo(cx, cy); c.lineTo(P[0], P[1]); c.stroke(); c.setLineDash([]); }
     }
+    // The second star: beside the first in a close pair, on its own far ring in a wide one.
+    const other = sys.companion;
+    if (other) {
+      const [x, y] = orbitAt(other.orbit, h.days, sys.star.massSun + other.massSun), near = other.mode === 'close', turn = Math.hypot(x, y);
+      const [X, Z] = near ? [(x / turn) * 0.14, (-y / turn) * 0.14] : [(x / turn) * 1.1, (-y / turn) * 1.1];
+      const col2 = sc.star2Rgb ?? [255, 200, 150];
+      if (!near) { c.strokeStyle = rgba(col2, 0.35); c.lineWidth = s; c.setLineDash([3 * s, 7 * s]); c.beginPath(); ring(c, 1.1, Y, 0, TAU, 160); c.stroke(); c.setLineDash([]); }
+      if (proj(X, Y, Z)) {
+        const [cx, cy, d] = P, sr = px(0.05 * Math.max(0.45, Math.min(2, Math.sqrt(other.radiusKm / 695700))), d);
+        const g = c.createRadialGradient(cx, cy, 0, cx, cy, sr * 4);
+        g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.18, 'rgba(255,255,255,0.9)'); g.addColorStop(0.3, rgba(col2, 0.7)); g.addColorStop(1, rgba(col2, 0));
+        c.fillStyle = g; c.beginPath(); c.arc(cx, cy, sr * 4, 0, TAU); c.fill();
+      }
+    }
     // Planets.
     h.hits = [];
     const labels = [];
     for (const p of planets) {
-      const [x, y] = orbitAt(p.orbit, h.days, sys.star.massSun), [X, Z] = place(x, y);
+      const [x, y] = orbitAt(p.orbit, h.days, central), [X, Z] = place(x, y);
       if (!proj(X, 0, Z)) continue;
       const fx0 = P[0], fy0 = P[1];
       if (!proj(X, Y, Z)) continue;

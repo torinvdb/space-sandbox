@@ -95,7 +95,14 @@ export function makeEcosystem({ land, setting, plants, latDeg = 45, seed = 1, wa
     }
   }
 
-  let was = [1, 1, 1];
+  let was = [1, 1, 1], looked = 0, here = [0, 0], told = -1;
+  /** Notes when a herd on the move comes through the patch. */
+  function watchHerds() {
+    const now = [0, 0], A = wildlife.A;
+    for (let p = 0; p < wildlife.count; p++) if (A.kind[p] < 2 && Math.abs(A.x[p]) < sizeM / 2 && Math.abs(A.z[p]) < sizeM / 2) now[A.kind[p]]++;
+    now.forEach((n, k) => { if (n >= 20 && n > 3 * here[k] && world.day - told > 200) { note(`${n} ${SPECIES[k].name}s came through after the new grass`); told = world.day; } });
+    here = now; looked = world.day;
+  }
   /** Passes this many days. Long stretches go in steps of at most five days, and forests grow twice a year or less often. */
   world.advance = (days, stepDays = 1) => {
     let left = days;
@@ -103,7 +110,7 @@ export function makeEcosystem({ land, setting, plants, latDeg = 45, seed = 1, wa
       const dt = Math.min(left, stepDays), yearBefore = Math.floor(world.year);
       world.day += dt; left -= dt;
       const now = world.climate();
-      if (wildlife) wildlife.step(dt, now);
+      if (wildlife) { wildlife.step(dt, now); if (world.day - looked > 25) watchHerds(); }
       if (world.fire) burnUpTo((world.day - world.fire.began) * 24);
       if (strikesLeft > 0 && world.day >= strikeDay && !world.fire) {
         strikesLeft--; strikeDay = world.day + rnd() * 20;

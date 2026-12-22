@@ -6,7 +6,8 @@ import { surfaceInfo } from './materials.js';
 import { loadPlanet } from './data.js';
 import { createAirTables } from './air-gpu.js';
 import { buildCloudNoise } from './cloud-noise.js';
-import { MAX_STORMS, SHADER, UNIFORM_FLOATS } from './shader.js';
+import { starColour } from './sim/starlight.js';
+import { MAX_MOONS, MAX_STORMS, SHADER, UNIFORM_FLOATS } from './shader.js';
 import { createGlobalWeather } from './sim/globalweather.js';
 import { createWeatherTextures } from './weather-gpu.js';
 import { createEra } from './era.js';
@@ -56,24 +57,13 @@ const era = createEra(device);
 const uniforms = new Float32Array(UNIFORM_FLOATS);
 const uniformBuffer = device.createBuffer({ size: uniforms.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
-const state = {
+const state = { moons: [],
   lon: num('lon', 0.4), lat: num('lat', 0.35), dist: num('dist', 3.2),
   turning: params.get('turn') === '1', flight: null, view: null,
   planet: null, bind: null, facts: null, weather: null, clouds: null, time: num('t', 0),
   // Hours of weather since the start, and the hour to begin at.
   hour: num('hours', 0),
 };
-
-// Colour of a black body, after Tanner Helland's fit, normalised to the brightest channel.
-function starColour(kelvin) {
-  const t = kelvin / 100;
-  const r = t <= 66 ? 255 : 329.7 * (t - 60) ** -0.1332;
-  const g = t <= 66 ? 99.47 * Math.log(t) - 161.12 : 288.12 * (t - 60) ** -0.0755;
-  const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.52 * Math.log(t - 10) - 305.04;
-  const c = [r, g, b].map((v) => Math.max(0, Math.min(255, v)) / 255);
-  const m = Math.max(...c);
-  return c.map((v) => v / m);
-}
 
 function bindFor(target) {
   const cube = (t) => t.createView({ dimension: 'cube' });
@@ -144,6 +134,13 @@ async function choose(id) {
   state.sunColour = starColour(kelvin);
   // Our eyes adapt to the star's colour: keep the brightest channel and soften the tint.
   state.sunColour = state.sunColour.map((v) => 0.2 + 0.8 * v);
+  state.moons = [];
+  if (system) fetch(`data/${system}/system.json`).then((x) => (x.ok ? x.json() : null)).then((s) => {
+    if (!s || state.planet !== planet) return;
+    const own = id.split('/').pop(), earths = s.bodies.find((b) => b.id === own)?.massEarth ?? 1;
+    // Kepler's third law: how many hours each moon takes to go round.
+    state.moons = s.bodies.filter((b) => b.parent === own).slice(0, MAX_MOONS).map((b) => ({ r: b.radiusKm / r.radiusKm, a: (b.orbit.a * 149597870.7) / r.radiusKm, tilt: (b.orbit.inclinationDeg + r.axialTiltDeg * 0.25) * deg, at: b.orbit.meanAnomalyDeg * deg, hours: (2 * Math.PI * Math.sqrt((b.orbit.a * 149597870700) ** 3 / (3.986e14 * earths))) / 3600 }));
+  }).catch(() => {});
   $('back').style.display = system ? '' : 'none';
   $('back').href = `system.html?system=${encodeURIComponent(system ?? '')}&focus=${encodeURIComponent(id.split('/').pop())}&fly=out`;
   const facts = state.facts = worldFacts(planet.recipe, surface.world, surface.info);
@@ -324,6 +321,16 @@ function advanceWeather(most) {
   if (day !== state.reported) { state.reported = day; report(); }
 }
 
+/** Where the moons stand, in planet radii. The view turns with the ground, so their angle is counted from the sun's. */
+function moonsNow(sunAngle) {
+  const out = new Float32Array(MAX_MOONS * 4);
+  state.moons.forEach((m, i) => {
+    const turn = sunAngle + (state.moonTurn ?? m.at + (2 * Math.PI * state.hour) / m.hours), x = Math.sin(turn), z = Math.cos(turn);
+    out.set([m.a * x * Math.cos(m.tilt), m.a * x * Math.sin(m.tilt), m.a * z, m.r], i * 4);
+  });
+  return out;
+}
+
 function frame(now) {
   const dpr = Math.min(2, window.devicePixelRatio || 1) * renderScale();
   const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
@@ -374,6 +381,7 @@ function frame(now) {
     Math.sin(lean) * Math.sin(poleLon), Math.cos(lean), Math.sin(lean) * Math.cos(poleLon), facts.magnetic.ovalLat,
     ...glow, era.seaDrop, ...glowHigh, era.cooling]);
   uniforms.set(clouds.storms(state.between), 48);
+  uniforms.set(moonsNow(az), 96);
   device.queue.writeBuffer(uniformBuffer, 0, uniforms);
 
   window.__frames = (window.__frames || 0) + 1;

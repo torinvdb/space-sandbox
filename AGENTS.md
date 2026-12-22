@@ -58,21 +58,30 @@ A patch of ground is reviewed the same way: read the `numbers` in its `region.js
 | `src/core/interior.ts` | Interior solver: equations of state, phases, hydrostatic layers |
 | `src/core/composition.ts` | Bulk make-up, elements, air from escape speed, giant heavy elements, Roche limit |
 | `src/core/elements.ts` | Periodic table data from the sources in its header. Change it only from a source |
-| `src/core/` | Deterministic generation: the globe, `region.ts` and `plants.ts` for a patch of ground, and `landforms.ts`, `glacier.ts`, `dunes.ts` and `meander.ts` for its landforms |
+| `src/core/` | Deterministic generation: the globe, `region.ts` and `plants.ts` for a patch of ground, and `landforms.ts`, `rills.ts`, `glacier.ts`, `ice.ts`, `dunes.ts` and `meander.ts` for its landforms |
 | `src/regionstore.ts` | On-disk format of a baked patch |
 | `src/render/` | Check sheet and PNG writer |
 | `src/report/` | The numbers file |
 | `src/serve.ts` | Local server for the viewer |
 | `src/studio.ts` | Studio API under `/api/studio/`: library, previews, physics, holo maps, background bakes, delete |
-| `viewer/` | The browser viewers: plain WebGPU and WGSL, no libraries. `studio.html` is the studio served at `/`, `holo.js` its holo table (Canvas 2D, so it also renders in headless screenshots), `hud.css` the terminal skin shared by the full-screen viewers, `system.html` is the star system, `index.html` the planet, `ground.html` the ground, `sim/` the orbit, comet, meteor and black hole maths shared with the tests and the command line, `deepspace.js` comets, belts and black holes, `timeline.js` the time bar, `flora.js` the plant, sea life and animal models, `cloud-noise.js` the cloud volumes, `water-sim.js` the moving water, `weather.js` wind, waves and currents from the weather sliders, `sim/air.js` sky physics, `sim/globalweather.js` the global weather, `sim/magnetic.js` fields and aurora rings, `*-gpu.js` their textures and shader chunks, `localweather.js` the weather over one patch, `sound.js` wind, rain, surf and thunder |
+| `viewer/` | The browser viewers: plain WebGPU and WGSL, no libraries. `studio.html` is the studio served at `/`, `holo.js` its holo table (Canvas 2D, so it also renders in headless screenshots), `hud.css` the terminal skin shared by the full-screen viewers, `system.html` is the star system, `index.html` the planet, `ground.html` the ground, `sim/` the orbit, comet, meteor and black hole maths shared with the tests and the command line, `deepspace.js` comets, belts and black holes, `timeline.js` the time bar, `flora.js` the plant, sea life and animal models, `crag.js` the broken rock of cliffs, `cloud-noise.js` the cloud volumes, `water-sim.js` the moving water, `weather.js` wind, waves and currents from the weather sliders, `sim/air.js` sky physics, `sim/globalweather.js` the global weather, `sim/magnetic.js` fields and aurora rings, `*-gpu.js` their textures and shader chunks, `localweather.js` the weather over one patch, `sound.js` wind, rain, surf and thunder |
 | `viewer/scenes.js`, `viewer/embed.js` | How the studio keeps one viewer on screen while the next loads over it, and what each viewer offers the studio as `window.__view`. `viewer/sim/flight.js` holds the camera paths |
 | `viewer/inspector.js`, `viewer/palette.js`, `viewer/camera.js` | Copies of a viewer's controls in the side panel, the command palette, camera mode |
 | `viewer/life.js`, `viewer/life-worker.js`, `viewer/beasts.js`, `viewer/era.js` | The living ground, its worker, the grazers and predators, and the ice ages on the globe |
+| `viewer/sim/herd.js`, `viewer/sim/gait.js`, `viewer/sim/surface.js` | How grazers and predators near the eye behave, how they walk, and the skin over their bones |
+| `viewer/materials.js` | Close-up ground, bark and wood tiles, drawn on the graphics card at start |
+| `viewer/sim/bend.js` | Grass that gives way to the viewer and to animals |
+| `viewer/decay.js`, `viewer/sealife.js` | Models of logs, stumps, mushrooms and saplings; rays, sharks, turtles and sea floor animals |
+| `viewer/flocks.js`, `viewer/sim/flock.js` | Birds and schooling fish: models, and how they move together |
+| `viewer/wildfire.js`, `viewer/sim/fire.js` | Flames, smoke and embers, and the maths of a fire front |
+| `viewer/spider.js`, `viewer/web.js`, `viewer/sim/orbweb.js` | A spider on its web with dew, and the lens blur for pictures this close |
+| `viewer/cosmos.html`, `viewer/cosmos.js`, `viewer/sim/universe.js` | Deep space: from the nearest stars to the galaxy and the galaxies beyond |
+| `src/core/companion.ts`, `viewer/sim/starlight.js` | Second stars: stable orbits and light; their place in a planet's sky |
 | `src/life.ts` | The `life` and `history` commands: they run `viewer/sim/ecosystem.js` and `viewer/sim/deeptime.js` on baked files |
 | `viewer/sim/` | Simulations with no drawing, shared by the viewers, the command line and the tests: orbits, air, weather, small bodies, forest, fire, wildlife and ice ages |
 | `src/store.ts` | On-disk format of a baked planet |
 | `src/cli.ts` | The command line tool |
 | `src/doctor.ts` | The `doctor` checks |
-| `test/` | `globe.test.ts` for generation, `system.test.ts` for systems and orbits, `deepspace.test.ts` for comets, belts, meteors and black holes, `cli.test.ts` for the commands, `air.test.ts` and `globalweather.test.ts` for sky, magnetic fields and weather, `physics.test.ts` for interiors against real planets, `landscape.test.ts` for landforms, `life.test.ts` and `deeptime.test.ts` for living worlds, `studio.test.ts` for the studio API |
+| `test/` | `globe.test.ts` for generation, `system.test.ts` for systems and orbits, `pairs.test.ts` for systems with two stars, `beasts.test.ts` and `flock.test.ts` for animals that move, `fire.test.ts` for flames, `rills.test.ts` for gullies, `ice.test.ts` for glaciers, `orbweb.test.ts` for the web, `universe.test.ts` for deep space, `bend.test.ts` for trodden grass, `deepspace.test.ts` for comets, belts, meteors and black holes, `cli.test.ts` for the commands, `air.test.ts` and `globalweather.test.ts` for sky, magnetic fields and weather, `physics.test.ts` for interiors against real planets, `landscape.test.ts` for landforms, `life.test.ts` and `deeptime.test.ts` for living worlds, `studio.test.ts` for the studio API |
 | `recipes/` | Example planets and systems |
 | `skills/` | Agent skills |

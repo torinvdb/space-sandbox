@@ -15,6 +15,9 @@ struct Camera {
   view: vec4f,      // tan of half the vertical field of view, aspect, time, exposure
   star: vec4f,      // star position relative to the camera, star radius
   starColour: vec4f,
+  centre: vec4f,    // what the planets go round, relative to the camera
+  second: vec4f,    // the second star relative to the camera, its radius, 0 when there is none
+  secondColour: vec4f, // w: its brightness against the first
 };
 @group(0) @binding(0) var<uniform> cam: Camera;
 
@@ -124,16 +127,20 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) ndc: vec2f };
   return o;
 }
 
+fn glare(rd: vec3f, star: vec4f, colour: vec3f) -> vec3f {
+  let dist = length(star.xyz);
+  let front = dot(rd, star.xyz / dist);
+  let angle = acos(clamp(front, -1.0, 1.0));
+  let size = max(star.w / dist, 0.0004);
+  return colour * (0.9 * size * size / (angle * angle + size * size * 0.25) + 0.05 * size / (angle + size) * max(front, 0.0) * max(front, 0.0));
+}
+
 @fragment fn fs(in: VOut) -> @location(0) vec4f {
   let rd = rayDir(in.ndc);
   var c = skyColour(rd);
-  // Glare and spikes around the star.
-  let toStar = cam.star.xyz;
-  let dist = length(toStar);
-  let angle = acos(clamp(dot(rd, toStar / dist), -1.0, 1.0));
-  let size = max(cam.star.w / dist, 0.0004);
-  let front = max(dot(rd, toStar / dist), 0.0);
-  c += cam.starColour.rgb * (0.9 * size * size / (angle * angle + size * size * 0.25) + 0.05 * size / (angle + size) * front * front);
+  // Glare around each star.
+  c += glare(rd, cam.star, cam.starColour.rgb);
+  if (cam.second.w > 0.0) { c += glare(rd, cam.second, cam.secondColour.rgb * cam.secondColour.w); }
   return vec4f(c, 1.0);
 }
 `;
@@ -167,6 +174,7 @@ struct Body {
   ringNormal: vec4f,  // ring plane normal, w: seed
   casters: array<vec4f, 4>, // bodies that can shadow this one: centre relative to the camera, radius
   shine: vec4f,       // direction to the parent planet, w: light it reflects onto this moon
+  sun2: vec4f,        // direction to the second star, w: light strength, 0 when there is none
 };
 @group(1) @binding(0) var<uniform> b: Body;
 @group(1) @binding(1) var smp: sampler;
@@ -294,6 +302,8 @@ fn ringColour(r: f32) -> vec4f {
   let kind = b.shape.y;
   let sun = b.sun.xyz;
   let lightCol = b.sunColour.rgb * b.sun.w;
+  let sun2 = b.sun2.xyz;
+  let light2 = cam.secondColour.rgb * b.sun2.w;
   var colour = vec3f(0.0);
   var alpha = 0.0;
 
@@ -305,7 +315,7 @@ fn ringColour(r: f32) -> vec4f {
     let mu = max(dot(n, -d), 0.0);
     let limb = 1.0 - 0.6 * (1.0 - mu) - 0.2 * (1.0 - mu) * (1.0 - mu);
     let gran = 0.85 + 0.3 * fbm(toBody(n) * 40.0 + vec3f(cam.view.z * 0.05));
-    return vec4f(cam.starColour.rgb * 40.0 * limb * gran, 1.0);
+    return vec4f(b.base.rgb * 40.0 * limb * gran, 1.0);
   }
 
   let air = b.m0.w;
@@ -340,6 +350,7 @@ fn ringColour(r: f32) -> vec4f {
     let mu = max(dot(n, -d), 0.0);
     if (kind > 0.5) { albedo *= 0.55 + 0.45 * sqrt(mu); }
     colour = albedo * lightCol * lit;
+    if (b.sun2.w > 0.0) { colour += albedo * light2 * max(dot(n, sun2), 0.0) * eclipse(p, sun2); }
     // A moon's night side is lit faintly by the planet it circles.
     colour += albedo * lightCol * vec3f(0.75, 0.82, 0.95) * b.shine.w * max(dot(n, b.shine.xyz), 0.0);
     // Air: a bluish haze toward the limb on the day side, and a faint night side.
@@ -349,7 +360,7 @@ fn ringColour(r: f32) -> vec4f {
       let rim = pow(1.0 - max(dot(n, -d), 0.0), 2.0);
       let dusk = smoothstep(0.35, -0.05, facing);
       let hazeCol = mix(vec3f(0.42, 0.62, 1.0), vec3f(1.0, 0.55, 0.3), dusk * 0.7);
-      colour = mix(colour, hazeCol * lightCol * 0.55 * smoothstep(-0.2, 0.3, facing), clamp((0.12 + rim * 0.7) * min(air, 2.0) * 0.6, 0.0, 0.85));
+      colour = mix(colour, hazeCol * lightCol * 0.55 * smoothstep(-0.2, 0.3, facing) + vec3f(0.42, 0.62, 1.0) * light2 * 0.55 * smoothstep(-0.2, 0.3, dot(n, sun2)), clamp((0.12 + rim * 0.7) * min(air, 2.0) * 0.6, 0.0, 0.85));
     }
     // Sun glint on a sea.
     if (b.m1.w > 0.5) {
@@ -371,6 +382,8 @@ fn ringColour(r: f32) -> vec4f {
       let dusk = smoothstep(0.3, -0.1, lightSide);
       let rimCol = mix(vec3f(0.35, 0.58, 1.0), vec3f(1.0, 0.5, 0.25), dusk * 0.8);
       colour = rimCol * lightCol * glow * min(air, 2.0) * 1.1;
+      let glow2 = exp(-height * 4.0) * smoothstep(-0.3, 0.25, dot(n, sun2)) * (1.0 + 3.0 * pow(max(dot(d, sun2), 0.0), 6.0));
+      colour += vec3f(0.35, 0.58, 1.0) * light2 * glow2 * min(air, 2.0) * 1.1;
       alpha = clamp(glow, 0.0, 1.0);
     }
   }

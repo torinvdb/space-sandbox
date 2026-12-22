@@ -130,7 +130,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1
   let cw = cos(peri); let sw = sin(peri); let cn = cos(node); let sn = sin(node); let ci = cos(inc); let si = sin(inc);
   let u = px * cw - py * sw; let v = px * sw + py * cw;
   let at = vec3f(u * cn - v * sn * ci, v * si, -(u * sn + v * cn * ci));
-  let p = cam.star.xyz + at;
+  let p = cam.centre.xyz + at;
   let dist = length(p);
   let real = e1.z / 149597871.0;
   let r = max(real, belt.pixel * dist);

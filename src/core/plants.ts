@@ -93,7 +93,7 @@ export function scatterPlants(s: ScatterInput): Plants {
     // Trees.
     layer(1, 3.6, (c, kind, m, t, glade, r) => {
       const cv = s.cover[c];
-      if (cv === 0 || cv === 5 || cv === 6 || cv === 7 || cv === 8 || cv === 10 || cv === 1 && s.bareSand) return -1;
+      if (cv === 0 || cv === 5 || cv === 6 || cv === 7 || cv === 13 || cv === 8 || cv === 10 || cv === 1 && s.bareSand) return -1;
       const steep = 1 - smoothstep(0.45, 0.8, s.slope[c]);
       const summer = smoothstep(9.5, 12.5, t + s.swingC);
       const riparian = smoothstep(0.62, 0.85, m);
@@ -120,7 +120,7 @@ export function scatterPlants(s: ScatterInput): Plants {
     // Undergrowth.
     layer(2, 2.3, (c, kind, m, t, glade, r) => {
       const cv = s.cover[c];
-      if (cv === 0 || cv === 5 || cv === 7 || cv === 8 || cv === 10 || cv === 1 && (kind !== 6 || s.bareSand)) return -1;
+      if (cv === 0 || cv === 5 || cv === 7 || cv === 13 || cv === 8 || cv === 10 || cv === 1 && (kind !== 6 || s.bareSand)) return -1;
       const steep = 1 - smoothstep(0.6, 1.0, s.slope[c]);
       const options: [number, number][] =
         kind === 8 ? [[10, 0.26 * smoothstep(0.35, 0.6, m)], [7, 0.1]] :

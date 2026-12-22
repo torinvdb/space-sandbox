@@ -7,6 +7,10 @@
 // enough to breed spreads: coats drift toward the colour of the ground, legs lengthen
 // where predators are many, and bodies grow heavier in the cold.
 //
+// New grass comes in a wave that crosses the country through the year, as the rains or the
+// spring do. Herds that travel follow it (Fryxell and Sinclair 1988; Merkle and others 2016),
+// and their hunters follow them.
+//
 // No drawing here: tests and the command line run it too.
 
 import { stream } from './forest.js';
@@ -27,6 +31,10 @@ export const SPECIES = [
   { name: 'heavy grazer', mass: 420, predator: false, young: 1, herd: 0.8 },
   { name: 'predator', mass: 42, predator: true, young: 3.2, herd: 0.4 },
 ];
+/** Kilometres a day a herd on the move covers, and the share of herds that move. */
+export const TREK = [{ kmDay: 9, share: 0.75 }, { kmDay: 5, share: 0.4 }];
+/** A herd larger than this splits. */
+const MOST_HERD = [60, 40];
 /** Traits an animal inherits: coat 0 dark to 1 pale, bulk as a power of e on body mass, legs 0 short to 1 long. */
 export const TRAITS = ['coat', 'bulk', 'legs'];
 
@@ -69,6 +77,27 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
   const binOf = (x, z) => Math.min(bins - 1, Math.floor(((z + span / 2) / span) * bins)) * bins + Math.min(bins - 1, Math.floor(((x + span / 2) / span) * bins));
   const km2 = (span / 1000) ** 2;
 
+  /** How far on the new growth is at a place, 0 to 1, as the wave of green passes from south to north. */
+  const wave = (z, yearDay) => 0.5 + 0.5 * Math.cos(2 * Math.PI * (yearDay / 365 + z / span));
+  // Where each herd that travels is bound for: [x, z, day it looks again].
+  const goals = new Map(), roams = (kind, pack) => ((Math.imul(pack, 0x9e3779b1) >>> 0) / 4294967296) < TREK[kind].share;
+  let clock = 0;
+  function lead(kind, pack, x, z, yearDay) {
+    const known = goals.get(pack);
+    if (known && known[2] > clock) return known;
+    // Look about within a few days' walk, and pick young grass over old: it is the easier to digest.
+    let best = -Infinity, to = [x, z];
+    for (let k = 0; k < 9; k++) {
+      const far = k ? 3500 * Math.sqrt(rnd()) : 0, a = rnd() * 2 * Math.PI, gx = wrap(x + Math.cos(a) * far), gz = wrap(z + Math.sin(a) * far), c = cellOf(gx, gz);
+      const score = cap[c] ? (0.6 * grass[c]) / cap[c] + 1.1 * wave(gz, yearDay + 12) - far * 0.00003 : -3;
+      if (score > best) { best = score; to = [gx, gz]; }
+    }
+    const goal = [to[0], to[1], clock + 7 + rnd() * 5];
+    if (goals.size > 3000) goals.clear();
+    goals.set(pack, goal);
+    return goal;
+  }
+
   let nextPack = 1;
   /** A herd or a pack walks in from beyond. */
   function arrive(kind, size, traits = [0.45, 0, 0.4]) {
@@ -97,8 +126,10 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
   /** Passes dt days. now: { celsius, growing 0 to 1, snow 0 to 1 } . */
   function step(dt, now) {
     // Grass grows back from what is left, fastest when half eaten. Cold kills the tops.
-    const r = 0.016 * now.growing * dt, fade = 0.001 * (1 - now.growing) * dt;
+    clock += dt;
+    const fade = 0.001 * (1 - now.growing) * dt; let r = 0;
     for (let c = 0; c < cap.length; c++) {
+      if (c % side === 0) r = 0.016 * now.growing * dt * (0.55 + 0.9 * wave((c / side + 0.5) * CELL - span / 2, now.yearDay));
       const k = cap[c];
       if (!k) { grass[c] = stems[c] = 0; continue; }
       const g = grass[c], s = stems[c];
@@ -110,6 +141,14 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
     packs.fill(0);
     for (let p = 0; p < count; p++) { const b = binOf(A.x[p], A.z[p]); if (SPECIES[A.kind[p]].predator) { packs[b]++; hunters.push(p); hunger.set(A.pack[p], Math.min(hunger.get(A.pack[p]) ?? 1, A.store[p])); } else lists[b].push(p); }
 
+    // The middle of each herd, reckoned round the edge of the country from its first member.
+    const herds = new Map();
+    for (let p = 0; p < count; p++) if (!SPECIES[A.kind[p]].predator) {
+      let h = herds.get(A.pack[p]); if (!h) herds.set(A.pack[p], h = { x: A.x[p], z: A.z[p], dx: 0, dz: 0, n: 0 });
+      h.dx += wrap(A.x[p] - h.x); h.dz += wrap(A.z[p] - h.z); h.n++;
+    }
+    let small = null;
+    for (const [pack, h] of herds) { h.x = wrap(h.x + h.dx / h.n); h.z = wrap(h.z + h.dz / h.n); h.pack = pack; }
     const before = yearDay;
     yearDay = now.yearDay;
     const spring = before < now.birthDay && yearDay >= now.birthDay;
@@ -126,6 +165,15 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
       if (!s.predator) {
         // Look about and go where there is more to eat, near others, away from packs.
         // It takes longer to fill up where the food has been cropped short, and a quarter of it is out of reach.
+        if (A.pack[p] && roams(A.kind[p], A.pack[p])) {
+          const [gx, gz] = lead(A.kind[p], A.pack[p], A.x[p], A.z[p], now.yearDay), dx = wrap(gx - A.x[p]), dz = wrap(gz - A.z[p]), d = Math.hypot(dx, dz);
+          if (d > 150) { const go = Math.min(d - 100, TREK[A.kind[p]].kmDay * 1000 * dt) * (0.85 + 0.3 * rnd()) / d; A.x[p] = wrap(A.x[p] + dx * go); A.z[p] = wrap(A.z[p] + dz * go); }
+        }
+        // They keep together. A herd that has grown large splits in two, and the last few of one join another.
+        const h = herds.get(A.pack[p]), hx = wrap(h.x - A.x[p]), hz = wrap(h.z - A.z[p]), off = Math.hypot(hx, hz), wide = 14 * Math.sqrt(h.n) + 12;
+        if (off > wide) { const go = Math.min(1, dt * 24) * (1 - (wide * (0.4 + 0.5 * rnd())) / off); A.x[p] = wrap(A.x[p] + hx * go); A.z[p] = wrap(A.z[p] + hz * go); }
+        if (h.n > MOST_HERD[A.kind[p]] && spring) { h.half ??= nextPack++; if (rnd() < 0.5) A.pack[p] = h.half; }
+        else if (h.n < 4 && spring) { if (small?.kind === A.kind[p] && small.pack !== A.pack[p]) A.pack[p] = small.pack; else small = { kind: A.kind[p], pack: A.pack[p] }; }
         const food = A.kind[p] === 1 ? stems : grass, worth = (c) => { const left = Math.max(0, food[c] - 0.25 * cap[c]); return left / (left + 0.12 * cap[c] + 1); };
         const far = 60 * mass ** 0.2 * Math.sqrt(dt);
         let bx = A.x[p], bz = A.z[p], best = -Infinity;
@@ -213,7 +261,19 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
   }
 
   return {
-    A, get count() { return count; }, step, survey, arrive, km2, span, grass, stems, cap, side, tally,
+    A, get count() { return count; }, wave,
+    /** An animal killed in the view. Its hunters eat what they can hold. */
+    take(id, pack) {
+      for (let p = 0; p < count; p++) if (A.id[p] === id) {
+        const mass = SPECIES[A.kind[p]].mass * Math.exp(A.bulk[p]) * Math.min(1, 0.25 + A.age[p] / 2); let meat = mass * 0.6;
+        for (let k = 0; k < count; k++) if (meat > 0 && SPECIES[A.kind[k]].predator && A.pack[k] === pack) { const own = SPECIES[2].mass * Math.exp(A.bulk[k]), full = meatNeed(own) * 14 * own ** 0.25 * 1.6, bite = Math.min(meat, full * Math.max(0, 1 - A.store[k])); meat -= bite; A.store[k] = Math.min(1, A.store[k] + bite / full); }
+        count--; tally.killed++;
+        if (p !== count) for (const k of Object.keys(A)) A[k][p] = A[k][count];
+        return true;
+      }
+      return false;
+    },
+    step, survey, arrive, km2, span, grass, stems, cap, side, tally,
     /** Share of the grass standing at a place in the patch. */
     grazed(x, z) { const c = cellOf(x, z); return cap[c] ? (grass[c] + stems[c]) / (2 * cap[c]) : 1; },
     measure() {

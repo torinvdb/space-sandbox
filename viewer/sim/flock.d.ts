@@ -1,0 +1,3 @@
+export interface Member { x: number; y: number; z: number; vx: number; vy: number; vz: number; bank: number; beat: number; power: number; own: number; sit: boolean; fold: number; turn: number; peck: number }
+export interface Flock { members: Member[]; centre: number[]; mood: 'fly' | 'land'; clock: number; startled: number; step(dt: number, time: number, threats?: number[][]): void }
+export function createFlock(o: { seed: number; count: number; centre: number[]; roam: number; speed: number; room: number; low: (x: number, z: number) => number; high: (x: number, z: number) => number; lands?: boolean; ground?: ((x: number, z: number) => number | null) | null; climb?: number }): Flock;

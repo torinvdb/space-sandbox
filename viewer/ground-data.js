@@ -49,12 +49,12 @@ export async function loadRegion(device, planet, name) {
     const il = Math.max(0, i - 1), ir = Math.min(n - 1, i + 1), jl = Math.max(0, j - 1), jr = Math.min(n - 1, j + 1);
     const dE = (height[j * n + ir] - height[j * n + il]) / ((ir - il) * cellM), dN = (height[jr * n + i] - height[jl * n + i]) / ((jr - jl) * cellM);
     const inv = 1 / Math.hypot(dE, dN, 1);
-    normal[o] = (-dE * inv * 0.5 + 0.5) * 255; normal[o + 1] = (inv * 0.5 + 0.5) * 255; normal[o + 2] = (dN * inv * 0.5 + 0.5) * 255; normal[o + 3] = 255;
+    normal[o] = (-dE * inv * 0.5 + 0.5) * 255; normal[o + 1] = (inv * 0.5 + 0.5) * 255; normal[o + 2] = (dN * inv * 0.5 + 0.5) * 255; normal[o + 3] = cover[c] === 13 ? 255 : 0;
     const k = cover[c];
     const sea = waterCm[c] === 0;
     const kind = k === 0 ? (sea ? 1 : 8) : k;
     if (kind === 2) splatA[o] = 255; else if (kind === 3) splatA[o + 1] = 255; else if (kind === 1) splatA[o + 2] = 255; else if (kind === 4) splatA[o + 3] = 255;
-    else if (kind === 5) splatB[o] = 255; else if (kind === 6 || kind === 9) splatB[o + 1] = 255; else if (kind === 7) splatB[o + 2] = 255;
+    else if (kind === 5) splatB[o] = 255; else if (kind === 6 || kind === 9) splatB[o + 1] = 255; else if (kind === 7 || kind === 13) splatB[o + 2] = 255;
     else if (kind === 10) { splatB[o + 2] = 190; splatA[o + 2] = 65; } else if (kind === 11) splatA[o + 3] = 255; else if (kind === 12) splatB[o] = 255; else splatB[o + 3] = 255;
     misc[o] = moist[c]; misc[o + 1] = Math.max(0, Math.min(255, temp[c] / 100 * 4 + 100)); misc[o + 2] = Math.min(255, flowMap[c] / 8);
     // Below 255 the ground is volcanic: dark ash and basalt.

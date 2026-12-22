@@ -39,6 +39,27 @@
       "minimum": 0,
       "maximum": 40
     },
+    "companion": {
+      "type": "string",
+      "default": "none",
+      "enum": [
+        "none",
+        "close",
+        "wide"
+      ]
+    },
+    "companionMass": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 8
+    },
+    "companionAu": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 10000
+    },
     "planets": {
       "type": "integer",
       "default": 0,

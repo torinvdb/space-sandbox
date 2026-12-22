@@ -1,8 +1,13 @@
+import { BARK_MEAN, SURFACES, TILE_M } from './materials.js';
+import { CRAG_WGSL } from './crag.js';
+import { CELL, SIDE } from './sim/bend.js';
 import { MAX_BEETLES } from './beetle.js';
+import { BARE, FURRED, SHELLS } from './sim/gait.js';
 import { TREE_FADE } from './flora.js';
 import { STARS } from './system-shaders.js';
 import { AIR_WGSL } from './air-gpu.js';
 import { AURORA_WGSL } from './aurora-gpu.js';
+import { FIRE_READ, SMOKE_READ } from './wildfire.js';
 
 // Shaders for the ground-level view: sky, terrain, water, plants and rain.
 //
@@ -14,7 +19,7 @@ import { AURORA_WGSL } from './aurora-gpu.js';
 // Water: Fresnel reflection after Schlick (1994), colour lost with depth after
 // the Beer-Lambert law. Written from the papers; see REFERENCES.md.
 
-export const UNIFORM_FLOATS = 288;
+export const UNIFORM_FLOATS = 312;
 export const MAX_METEORS = 7;
 export const MAX_LIGHTS = 8;
 export const SHADOW_EXTENT = 24000;
@@ -58,6 +63,12 @@ struct G {
   glowHigh: vec4f, // aurora colour high up, 0
   eyes: vec4f,     // how far the eye has opened in twilight, 1 in canyon country, 1 while the living world runs, autumn: 0 green, 1 turned, 2 bare
   lava: vec4f,     // lava lake: centre x and z, radius (0 for none), level
+  fire: vec4f,     // wildfire: hours since it began, 1 when there is one, seconds a spot flames, nodes along an edge
+  front: vec4f,    // squares along an edge, how flames lean (x, z), 1 while anything flames
+  smoke: vec4f,    // smoke volume: centre x and z, width, height
+  smokeY: vec4f,   // lowest and highest ground under it, 1 while there is smoke, 0
+  sun2: vec4f,     // direction to a second sun, its angular radius (0 for none)
+  sun2Col: vec4f,  // colour and brightness of its disc
 };
 @group(0) @binding(0) var<uniform> u: G;
 @group(0) @binding(1) var smp: sampler;
@@ -546,8 +557,9 @@ fn shadowAt(world: vec3f, bias: f32) -> f32 {
 `;
 
 const TERRAIN_VERTEX = /* wgsl */ `
-// dn is the slope of the fine relief (xyz) and its height (w); w is -1 on the coarse mesh.
-struct TOut { @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1) dn: vec4f };
+// dn is the slope of the fine relief (xyz) and its height (w); w is -1 on the coarse mesh and -10 on
+// broken rock, where xyz is the way out of the hill. base is the plain ground under the rock, and how deep the rock is broken.
+struct TOut { @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1) dn: vec4f, @location(2) base: vec4f };
 fn terrainPoint(index: u32) -> vec3f {
   let g = u32(u.windDir.z);
   let stride = i32(u.region.w);
@@ -702,8 +714,10 @@ fn animalPoint(in: PIn) -> vec3f {
     // Fish hold their place against the current but are rocked by the swell.
     let level = waterOver(c.xz);
     c += swellAt(c.xz, level, level - c.y) * 0.7;
-    p.z += sin(t * 14.0 + p.x * 7.0 + ph) * 0.06 * clamp(0.3 - p.x, 0.0, 1.0);
-    p.y += sin(t * 2.6 + ph) * in.misc.y * 0.22;
+    // Big animals beat slowly. The wave runs back along the body, and from root to tip along a wing.
+    let slow = 1.0 / max(1.0, sqrt(in.place.w * 3.0));
+    if (in.misc.y > 0.0) { p.y += sin(t * 2.6 * max(slow, 0.55) + ph - in.misc.y * 0.6 + p.x * 1.2) * in.misc.y * 0.2; }
+    else { p.z += sin(t * 14.0 * slow * slow + p.x * 7.0 + ph) * 0.06 * clamp(0.3 - p.x, 0.0, 1.0); }
   }
   if (flies(m)) {
     // Wings turn about the body's long axis. Birds glide between bursts of beats.
@@ -774,58 +788,46 @@ fn beetlePoint(in: PIn) -> vec3f {
   return p + weight * (poses[base + 1u + joint].xyz - rest);
 }
 
-// Grazers and predators (see beasts.js). turn.x is the heading, turn.y where they are in a
-// stride, and turn.w holds how far the head is down (whole part, of 16) and the speed (fraction).
-fn spin(v: vec2f, a: f32) -> vec2f { let c = cos(a); let s = sin(a); return vec2f(v.x * c - v.y * s, v.x * s + v.y * c); }
+// Grazers, predators, birds and fish (see beasts.js, flocks.js and sim/gait.js). turn.y is its first bone. Sway
+// names the two bones a point follows and the share of the second.
+@group(0) @binding(27) var<storage, read> bones: array<vec4f>;
+// The tile says how long the hair is: ${BARE} is bare skin, horn or hoof, ${FURRED} the longest hair, and lower than bare is feathers or scales.
+fn hairOf(tile: f32) -> f32 { return clamp((tile - (${BARE})) / ${(FURRED - BARE).toFixed(2)}, 0.0, 1.0); }
+fn furLength(tile: f32) -> f32 { return 0.034 * hairOf(tile); }
+// Which way hair lies on a body one unit high at the shoulder: back along the trunk, down the legs.
+fn furLie(y: f32) -> vec3f { return mix(vec3f(-0.15, -1.0, 0.0), vec3f(-1.0, -0.42, 0.0), smoothstep(0.42, 0.6, y)); }
+// turn.w holds the layer of fur, 0 for the skin itself, and as a fraction how far the eye is shut.
+fn shellOf(w: f32) -> f32 { return floor(w) / ${SHELLS}.0; }
+// Below 4096 the number is the shade itself. Above, it holds the third bone, its share in 63rds and the shade in 255ths.
+fn thirdOf(v: f32) -> vec2f { if (v < 4096.0) { return vec2f(0.0); } let low = v - floor(v / 4096.0) * 4096.0; let part = floor(low / 64.0); return vec2f(low - part * 64.0, part / 63.0); }
+fn shadeOf(v: f32) -> f32 { return select(v, floor(v / 4096.0) / 255.0, v >= 4096.0); }
 struct Beast { p: vec3f, n: vec3f };
 fn beastAt(in: PIn) -> Beast {
-  var p = in.pos; var n = in.nrm;
-  let part = i32(round(in.misc.y));
-  let quick = fract(in.turn.w); let feeding = floor(in.turn.w) / 16.0;
-  let going = smoothstep(0.004, 0.05, quick);
-  let t = u.eye.w; let own = in.place.w * 91.0;
-  if (part >= 1 && part <= 8) {
-    // A walk moves one leg at a time, hind before fore on each side. Faster, diagonal pairs move together.
-    let leg = (part - 1) % 4;
-    var walk = array<f32, 4>(0.25, 0.75, 0.0, 0.5);
-    var trot = array<f32, 4>(0.0, 0.5, 0.5, 0.0);
-    let ph = 6.2832 * (in.turn.y + mix(walk[leg], trot[leg], smoothstep(0.12, 0.3, quick)));
-    let swing = (0.26 + 0.42 * quick) * going;
-    if (part > 4) {
-      // The lower leg folds back while the foot is in the air and coming forward.
-      let fold = (0.5 + 0.9 * quick) * going * max(cos(ph), 0.0);
-      let knee = vec2f(in.uv.x, 0.33);
-      let q = spin(p.xy - knee, -fold); p = vec3f(q + knee, p.z);
-      n = vec3f(spin(n.xy, -fold), n.z);
-    }
-    let a = swing * sin(ph);
-    let q = spin(p.xy - in.uv, a); p = vec3f(q + in.uv, p.z);
-    n = vec3f(spin(n.xy, a), n.z);
-  } else if (part == 9) {
-    let nibble = 0.06 * sin(t * 3.1 + own) * feeding;
-    let a = -1.85 * feeding + nibble + (1.0 - feeding) * (0.05 * sin(t * 0.7 + own) - 0.25 * quick) + 0.05 * going * sin(12.566 * in.turn.y);
-    let look = 0.35 * (1.0 - feeding) * (1.0 - going) * sin(t * 0.33 + own * 1.7);
-    var v = vec3f(spin(p.xy - in.uv, a), p.z);
-    n = vec3f(spin(n.xy, a), n.z);
-    let turned = spin(v.xz, look); v = vec3f(turned.x, v.y, turned.y);
-    let nt = spin(n.xz, look); n = vec3f(nt.x, n.y, nt.y);
-    p = vec3f(in.uv, 0.0) + v;
-  } else if (part == 10) {
-    let a = 0.35 * sin(t * 1.9 + own) * step(0.2, sin(t * 0.31 + own));
-    let v = spin(vec2f(p.y - in.uv.y, p.z), a); p = vec3f(p.x, in.uv.y + v.x, v.y);
-  }
-  if (part == 0 || part > 8) { p.y += 0.018 * going * sin(12.566 * in.turn.y) - 0.05 * feeding * smoothstep(-0.2, 0.5, p.x); }
-  let f = vec3f(cos(in.turn.x), 0.0, sin(in.turn.x)); let side = vec3f(-f.z, 0.0, f.x);
-  let s = in.place.w;
-  // The body follows the slope under its fore and hind feet.
-  let fore = groundUnder(in.place.xz + f.xz * 0.4 * s); let hind = groundUnder(in.place.xz - f.xz * 0.4 * s);
-  let lift = mix(hind, fore, clamp(p.x + 0.5, -0.4, 1.4));
+  let code = floor(in.misc.y); let share = in.misc.y - code;
+  let second = floor(code / 64.0); let first = code - second * 64.0;
+  let base = u32(in.turn.y);
+  let a = (base + u32(first)) * 3u; let b = (base + u32(second)) * 3u;
+  // A third bone and its share are packed with the shade (packShade in sim/gait.js).
+  let packed = thirdOf(in.misc.z); let c = (base + u32(packed.x)) * 3u; let w = packed.y;
+  let r0 = mix(mix(bones[a], bones[b], share), bones[c], w); let r1 = mix(mix(bones[a + 1u], bones[b + 1u], share), bones[c + 1u], w); let r2 = mix(mix(bones[a + 2u], bones[b + 2u], share), bones[c + 2u], w);
+  // Fur is drawn as layers, each a little further out along the hairs, which lie back and down (Lengyel and others 2001).
+  let k = shellOf(in.turn.w); let long = furLength(in.misc.x);
+  let p = vec4f(in.pos + (in.nrm * k + furLie(in.uv.y) * k * k * 0.9) * long, 1.0);
   var o: Beast;
-  o.p = vec3f(in.place.x, lift, in.place.z) + (f * p.x + side * p.z) * s + vec3f(0.0, p.y * s, 0.0);
-  o.n = normalize(f * n.x + vec3f(0.0, n.y, 0.0) + side * n.z);
+  o.p = vec3f(dot(r0, p), dot(r1, p), dot(r2, p));
+  o.n = normalize(vec3f(dot(r0.xyz, in.nrm), dot(r1.xyz, in.nrm), dot(r2.xyz, in.nrm)));
   return o;
 }
 
+// Where plants are pushed aside (sim/bend.js): the window's centre square, then a shift for each square.
+@group(0) @binding(28) var<storage, read> bent: array<vec2f>;
+fn bentAt(xz: vec2f) -> vec2f {
+  if (bent[1].x < 0.5) { return vec2f(0.0); }
+  let q = xz / ${CELL} - 0.5; let i = vec2i(floor(q)); let f = fract(q); let off = abs(vec2f(i) - bent[0]);
+  if (max(off.x, off.y) > ${SIDE / 2 - 2}.0) { return vec2f(0.0); }
+  let m = vec2i(${SIDE - 1}); let a = i & m; let b = (i + 1) & m;
+  return mix(mix(bent[2 + a.y * ${SIDE} + a.x], bent[2 + a.y * ${SIDE} + b.x], f.x), mix(bent[2 + b.y * ${SIDE} + a.x], bent[2 + b.y * ${SIDE} + b.x], f.x), f.y);
+}
 fn plantPoint(in: PIn) -> vec3f {
   if (in.misc.x == -25.0) { return beetlePoint(in); }
   if (beastly(in.misc.x)) { return beastAt(in).p; }
@@ -849,7 +851,8 @@ fn plantPoint(in: PIn) -> vec3f {
     let surge = swellAt(in.place.xz, level, d);
     let off = vec3f(pull.x, 0.0, pull.y) * (k * 0.9) + surge * (k * 0.55);
     let flutter = vec3f(sin(t * 2.1 + p.y * 1.3 + phase * 3.0), 0.0, cos(t * 1.7 + p.y * 1.1 + phase)) * (0.04 + 0.12 * min(speed, 1.0)) * k;
-    return lean(p, off + flutter, max(p.y, 0.05)) + in.place.xyz;
+    let aside = bentAt(in.place.xz) * (min(p.y, 1.2) * min(1.0, k * 2.5));
+    return lean(p, off + flutter + vec3f(aside.x, 0.0, aside.y), max(p.y, 0.05)) + in.place.xyz;
   }
   p *= in.place.w;
   p = vec3f(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
@@ -873,7 +876,9 @@ fn plantPoint(in: PIn) -> vec3f {
     let branch = sin(t * rate * 1.45 + phase + lag) + 0.32 * sin(t * rate * 2.42 + lag * 1.7);
     bend += w * g * 0.54 * smoothstep(0.2, 2.8, reach) * branch;
   }
-  let off = (along * bend + across * (w * 0.12 * side * g)) * in.misc.y * sqrt(tall);
+  var off = (along * bend + across * (w * 0.12 * side * g)) * in.misc.y * sqrt(tall);
+  // Feet and flanks push low plants aside. Trees hold still.
+  if (in.turn.w == 0.0 && in.misc.y > 0.0) { let aside = bentAt(in.place.xz + p.xz * 0.5) * 1.5 * min(p.y, 1.0); off += vec3f(aside.x, 0.0, aside.y); }
   p = lean(p, off, max(p.y, 0.05));
   if (in.misc.x >= -0.5 || in.misc.x == -2.0 || bladeTile(in.misc.x)) {
     // Leaves and blades flutter, faster and harder in a gust.
@@ -886,6 +891,8 @@ fn plantPoint(in: PIn) -> vec3f {
       let lift = vec3f(-across.x * 0.42, 1.0, -across.z * 0.42);
       return p + in.place.xyz + lift * (flap * tip * tip * lengthScale * min(w*g, 1.4) * tall);
     }
+    // Raindrops knock single leaves down, and they spring back.
+    if (u.air.w > 0.05) { let drop = fract(t * (0.5 + 0.4 * hash2(in.col.rg * 91.0)) + hash2(in.pos.xz * 17.0 + in.place.xz)); p.y -= 0.05 * u.air.w * exp(-drop * 14.0) * abs(cos(drop * 40.0)) * min(tall, 1.0) * step(-2.5, in.misc.x) * min(1.0, in.misc.y * 6.0); }
     let f = 5.5 + 5.0 * w * g;
     p += vec3f(sin(t * f + p.x * 5.0 + phase), 0.35 * cos(t * f * 0.83 + p.z * 4.0), cos(t * f * 0.91 + p.y * 6.0 + phase)) * (0.03 * w * g * in.misc.y);
   }
@@ -932,9 +939,14 @@ fn plantNormal(in: PIn) -> vec3f {
 `;
 
 // Depth-only passes for the sun's shadow map.
-export const SHADOW = COMMON + LIGHT_MAPS + TERRAIN_VERTEX + PLANT_VERTEX + /* wgsl */ `
+export const SHADOW = COMMON + LIGHT_MAPS + TERRAIN_VERTEX + CRAG_WGSL + PLANT_VERTEX + /* wgsl */ `
 @vertex fn vsTerrain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return u.shadowVP * vec4f(terrainPoint(i), 1.0);
+}
+override cragSide: u32 = 9;
+@vertex fn vsCrag(@builtin(vertex_index) i: u32, @location(0) cell: vec2f) -> @builtin(position) vec4f {
+  let row = cragSide + 1u; let fine = u.region.x / u.region.y * u.region.w / f32(cragSide);
+  return u.shadowVP * vec4f(cragPoint(vec2i(cell), vec2f(f32(i % row), f32(i / row)) / f32(cragSide), fine).world, 1.0);
 }
 struct SOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) tile: f32, @location(2) @interpolate(flat) fade: vec2f, @location(3) @interpolate(flat) down: f32, @location(4) own: vec2f, @location(5) world: vec3f };
 @vertex fn vsPlant(in: PIn) -> SOut {
@@ -957,7 +969,7 @@ struct SOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1
 `;
 
 // The scene is drawn in linear light with no haze. The last pass adds air, clouds and the tone curve.
-export const SCENE = COMMON + SKY_READ + MAPS + CLOUDS + TERRAIN_VERTEX + PLANT_VERTEX + /* wgsl */ `
+export const SCENE = COMMON + SKY_READ + MAPS + CLOUDS + TERRAIN_VERTEX + CRAG_WGSL + PLANT_VERTEX + FIRE_READ + /* wgsl */ `
 // A short walk through the cloud layer, for reflections: how much is in the way, and how bright.
 fn cloudGlimpse(ro: vec3f, rd: vec3f) -> vec4f {
   if (u.weather.x <= 0.001) { return vec4f(0.0, 0.0, 0.0, 1.0); }
@@ -985,15 +997,44 @@ fn cloudGlimpse(ro: vec3f, rd: vec3f) -> vec4f {
   o.world = terrainPoint(i);
   o.pos = u.viewProj * vec4f(o.world, 1.0);
   o.dn = vec4f(0.0, 1.0, 0.0, -1.0);
+  o.base = vec4f(o.world, cragCorner(vec2i(vec2u(i % u32(u.windDir.z), i / u32(u.windDir.z))) * i32(u.region.w)).w);
+  return o;
+}
+override cragSide: u32 = 9;
+@vertex fn vsCrag(@builtin(vertex_index) i: u32, @location(0) cell: vec2f) -> TOut {
+  let row = cragSide + 1u; let fine = u.region.x / u.region.y * u.region.w / f32(cragSide);
+  let c = cragPoint(vec2i(cell), vec2f(f32(i % row), f32(i / row)) / f32(cragSide), fine);
+  var o: TOut;
+  o.world = c.world; o.pos = u.viewProj * vec4f(o.world, 1.0);
+  o.dn = vec4f(c.out.xyz, -10.0); o.base = vec4f(c.base, c.out.w);
   return o;
 }
 
 // ---- Ground relief near the eye ----
 // Close to the eye the ground is a fine mesh of its own (a vertex every 25 cm) raised
 // into real relief by what it is made of: tufts and hummocks under grass, a drift of
-// leaves and roots on the forest floor, ripples in sand, clods and pebbles in bare
-// earth, blocks along the joints of rock, separate stones in scree. The patterns are
-// the ones the colours are drawn from, so each stone stands where it is painted.
+// leaves and roots on the forest floor, ripples in sand, clods in bare
+// earth, blocks along the joints of rock, and rills where water has run. Anything smaller
+// than its mesh is in the drawn surfaces (materials.js).
+// Rills: small channels that run straight down a slope, wider than a cell can hold. Each square of
+// a grid carries stripes along the fall of the land, and neighbours are blended by phase, so channels
+// join, split and end (in the manner of phasor noise, Tricard and others 2019).
+// Returns the height from 0 to 1 and how it changes across the slope, for channels size metres apart.
+fn rillAt(p: vec2f, fall: vec2f, size: f32) -> vec2f {
+  let across = vec2f(-fall.y, fall.x); let q = p / (size * 1.6); let i = floor(q); let f = fract(q); var wave = vec2f(0.0); var sum = 0.0;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let g = vec2f(f32(x), f32(y)); let o = hash22(i + g + size * 13.0); let d = f - g - o; let w = exp(-dot(d, d) * 2.6);
+    let a = 6.2831853 * (dot(d, across) * 1.6 + o.x); wave += vec2f(cos(a), sin(a)) * w; sum += w;
+  } }
+  // Sharp channels between round ribs.
+  let c = wave.x / max(length(wave), 1e-4); let deep = clamp(length(wave) / sum * 2.2, 0.0, 1.0); let up = 0.5 + 0.5 * c; let h = sqrt(up);
+  return vec2f(mix(0.7, h, deep), -deep * wave.y / max(length(wave), 1e-4) * 0.25 / max(h, 0.18));
+}
+// How strongly rills mark a spot: bare or thinly covered ground, steep enough for water to run and not so steep that it is rock.
+fn rilled(up: f32, bare: f32, grassy: f32, moist: f32) -> f32 {
+  let tilt = sqrt(max(0.0, 1.0 - up * up)) / max(up, 0.1);
+  return smoothstep(0.1, 0.32, tilt) * (1.0 - smoothstep(0.75, 1.15, tilt)) * clamp(bare + 0.35 * grassy * (1.0 - moist), 0.0, 1.0) * step(u.sea.y, 0.5) * step(0.0001, u.air.x);
+}
 fn groundRelief(xz: vec2f) -> f32 {
   let uv = mapUv(vec3f(xz.x, 0.0, xz.y));
   var a = textureSampleLevel(splatA, smp, uv, 0.0);
@@ -1014,9 +1055,7 @@ fn groundRelief(xz: vec2f) -> f32 {
     h += a.z * (0.022 * (0.5 + 0.5 * sin(wave)) + 0.05 * fbm(p * 0.35, 2));
   }
   if (a.w > 0.03) {
-    let peb = cellAt(p * 10.0);
-    let stone = step(0.86, peb.id) * smoothstep(0.36, 0.1, peb.d);
-    h += a.w * (0.035 * vnoise(p * 4.0) + 0.03 * stone);
+    h += a.w * (0.035 * vnoise(p * 4.0) + 0.03 * fbm(p * 1.1, 2));
   }
   if (b.x > 0.03) {
     let n1 = fbm(p * 0.09, 3); let n2 = fbm(p * 0.9 + 40.0, 3);
@@ -1024,11 +1063,12 @@ fn groundRelief(xz: vec2f) -> f32 {
     h += b.x * (0.22 * smoothstep(0.0, 0.3, joint.edge) * (0.6 + 0.6 * fract(joint.id * 5.3)) + 0.06 * fbm(p * 3.0, 2));
   }
   if (b.y > 0.03) {
-    let c = cellAt(p * 4.6);
-    h += b.y * 0.09 * smoothstep(0.0, 0.14, c.edge) * (1.0 - smoothstep(0.1, 0.42, c.d)) * (0.6 + 0.6 * fract(c.id * 3.7));
+    h += b.y * 0.11 * vnoise(p * 2.6);
   }
   if (b.z > 0.03) { h += b.z * 0.1 * fbm(p * 0.5, 2); }
   if (b.w > 0.03) { h += b.w * 0.025 * vnoise(p * 2.0); }
+  let cut = rilled(up, a.w + b.w + 0.6 * a.z + 0.4 * b.y, a.x, textureSampleLevel(miscTex, smp, uv, 0.0).r);
+  if (cut > 0.02) { let fall = normalize(textureSampleLevel(normalTex, smp, uv, 0.0).xz * 2.0 - 1.0 + 1e-5); h -= cut * (0.3 * (1.0 - rillAt(p, fall, 2.7).x) + 0.05 * (1.0 - rillAt(p, fall, 0.9).x)); }
   return h;
 }
 // The compute pass solves one point per lane. Read the same triangle as
@@ -1090,79 +1130,76 @@ fn beetleContact(p: vec2f) -> f32 {
   o.world = vec3f(xz.x, meshHeight(xz) + h, xz.y);
   o.pos = u.viewProj * vec4f(o.world, 1.0);
   o.dn = vec4f(normalize(vec3f(-hx / (2.0 * e), 1.0, -hz / (2.0 * e))), h);
+  o.base = vec4f(o.world, 0.0);
   return o;
 }
 
+// The drawn surfaces (materials.js): colour and roughness first, then slope, openness and height.
 @group(0) @binding(19) var materials: texture_2d_array<f32>;
-@group(0) @binding(20) var<uniform> palette: array<vec4f, 8>;
+const SKINS = ${SURFACES.length};
+const RELIEF = array<f32, ${SURFACES.length}>(${SURFACES.map((s) => s.relief.toFixed(3)).join(', ')});
+struct Skin { c: vec3f, rough: f32, tilt: vec2f, open: f32, h: f32 };
 
-struct Finish { colour: vec4f, relief: vec4f }
-
-// Share the random translation at each vertex with its neighbouring triangles.
-// Both maps use the same offsets so a grain's colour and slope stay together.
-fn finishAt(p: vec2f, a: vec4f, b: vec4f, fade: f32) -> Finish {
-  let uv = p * 0.5;
-  let grid = uv * 1.3;
-  let f = fract(grid);
-  let corner = floor(grid);
-  let side = select(vec2f(0, 1), vec2f(1, 0), f.x > f.y);
-  let coords = array(uv + hash22(corner), uv + hash22(corner + side), uv + hash22(corner + 1.0));
-  let blend = vec3f(1.0 - max(f.x, f.y), abs(f.x - f.y), min(f.x, f.y));
-  let weights = array(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
-  var result: Finish;
-  for (var k = 0; k < 8; k++) {
-    let weight = weights[k];
-    if (weight <= 0.0) { continue; }
-    var colour = palette[k];
-    if (fade > 0.0 && weight > 0.015) {
-      var tile = vec4f(0);
-      var slope = vec4f(0);
-      for (var i = 0; i < 3; i++) {
-        tile += textureSampleLevel(materials, smp, coords[i], k, 0.0) * blend[i];
-        slope += textureSampleLevel(materials, smp, coords[i], k+8, 0.0) * blend[i];
-      }
-      colour = mix(colour, vec4f(tile.rgb * 2.0, tile.a), fade);
-      result.relief += (slope * 2.0 - 1.0) * (fade * weight);
-    }
-    result.colour += colour * weight;
+// Three copies of a tile, each slid by its own amount, meet at the corners of a triangle grid, so no
+// repeat shows. The taller copy wins where two meet, which keeps edges sharp (after Heitz and Neyret 2018, Mikkelsen 2022).
+struct Trio { at: array<vec2f, 3>, w: vec3f };
+fn trio(uv: vec2f) -> Trio {
+  let grid = uv * 1.4; let f = fract(grid); let corner = floor(grid);
+  let side = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), f.x > f.y);
+  var o: Trio;
+  o.at = array(uv + hash22(corner), uv + hash22(corner + side), uv + hash22(corner + 1.0));
+  let w = pow(vec3f(1.0 - max(f.x, f.y), abs(f.x - f.y), min(f.x, f.y)), vec3f(5.0));
+  o.w = w / (w.x + w.y + w.z);
+  return o;
+}
+fn skinAt(p: vec2f, layer: i32, gx: vec2f, gy: vec2f) -> Skin {
+  let t = trio(p / ${TILE_M}.0); var one = vec4f(0.0); var two = vec4f(0.0); var sum = 0.0;
+  for (var i = 0; i < 3; i++) {
+    if (t.w[i] < 0.02) { continue; }
+    one += textureSampleGrad(materials, smp, t.at[i], layer, gx, gy) * t.w[i]; two += textureSampleGrad(materials, smp, t.at[i], layer + SKINS, gx, gy) * t.w[i]; sum += t.w[i];
   }
-  return result;
+  one /= sum; two /= sum;
+  return Skin(one.rgb * one.rgb, one.a, two.xy * 2.0 - 1.0, two.z, two.w);
+}
+fn skinHeight(p: vec2f, layer: i32, gx: vec2f, gy: vec2f) -> f32 {
+  let t = trio(p / ${TILE_M}.0); var h = 0.0; var sum = 0.0;
+  for (var i = 0; i < 3; i++) { if (t.w[i] >= 0.12) { h += textureSampleGrad(materials, smp, t.at[i], layer + SKINS, gx, gy).a * t.w[i]; sum += t.w[i]; } }
+  return h / sum;
+}
+// Near the eye the drawn height hides what lies behind it and throws shade, as real leaves and
+// stones do (relief mapping, Policarpo, Oliveira and Comba 2005). Returns the point seen and the sun reaching it.
+fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec2f, fade: f32) -> vec3f {
+  let deep = RELIEF[layer] * fade;
+  let run = -view.xz / max(view.y, 0.22) * deep;
+  var t = 0.0; var last = 0.0; var gap = 1.0 - skinHeight(p, layer, gx, gy);
+  for (var i = 1; i <= 9; i++) {
+    let next = f32(i) / 9.0; let g = 1.0 - skinHeight(p + run * next, layer, gx, gy) - next;
+    if (g <= 0.0) { t = mix(last, next, gap / max(gap - g, 1e-4)); break; }
+    last = next; gap = g; t = next;
+  }
+  let at = p + run * t; var lit = 1.0;
+  if (sun.y > 0.02) {
+    let climb = sun.xz / max(sun.y, 0.16) * deep;
+    for (var i = 1; i <= 4; i++) { let k = f32(i) * 0.16; lit = min(lit, 1.0 - clamp((skinHeight(at + climb * k, layer, gx, gy) - (1.0 - t + k)) * 5.0, 0.0, 1.0)); }
+  }
+  return vec3f(at, mix(1.0, lit, fade));
 }
 
 @group(0) @binding(24) var landformTex: texture_2d<f32>;
 // The living world: grass standing, soot, leaf area overhead (of about 6).
 @group(0) @binding(25) var lifeTex: texture_2d<f32>;
 
-// Project fractures onto both vertical planes. Blend their values rather
-// than interpolating coordinates, which stretches the stone around bends.
-fn wallGrain(world: vec3f, normal: vec3f, dist: f32) -> vec3f {
-  let w = normal.xz * normal.xz;
-  let side = w.x / max(0.001, w.x + w.y);
-  let fold = fbm(world.xz * 0.017, 2);
-  let warp = vnoise(world.xz * 0.19 + world.y * 0.08);
-  let h = world.y + 6.0 * fold + 0.026 * world.x + 0.52 * warp;
-  let strata = vnoise(vec2f(h * 0.23, fold * 1.8));
-  let seam = 1.0 - smoothstep(0.018, 0.118, abs(strata - 0.43));
-  let cut = vec2f(world.x, h) * vec2f(0.24, 0.065) + strata * 0.14;
-  let crossCut = vec2f(world.z, h) * vec2f(0.24, 0.065) + strata * 0.14;
-  let fissure = mix(fbm(cut, 2), fbm(crossCut, 2), side);
-  let joint = smoothstep(0.50, 0.85, fissure);
-  let grain = mix(vnoise(cut * 6.0), vnoise(crossCut * 6.0), side);
-  let close = 1.0 - smoothstep(55.0, 340.0, dist);
-  let bed = mix(vec3f(0.56, 0.46, 0.39), vec3f(1.38, 1.22, 1.04), strata);
-  return bed * (1.0 - 0.32 * seam - 0.48 * joint + (grain - 0.5) * close * 0.56);
-}
-
 @fragment fn fsTerrain(in: TOut) -> @location(0) vec4f {
   // A vertical triangle can have a nearly horizontal vertex normal at
   // the lip. Measure its actual inclination before any lanes discard.
   let plane = cross(dpdx(in.world), dpdy(in.world));
   let up = abs(plane.y) / max(length(plane), 1e-10);
+  let gx = dpdx(in.world.xz) / ${TILE_M}.0; let gy = dpdy(in.world.xz) / ${TILE_M}.0;
   // The coarse mesh steps aside where the fine one lies.
-  let coarse = in.dn.w < -0.5;
-  if (coarse && u.detail.z > 0.0 && max(abs(in.world.x - u.detail.x), abs(in.world.z - u.detail.y)) < u.detail.z - 0.4) { discard; }
-  let uv = mapUv(in.world);
-  let p = in.world.xz;
+  let crag = in.dn.w < -5.0; let coarse = in.dn.w < -0.5;
+  if (coarse && !crag && u.detail.z > 0.0 && max(abs(in.world.x - u.detail.x), abs(in.world.z - u.detail.y)) < u.detail.z - 0.4) { discard; }
+  let uv = mapUv(in.base.xyz);
+  let p = in.base.xz;
   let dist = length(in.world - u.eye.xyz);
   let near = 1.0 - smoothstep(20.0, 140.0, dist);
   let nm = textureSampleLevel(normalTex, smp, uv, 0.0);
@@ -1172,8 +1209,10 @@ fn wallGrain(world: vec3f, normal: vec3f, dist: f32) -> vec3f {
   let form = textureSampleLevel(landformTex, smp, uv, 0.0);
   let g = (form.rg * 255.0 - 128.0) / 127.0;
   let slope = normalize(vec3f(2.0 * g.x, 1.0 - dot(g, g), 2.0 * g.y));
-  let cliff = 1.0 - smoothstep(0.20, 0.55, up);
-  let wall = max(cliff, 1.0 - smoothstep(0.38, 0.76, n.y)) * (1.0 - smoothstep(0.66, 0.93, slope.y));
+  let cliff = select(1.0 - smoothstep(0.20, 0.55, up), smoothstep(0.2, 1.7, in.base.w + 1.6 * (vnoise(p * 0.45) - 0.5)), crag);
+  // Glacier ice takes no rock face, however steep its front.
+  let icy = smoothstep(0.35, 0.65, nm.a + (vnoise(p * 0.13) - 0.5) * 0.5) * smoothstep(0.2, 0.5, nm.a);
+  let wall = (1.0 - icy) * select(max(cliff, 1.0 - smoothstep(0.38, 0.76, n.y)) * (1.0 - smoothstep(0.66, 0.93, slope.y)), cliff, crag);
   let bend = (form.b * 255.0 - 128.0) / 127.0;
   n = normalize(mix(n, slope, wall));
   // Tilt by the slope of the fine relief, and darken its hollows a little.
@@ -1208,84 +1247,67 @@ fn wallGrain(world: vec3f, normal: vec3f, dist: f32) -> vec3f {
   a /= total; b /= total;
 
   let broad = 0.82 + 0.36 * fbm(p * 0.012, 3);
-  let grassDry = vec3f(0.23, 0.2, 0.075); let grassWet = vec3f(0.075, 0.15, 0.035);
-  var grass = mix(grassDry, grassWet, smoothstep(0.2, 0.62, moist + (n1 - 0.5) * 0.25)) * (0.85 + 0.3 * n2);
   let life = textureSampleLevel(lifeTex, smp, uv, 0.0);
-  // Grazed or burnt ground shows the soil and dead stalks between the tufts.
-  grass = mix(grass, vec3f(0.24, 0.19, 0.11) * (0.8 + 0.4 * n2), (1.0 - life.r) * 0.6);
-  var litter = mix(vec3f(0.085, 0.062, 0.036), vec3f(0.13, 0.095, 0.05), n2) * (0.8 + 0.4 * n3);
-  var sand = vec3f(0.56, 0.48, 0.34) * (0.9 + 0.2 * n2);
-  var earth = mix(vec3f(0.3, 0.22, 0.14), vec3f(0.4, 0.31, 0.2), n2);
-  let strata = 0.8 + 0.4 * vnoise(vec2f(in.world.y * 0.35 + n1 * 3.0, n1 * 2.0));
-  var rock = vec3f(0.27, 0.26, 0.25) * strata * (0.8 + 0.4 * n3);
-  var scree = vec3f(0.33, 0.31, 0.29) * (0.75 + 0.5 * n3);
-  var snow = vec3f(0.86, 0.88, 0.92);
-  var mud = vec3f(0.115, 0.088, 0.06);
-  var gloss = b.w * 0.5;
+  // Snow lies on whatever faces up, thinner on slopes and where the wind scours it, and in the hollows first.
+  let lying = u.airX.w * smoothstep(0.62, 0.86, n.y);
+  let snowed = clamp(lying * 1.6 - 0.6 * (1.0 - smoothstep(0.25, 0.7, u.airX.w + (n1 - 0.5) * 0.7 + (n2 - 0.5) * 0.35 - bend * 0.3)), 0.0, 1.0);
+  let sea = waterSurface(p);
+  let drifted = snowed * step(sea, in.world.y);
+  a *= 1.0 - drifted; b = mix(b, vec4f(0.0, 0.0, 1.0, 0.0), drifted);
 
-  // Close to the eye each kind of ground shows what it is made of: fallen leaves, stones,
-  // cracks, ripples. These fade out with distance, where they would only shimmer.
-  var lump = vec2f(0.0);
-  let fine = 1.0 - smoothstep(12.0, 70.0, dist);
-  if (fine > 0.01) {
-    if (a.x > 0.04) {
-      // Grass: thatch between the blades, with streaks along the lie of the grass.
-      let lie = vnoise(vec2f(p.x * 31.0 + p.y * 9.0, p.y * 27.0 - p.x * 7.0));
-      let patchy = vnoise(p * 5.0 + 13.0);
-      let thatch = mix(vec3f(0.2, 0.17, 0.08), grass, 0.45 + 0.55 * lie) * (0.6 + 0.7 * lie * (0.5 + patchy));
-      grass = mix(grass, thatch, fine);
-      lump += vec2f(lie - 0.5, patchy - 0.5) * (a.x * fine * 0.5);
-    }
-    if (a.y > 0.04) {
-      // Forest floor: a litter of dead leaves, each its own brown, with moss where it stays damp.
-      // Two layers: the upper leaves hide most of the lower ones, as in a real drift.
-      let warp = vec2f(vnoise(p * 3.1), vnoise(p * 3.1 + 17.0)) * 2.2;
-      let under = cellAt(p * 13.0 + warp);
-      let over = cellAt(vec2f(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6) * 17.0 + warp * 1.7 + 31.0);
-      let top = step(0.38, over.id) * smoothstep(0.0, 0.06, over.edge);
-      let id = mix(under.id, fract(over.id * 3.3), top);
-      let rim = mix(under.edge, over.edge, top);
-      var leaf = mix(vec3f(0.13, 0.08, 0.04), vec3f(0.25, 0.165, 0.075), id);
-      leaf = mix(leaf, vec3f(0.065, 0.047, 0.032), step(0.66, fract(id * 7.3)));
-      leaf = mix(leaf, vec3f(0.3, 0.23, 0.1), step(0.93, fract(id * 13.7)));
-      // A paler midrib, and a shadow where one leaf lies on another.
-      leaf *= (0.6 + 0.4 * smoothstep(0.0, 0.3, rim)) * mix(0.7, 1.0, top) * (0.85 + 0.3 * n3);
-      let c = under;
-      let moss = smoothstep(0.52, 0.72, fbm(p * 0.7 + 5.0, 3) + (moist - 0.6) * 0.5);
-      leaf = mix(leaf, vec3f(0.06, 0.12, 0.03) * (0.6 + 0.8 * n3), moss * 0.85);
-      litter = mix(litter, leaf, fine);
-      lump += -mix(under.off, over.off, top) * (a.y * fine * 0.55 * (1.0 - moss));
-    }
-    if (a.w > 0.04) {
-      // Bare earth: clods, pebbles, and cracks where it has dried.
-      let crack = cellAt(p * 1.1 + vec2f(n2, n1) * 0.5);
-      let line = (1.0 - smoothstep(0.0, 0.022, crack.edge)) * smoothstep(0.35, 0.6, n1) * (1.0 - moist) * (1.0 - u.air.w);
-      let peb = cellAt(p * 10.0);
-      let stone = step(0.86, peb.id) * smoothstep(0.36, 0.24, peb.d);
-      var soil = earth * (0.8 + 0.4 * vnoise(p * 23.0)) * (1.0 - 0.6 * line);
-      soil = mix(soil, mix(earth * 0.7, vec3f(0.3, 0.28, 0.26), 0.6) * (0.6 + 0.7 * fract(peb.id * 9.1)), stone);
-      earth = mix(earth, soil, fine);
-      lump += (-peb.off * stone * 1.1 + crack.off * line * 0.6) * (a.w * fine);
-    }
-    if (b.x > 0.04) {
-      // Rock: joints, and lichen on the faces that catch rain.
-      let joint = cellAt(p * 0.85 + vec2f(n1, n2) * 1.2);
-      let line = 1.0 - smoothstep(0.0, 0.03, joint.edge);
-      let lichen = smoothstep(0.6, 0.68, fbm(p * 3.1 + 7.0, 3)) * smoothstep(0.5, 0.9, n.y) * 0.45;
-      var face = rock * (0.85 + 0.3 * fract(joint.id * 5.3)) * (1.0 - 0.6 * line);
-      face = mix(face, vec3f(0.36, 0.38, 0.26), lichen);
-      rock = mix(rock, face, fine);
-      lump += joint.off * (line * 1.2 * b.x * fine);
-    }
-    if (b.y > 0.04) {
-      // Scree and gravel: separate stones with dark gaps between them.
-      let c = cellAt(p * 4.6);
-      let gap = smoothstep(0.0, 0.14, c.edge);
-      let stone = mix(vec3f(0.2, 0.19, 0.185), vec3f(0.46, 0.44, 0.4), fract(c.id * 3.7)) * (0.85 + 0.3 * n3);
-      scree = mix(scree, mix(vec3f(0.07, 0.065, 0.06), stone, gap), fine);
-      lump += -c.off * (gap * 2.0 * b.y * fine);
-    }
-    if (b.z > 0.04) { lump += (vec2f(vnoise(p * 3.0), vnoise(p * 3.0 + 9.0)) - 0.5) * (0.25 * b.z * fine); }
+  // Which drawn surface covers this spot. Moss takes the damp shade of the forest floor, shell sand the sea bed.
+  let damp = smoothstep(0.6, 0.72, fbm(p * 0.7 + 5.0, 3) + (moist - 0.6) * 0.5 + 0.1 * (n3 - 0.5));
+  let drowned = smoothstep(0.1, 0.5, sea - in.world.y) * step(-900.0, sea);
+  var cover = array<f32, 10>(a.x, a.y * (1.0 - damp), a.z, a.w, b.x, b.y, b.z, b.w, a.y * damp + b.x * damp * smoothstep(0.86, 0.96, n.y) * smoothstep(0.45, 0.8, moist), 0.0);
+  cover[4] -= b.x * damp * smoothstep(0.86, 0.96, n.y) * smoothstep(0.45, 0.8, moist);
+  // Grazed or burnt ground shows the soil between the tufts.
+  let worn = (1.0 - life.r) * 0.45; cover[3] += cover[0] * worn; cover[0] *= 1.0 - worn;
+  if (u.sea.y > 0.5 || drowned > 0.0) {
+    let marine = drowned * step(abs(sea), 0.6); cover[9] = (cover[2] + 0.7 * (cover[3] + cover[7] + cover[0])) * marine;
+    cover[2] *= 1.0 - marine; cover[3] *= 1.0 - 0.7 * marine; cover[7] *= 1.0 - 0.7 * marine; cover[0] *= 1.0 - 0.7 * marine;
+  }
+  var main = 0; for (var k = 1; k < 10; k++) { if (cover[k] > cover[main]) { main = k; } }
+  let toEye = (u.eye.xyz - in.world) / max(dist, 1e-3);
+  var q = vec3f(p, 1.0);
+  let close = (1.0 - smoothstep(5.0, 11.0, dist)) * (1.0 - wall) * smoothstep(0.78, 0.94, n.y);
+  if (close > 0.01) { q = seenThrough(p, toEye, u.sun.xyz, main, gx, gy, close); }
+  var skins: array<Skin, 10>; var tallest = 0.0;
+  for (var k = 0; k < 10; k++) {
+    if (cover[k] < 0.02) { cover[k] = 0.0; continue; }
+    skins[k] = skinAt(q.xy, k, gx, gy); cover[k] = cover[k] + 0.55 * skins[k].h * min(1.0, cover[k] * 6.0); tallest = max(tallest, cover[k]);
+  }
+  // What stands higher shows: stones through snow, leaves over soil. Blended this way edges follow the things themselves.
+  var parts = 0.0; for (var k = 0; k < 10; k++) { cover[k] = max(0.0, cover[k] - max(0.0, tallest - 0.22)); parts += cover[k]; }
+  var finish = Skin(vec3f(0.0), 0.0, vec2f(0.0), 0.0, 0.0);
+  for (var k = 0; k < 10; k++) { cover[k] /= parts; if (cover[k] > 0.0) { let s = skins[k]; finish.rough += s.rough * cover[k]; finish.tilt += s.tilt * cover[k]; finish.open += s.open * cover[k]; finish.h += s.h * cover[k]; } }
+  a = vec4f(cover[0], cover[1] + cover[8], cover[2] + cover[9], cover[3]); b = vec4f(cover[4], cover[5], cover[6], cover[7]);
+
+  // Each surface takes the lie of the land it is on: straw where it is dry, richer where wet.
+  let blown = 1.0 + 0.45 * clamp(u.weather.z * 1.6, 0.0, 1.0) * clamp(gust(p) - 0.9, -0.35, 0.9) * smoothstep(15.0, 60.0, dist);
+  let grass = blown * skins[0].c * mix(vec3f(2.35, 2.15, 1.5), vec3f(1.0, 1.7, 0.85), smoothstep(0.2, 0.62, moist + (n1 - 0.5) * 0.25)) * (0.8 + 0.4 * n2);
+  let forestFloor = skins[1].c * (0.72 + 0.6 * n2) * (1.12 - 0.3 * moist); let moss = skins[8].c * (0.5 + 0.55 * n1);
+  let litter = mix(forestFloor, moss, cover[8] / max(cover[1] + cover[8], 1e-4));
+  let sand = mix(skins[2].c * (0.9 + 0.2 * n2), skins[9].c * (0.8 + 0.4 * n2), cover[9] / max(cover[2] + cover[9], 1e-4));
+  var earth = skins[3].c * mix(vec3f(0.86, 0.84, 0.82), vec3f(1.14), n2) * mix(1.15, 0.72, moist);
+  let strata = 0.8 + 0.4 * vnoise(vec2f(in.world.y * 0.35 + n1 * 3.0, n1 * 2.0));
+  var rock = skins[4].c * strata; var scree = skins[5].c * (0.85 + 0.3 * n2) * mix(vec3f(1.0), vec3f(1.38, 0.96, 0.72), u.eyes.y);
+  let snow = skins[6].c; let mud = skins[7].c;
+  let gloss = b.w * 0.5;
+  // Clay shrinks as it dries and splits into plates.
+  if (a.w > 0.04 && dist < 60.0) {
+    let crack = cellAt(p * 2.6 + vec2f(n2, n1) * 0.7 + 0.12 * n3);
+    let line = (1.0 - smoothstep(0.0, 0.03, crack.edge)) * smoothstep(0.52, 0.66, n1) * (1.0 - smoothstep(0.25, 0.5, moist)) * (1.0 - u.air.w) * (1.0 - smoothstep(25.0, 60.0, dist));
+    earth *= 1.0 - 0.72 * line; finish.open *= 1.0 - 0.6 * line * a.w;
+  }
+  var lump = finish.tilt * (1.0 - wall);
+  // Rills down the slope: soil gone from the channels, and paler washed grains left on their floors.
+  let cut = rilled(n.y, a.w + b.w + 0.6 * a.z + 0.4 * b.y, a.x, moist) * (1.0 - wall) * (1.0 - smoothstep(180.0, 420.0, dist));
+  if (cut > 0.02) {
+    let fall = normalize(slope.xz + 1e-5); let across = vec2f(-fall.y, fall.x);
+    let big = rillAt(p, fall, 2.7); let small = rillAt(p, fall, 0.9); let nearby = 1.0 - smoothstep(20.0, 70.0, dist);
+    lump -= across * cut * (big.y * select(0.0, 0.75, coarse) + small.y * 0.4 * nearby);
+    let floor1 = smoothstep(0.42, 0.12, big.x); let tone = 1.0 - cut * (0.34 * smoothstep(0.75, 0.3, big.x) + 0.14 * (1.0 - small.x) * nearby);
+    earth = mix(earth * tone, skins[3].c * vec3f(1.35, 1.28, 1.15) + 0.03, floor1 * cut * 0.45);
   }
   // Volcanic ground: grey-black ash, and basalt that weathers brown and rusty.
   let fiery = 1.0 - textureSampleLevel(miscTex, smp, uv, 0.0).a;
@@ -1295,12 +1317,43 @@ fn wallGrain(world: vec3f, normal: vec3f, dist: f32) -> vec3f {
     rock = mix(rock, rock * mix(vec3f(0.27, 0.26, 0.265), vec3f(0.5, 0.3, 0.22), rust * 0.7), fiery);
     scree = mix(scree, scree * vec3f(0.38, 0.34, 0.33), fiery);
   }
+  var cut3 = 1.0; var nook3 = 1.0; var shelf = 0.0;
   if (wall > 0.001) {
+    // Broken rock: the shape the mesh was pushed out to, read again by the pixel for its slope and shade.
+    let face = select(normalize(vec3f(slope.x, min(slope.y, 0.3), slope.z)), normalize(in.dn.xyz), crag);
+    let toward = normalize(u.eye.xyz - in.world); let pixel = dist * u.right.w * 0.0022 / max(0.3, abs(dot(face, toward)));
+    let deep = max(in.base.w, 1.6 * wall * select(1.0, 0.0, crag)); let e1 = normalize(vec3f(face.z, 0.0, -face.x) + vec3f(1e-5, 0.0, 0.0)); let e2 = cross(e1, face) * select(-1.0, 1.0, cross(e1, face).y > 0.0);
+    let step1 = max(pixel, 0.025);
+    let here = cragOut(in.base.xyz, deep, pixel);
+    let gone = vec2f(cragOut(in.base.xyz + e1 * step1, deep, pixel).out, cragOut(in.base.xyz + e2 * step1, deep, pixel).out) - here.out;
+    let lean = clamp(gone / step1, vec2f(-2.2), vec2f(2.2));
+    // Rock that stands between here and the sun keeps the light off, finer than the shadow map can show.
+    let sunUp = vec2f(dot(u.sun.xyz, e1), dot(u.sun.xyz, e2)); let run = max(length(sunUp), 1e-3); let rate = dot(u.sun.xyz, face) / run;
+    if (rate > -0.2 && rate < 4.0 && dist < 900.0) {
+      for (var k = 0; k < 3; k++) {
+        let far = array<f32, 3>(0.25, 0.9, 2.6)[k];
+        if (far < pixel) { continue; }
+        let way = (e1 * sunUp.x + e2 * sunUp.y) / run * far;
+        cut3 *= 1.0 - smoothstep(0.0, 0.12 + far * 0.12, cragOut(in.base.xyz + way, deep, max(pixel, far * 0.12)).out - here.out - rate * far);
+      }
+    }
     // Canyon country shows its beds: rust, buff and cream sandstone in turn.
     let bedY = in.world.y / 24.0 + 0.5 * vnoise(p * 0.004);
     let bands = mix(mix(vec3f(1.3, 0.72, 0.46), vec3f(1.5, 1.12, 0.78), vnoise(vec2f(bedY * 1.3, 2.0))), vec3f(1.12, 0.5, 0.33), smoothstep(0.5, 0.7, vnoise(vec2f(bedY * 0.6, 7.0))));
     let tone = mix(vec3f(1.0), bands, u.eyes.y) * mix(1.0, 0.36, fiery);
-    rock = mix(rock, vec3f(0.34, 0.295, 0.265) * tone * wallGrain(in.world, slope, dist), wall);
+    // Close up, the grain, pits and lichen of the rock itself, laid on along the face.
+    let along = select(in.world.xy, in.world.zy, abs(slope.x) > abs(slope.z));
+    var grain = vec3f(1.0);
+    // Dark stains where water runs down from the ledges.
+    let s0 = dot(in.base.xz, e1.xz) + 1.6 * vnoise(vec2f(in.base.y * 0.21, 3.0)); let damp3 = mix(vec3f(1.0), vec3f(0.6, 0.55, 0.53), smoothstep(0.56, 0.8, vnoise(vec2f(s0 * 0.33, in.base.y * 0.018 + 5.0)) * 0.65 + vnoise(vec2f(s0 * 1.25, in.base.y * 0.09)) * 0.35) * 0.45);
+    if (dist < 90.0) { let foot = vec2f(dist * u.right.w * 0.0011, 0.0); let g = skinAt(along, 4, foot, foot.yx); grain = mix(vec3f(1.0), g.c / 0.26 * (0.45 + 0.55 * g.open), 1.0 - smoothstep(30.0, 90.0, dist)); n = normalize(n + select(vec3f(g.tilt, 0.0), vec3f(0.0, g.tilt.yx), abs(slope.x) > abs(slope.z)) * 0.8 * wall); }
+    rock = mix(rock, vec3f(0.34, 0.295, 0.265) * tone * here.tone * mix(0.62, 1.0, here.shade) * damp3 * grain * 1.45, wall);
+    n = normalize(mix(n, normalize(face - e1 * lean.x - e2 * lean.y + (n - slope) * 0.6), wall));
+    nook3 = mix(1.0, here.shade, wall);
+    // Ledges hold grit and thin soil, and snow when it lies.
+    shelf = smoothstep(0.62, 0.88, n.y) * wall;
+    rock = mix(rock, mix(scree, earth, n1) * mix(vec3f(1.0), tone, 0.6), shelf * 0.75);
+    rock = mix(rock, snow, shelf * smoothstep(0.15, 0.5, u.airX.w));
     lump *= 1.0 - wall;
   }
   // Far away the forest floor is hidden by crowns, so it takes their colour.
@@ -1312,31 +1365,51 @@ fn wallGrain(world: vec3f, normal: vec3f, dist: f32) -> vec3f {
   let sooty = clamp(life.g * 1.5 - 0.5 * n2, 0.0, 1.0) * clamp(a.x + a.y + a.w * 0.6 + b.w * 0.4, 0.0, 1.0);
   albedo = mix(albedo, mix(vec3f(0.018, 0.016, 0.015), vec3f(0.2, 0.19, 0.18), smoothstep(0.6, 0.9, vnoise(p * 19.0) * 0.6 + n2 * 0.4) * 0.45), sooty * 0.93);
 
+  // The fire burning now, by the metre: a ragged black edge, a rim of embers behind the flames, then ash.
+  var ember = vec3f(0.0);
+  if (u.fire.y > 0.5) {
+    let f = fireField(p);
+    let fuel = clamp(a.x + a.y + a.w * 0.6 + b.w * 0.4, 0.0, 1.0);
+    if (f.y > 0.05 && f.x < 1e5) {
+      let age = fireAge(f, p); let lasts = u.fire.z;
+      let gone = smoothstep(0.0, lasts * 0.4, age) * select(0.0, 1.0, burns(f, p));
+      let char = mix(vec3f(0.016, 0.014, 0.013), vec3f(0.27, 0.26, 0.25), smoothstep(0.55, 0.85, vnoise(p * 2.3) * 0.5 + vnoise(p * 17.0) * 0.5) * smoothstep(lasts * 2.0, lasts * 14.0, age) * 0.6);
+      albedo = mix(albedo, char, gone * fuel * 0.96);
+      let bed = vnoise(p * 9.0 + 3.0) * 0.6 + vnoise(p * 41.0) * 0.4;
+      let breath = 0.6 + 0.4 * vnoise(p * 1.3 + vec2f(u.eye.w * 0.9, u.eye.w * 0.6));
+      ember = vec3f(1.0, 0.2, 0.025) * smoothstep(0.6 + 0.2 * smoothstep(0.0, lasts * 5.0, age), 0.95, bed) * breath * gone * exp(-max(age, 0.0) / (lasts * 2.2)) * fuel * 3.0 / pow(u.eyes.x, 0.6);
+    }
+  }
+
+  // Glacier: cracks across the flow that show blue inside, rubble and dust carried in long streaks, and old snow lying higher up.
+  if (icy > 0.01) {
+    let fall = normalize(slope.xz + vec2f(1e-4, 0.0)); let across = vec2f(-fall.y, fall.x); let tilt = length(slope.xz);
+    let strain = clamp(smoothstep(0.42, 0.62, fbm(p * 0.0045 + 11.0, 3)) * smoothstep(0.0, 0.03, tilt) + smoothstep(0.08, 0.3, tilt), 0.0, 1.0);
+    let far = 1.0 - smoothstep(900.0, 3200.0, dist);
+    let big = rillAt(p, across, 26.0); let small = rillAt(p + 31.0, across, 7.0); let streak = rillAt(p, fall, 150.0); let swell = rillAt(p + 90.0, across, 75.0);
+    let crack = max(smoothstep(0.42, 0.16, big.x) * smoothstep(0.1, 0.45, strain), 0.7 * smoothstep(0.36, 0.14, small.x) * smoothstep(0.35, 0.8, strain) * (1.0 - smoothstep(250.0, 900.0, dist))) * far;
+    let dirt = 0.55 * smoothstep(0.6, 0.1, streak.x) * smoothstep(0.35, 0.7, fbm(p * 0.02 + 40.0, 4)) + 0.7 * (1.0 - smoothstep(0.5, 0.95, nm.a));
+    let old = mix(vec3f(0.27, 0.47, 0.6), vec3f(0.55, 0.69, 0.77), n1 * 0.6 + n2 * 0.4);
+    var ice = mix(old, vec3f(0.86, 0.89, 0.92), smoothstep(0.42, 0.68, fbm(p * 0.009 + 7.0, 4)) * (1.0 - strain * 0.75) * smoothstep(0.2, 0.7, swell.x));
+    ice = mix(ice, vec3f(0.24, 0.225, 0.21) * (0.7 + 0.6 * n2), clamp(dirt, 0.0, 1.0) * (0.45 + 0.4 * n3));
+    ice = mix(ice, mix(vec3f(0.16, 0.45, 0.62), vec3f(0.02, 0.10, 0.18), smoothstep(0.55, 1.0, crack)), crack * 0.92);
+    albedo = mix(albedo, ice, icy);
+    lump = lump * (1.0 - icy) - fall * (big.y * 1.1 * strain + small.y * 0.45 * strain + swell.y * 0.35) * icy * far;
+  }
+
   // Broader crest and hollow contrast remains visible beyond the fine mesh.
-  // Snow lies on whatever faces up, thinner on slopes and where the wind scours it, and in the hollows first.
-  let lying = u.airX.w * smoothstep(0.62, 0.86, n.y);
-  let snowed = clamp(lying * 1.6 - 0.6 * (1.0 - smoothstep(0.25, 0.7, u.airX.w + (n1 - 0.5) * 0.7 + (n2 - 0.5) * 0.35 - bend * 0.3)), 0.0, 1.0);
-  let drifted = snowed * step(waterSurface(p), in.world.y);
-  albedo = mix(albedo, snow * (0.93 + 0.1 * n2), drifted);
-  lump *= 1.0 - 0.85 * drifted; b.z = max(b.z, drifted);
   let country = (1.0 - wall) * (1.0 - b.z) * smoothstep(0.008, 0.065, length(g)) * smoothstep(0.35, 0.91, slope.y);
   albedo *= 1.0 + country * (0.32 * bend - 0.11 * drain);
   albedo *= mix(vec3f(1), vec3f(0.87, 0.93, 0.95), drain * country);
-  // Fade out centimetre detail before it shimmers. Keep the mineral hue at range.
-  let finish = finishAt(p, a, b, 1.0 - smoothstep(6.0, 26.0, dist));
-  albedo *= mix(finish.colour.rgb, vec3f(1.0), drifted);
-  lump += finish.relief.xz * 0.55;
-  hollow *= 1.0 + 0.12 * min(0.0, finish.relief.w);
-
   // Small bumps close to the eye: pebbles, tufts, ripples in sand.
   let e = 0.12;
   let bump = vec2f(fbm(p * 2.2 + vec2f(e, 0.0), 3) - fbm(p * 2.2 - vec2f(e, 0.0), 3), fbm(p * 2.2 + vec2f(0.0, e), 3) - fbm(p * 2.2 - vec2f(0.0, e), 3));
-  n = normalize(n + vec3f(bump.x, 0.0, bump.y) * (1.6 * near * (1.0 - wall) * (1.0 - b.z) * (1.0 - 0.75 * a.z)) + vec3f(lump.x, 0.0, lump.y));
+  n = normalize(n + vec3f(bump.x, 0.0, bump.y) * (0.8 * near * (1.0 - wall) * (1.0 - b.z) * (1.0 - 0.75 * a.z)) + vec3f(lump.x, 0.0, lump.y));
   // Hollows between stones and leaves get less light from the sky.
-  let nook = (1.0 - clamp(length(lump) * 0.9, 0.0, 0.45)) * hollow;
+  let nook = mix(0.15 + 0.85 * finish.open, 1.0, wall) * hollow;
 
   // Water over the ground: wet banks, and a bed that fades with depth.
-  let level = waterSurface(p);
+  let level = sea;
   let under = level - in.world.y;
   // Sand and soil stay dark and wet a little way above the water, and on the sea
   // shore as far as the waves run up.
@@ -1377,12 +1450,12 @@ fn wallGrain(world: vec3f, normal: vec3f, dist: f32) -> vec3f {
   let ndl = max(dot(n, sunDir), 0.0);
   // Sample outside the individual grid steps of a near-vertical face.
   // Limit the offset to avoid reaching across a narrow ravine.
-  let receiver = in.world + n * (0.15 + wall * min(6.0, 1.1 * cell));
-  let vis = shadowAt(receiver, 0.0012) * cloudShadow(in.world);
+  let receiver = in.world + select(n * (0.15 + wall * min(6.0, 1.1 * cell)), in.dn.xyz * min(3.0, 0.6 * cell), crag);
+  let vis = shadowAt(receiver, 0.0012) * cloudShadow(in.world) * q.z * mix(1.0, cut3, wall);
   // Diffuse bounce from the opposite bank softens deep wall shadows.
-  let sky = skyLight(n) * nook * (1.0 + 0.42 * wall);
+  let sky = skyLight(n) * nook * mix(0.35, 1.0, nook3) * (1.0 + 0.42 * wall);
   var col = albedo * (u.sunCol.rgb * ndl * vis * sunKeep * (1.0 + causticGain) + sky * skyKeep);
-  col += bare * localLight(in.world, n);
+  col += bare * (localLight(in.world, n) + fireLight(in.world, n)) + ember;
   if (u.lava.z > 0.0 && in.world.y < u.lava.w + 30.0) {
     // A lava lake: plates of cooling crust drift apart, and the melt shows orange between them.
     let off = p - u.lava.xy; let edge = length(off) / u.lava.z + 0.12 * (fbm(p * 0.03, 3) - 0.5);
@@ -1403,7 +1476,7 @@ fn wallGrain(world: vec3f, normal: vec3f, dist: f32) -> vec3f {
   // Rain leaves a sheen and puddles on flat ground.
   let v = normalize(u.eye.xyz - in.world);
   let puddle = rainWet * smoothstep(0.52, 0.38, fbm(p * 0.35, 3)) * smoothstep(0.985, 0.998, nm.y * 2.0 - 1.0) * (1.0 - b.x);
-  let shine = wet * (0.65 - 0.4 * finish.colour.a) + puddle;
+  let shine = wet * (0.65 - 0.4 * finish.rough) + puddle;
   if (shine > 0.01) {
     let nn = normalize(mix(n, vec3f(0.0, 1.0, 0.0), puddle));
     let fres = 0.03 + 0.97 * pow(1.0 - max(dot(nn, v), 0.0), 5.0);
@@ -1534,6 +1607,20 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
 }
 
 // ---- Plants and rocks -------------------------------------------------------
+struct Fur { cover: f32, strand: f32, lock: f32, tip: f32 };
+// Hair at the rest point q. layer is 0 on the skin and 1 at the tips, foot the size of a pixel there.
+fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
+  // Across the hairs the pattern is fine and along them it is long. Round the body, z takes over from y.
+  let leg = smoothstep(0.42, 0.6, q.y);
+  let body = select(vec2f(q.y * 0.92 - q.x * 0.38, q.x + q.y * 0.4), vec2f(q.y * 0.62 - q.x * 0.78, q.x * 0.62 + q.y * 0.78), q.x > 0.42 && q.y > 0.7) - vec2f(abs(q.z), 0.0); let limb = vec2f(q.x + abs(q.z) * 0.9, q.y);
+  let p = select(limb, body, leg > 0.5);
+  let strand = 0.65 * vnoise(p * vec2f(420.0, 26.0)) + 0.35 * vnoise(p * vec2f(900.0, 44.0) + 9.0);
+  let lock = vnoise(p * vec2f(95.0, 15.0) + vec2f(0.0, 3.0 * vnoise(p * 21.0)));
+  var o = Fur(1.0, strand, lock, 0.0);
+  // Hairs thin out toward their tips, and each lock ends at its own height. From afar the layers thin to nothing.
+  if (layer > 0.0) { let reach = 0.55 + 0.6 * lock; o.cover = select(0.0, 1.0, hair > 0.04 && strand > 0.3 + 0.42 * layer / reach + 40.0 * max(foot - 0.004, 0.0)); }
+  return o;
+}
 @vertex fn vsPlant(in: PIn) -> POut {
   var o: POut;
   o.world = plantPoint(in);
@@ -1544,14 +1631,17 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
   let tint = select(in.turn.z, in.turn.z - 2.0, in.turn.z > 1.5);
   o.col = in.col * (0.78 + 0.44 * tint) * mix(vec3f(1.0), vec3f(1.12, 1.02, 0.7), smoothstep(0.8, 1.0, tint) * step(-2.5, in.misc.x));
   // A coat from dark to pale, by the animal's own inheritance.
-  if (beastly(in.misc.x)) { o.col = mix(in.col * (0.35 + 1.3 * in.turn.z), vec3f(0.72, 0.7, 0.66), smoothstep(0.62, 1.0, in.turn.z) * step(0.03, in.col.g)); }
+  if (beastly(in.misc.x)) { o.col = in.col * mix(0.55, 1.35, in.turn.z) * mix(vec3f(1.08, 1.0, 0.88), vec3f(1.0), in.turn.z); }
   if (in.misc.x == -2.0 && in.misc.y < 2.0) {
     // Blades take the colour of the ground they grow on: straw where it is dry.
     let straw = 1.0 - smoothstep(0.2, 0.62, textureSampleLevel(miscTex, smp, mapUv(in.place.xyz), 0.0).r + (tint - 0.5) * 0.3);
-    o.col = mix(o.col, vec3f(0.36, 0.3, 0.13) * (0.35 + 3.2 * dot(in.col, vec3f(0.3, 0.5, 0.2))), straw * 0.8);
+    o.col = mix(o.col, vec3f(0.35, 0.305, 0.175) * (0.5 + 3.4 * dot(in.col, vec3f(0.3, 0.5, 0.2))), straw * 0.8);
   }
+  // Bent blades turn their pale undersides to the sky, so gusts show as light running over a meadow.
+  if (in.misc.x == -2.0 && in.misc.y < 2.0) { o.col *= 1.0 + 0.6 * clamp(u.weather.z * 1.6, 0.0, 1.0) * clamp(gust(in.place.xz) - 0.9, -0.35, 0.9) * smoothstep(0.02, 0.3, in.pos.y); let winter = clamp(u.eyes.w * 0.5, 0.0, 1.0); o.col = mix(o.col, vec3f(0.33, 0.265, 0.14) * (0.4 + 2.6 * dot(in.col, vec3f(0.3, 0.5, 0.2))), winter * 0.75); }
   let turned = autumnOf(in);
   o.down = turned.y; o.own = in.col.rg;
+  if (beastly(in.misc.x)) { o.down = in.turn.w; o.own = vec2f(select(in.pos.z, in.nrm.y, in.misc.z > 1.5 && in.misc.z < 4096.0), 0.0); }
   if (turned.x > 0.0) {
     let hue = fract(tint * 7.31);
     let gold = mix(mix(vec3f(0.42, 0.27, 0.035), vec3f(0.42, 0.14, 0.03), smoothstep(0.35, 0.6, hue)), vec3f(0.3, 0.045, 0.025), smoothstep(0.75, 0.9, hue));
@@ -1560,18 +1650,30 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
   }
   // Haze, sky light and cloud shadow change slowly, so they are worked out per corner, not per pixel.
   o.sky = skyLight(o.nrm);
-  o.misc = vec3f(in.misc.x, cloudShadow(in.place.xyz), select(in.misc.z, puffLife(in), in.misc.x == -9.0));
+  o.misc = vec3f(in.misc.x, cloudShadow(in.place.xyz), select(shadeOf(in.misc.z), puffLife(in), in.misc.x == -9.0));
   return o;
 }
 @fragment fn fsPlant(in: POut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let tex = textureSample(leafTex, smp, in.uv);
   let fw = fwidth(in.uv);
+  let ux = dpdx(in.uv); let uy = dpdy(in.uv); let dpx = dpdx(in.world); let dpy = dpdy(in.world);
   // The tile code is the same at every corner, but interpolation can leave it a hair off.
-  let tile = round(in.misc.x);
+  let tile = round(in.misc.x); let hide = tile == -26.0;
+  // Leaves smaller than a pixel are drawn as clumps a few pixels wide. The size goes in steps of
+  // two and the pattern is fixed to the plant, so it holds still as the eye moves (after Wyman and McGuire 2017).
+  let foot = fwidth(in.world); let pixel = max(max(foot.x, foot.y), max(foot.z, 1e-4));
+  let coarse = exp2(floor(log2(0.42 / pixel)));
+  let speck = hash2(floor(in.world.xz * coarse) + floor(in.world.y * coarse) * vec2f(7.0, 13.0));
   if (hiddenTree(in.fade, in.pos.xy)) { discard; }
   let leaf = tile >= -0.5;
-  if (leaf && tex.a < 0.42) { discard; }
-  if (fallen(tile, in.uv, in.own, in.world, in.down)) { discard; }
+  let ragged = smoothstep(2.0, 4.5, log2(max(fw.x * 2048.0, fw.y * 1024.0)));
+  if (leaf && tex.a < mix(0.42, 0.12 + 0.72 * speck, ragged)) { discard; }
+  if (!hide && fallen(tile, in.uv, in.own, in.world, in.down)) { discard; }
+  var fur = Fur(1.0, 0.5, 0.0, 0.0);
+  if (hide && in.misc.z < 1.5) {
+    fur = furAt(vec3f(in.uv, in.own.x), hairOf(in.misc.x), shellOf(in.down), max(fw.x, fw.y));
+    if (fur.cover < 0.5) { discard; }
+  }
   let blade = bladeTile(tile);
   var cut: Cut;
   if (blade) {
@@ -1594,7 +1696,9 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
   }
   var n = normalize(in.nrm);
   var albedo = in.col;
-  if (leaf) { albedo *= tex.rgb * 1.35; }
+  // Fallen blocks are of the same sandstone as the canyon they came from.
+  if (round(in.misc.x) == -3.0) { albedo *= mix(vec3f(1.0), vec3f(1.55, 0.95, 0.66), u.eyes.y); }
+  if (leaf) { albedo *= tex.rgb * 2.5 * mix(1.0, 0.68 + 0.64 * fract(speck * 7.3), ragged * 0.8); albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.3, 0.55, 0.15))) * vec3f(1.05, 1.0, 0.7), 0.28); }
   else if (blade) {
     // Pale veins, a darker rim, blotches that differ leaf to leaf, and a paler,
     // greyer underside.
@@ -1622,65 +1726,160 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
     // outline shows.
     let rim = 1.0 - abs(dot(n, normalize(u.eye.xyz - in.world)));
     let sprig = vnoise(in.world.xz * 2.6 + in.world.y * 1.9) * 0.6 + vnoise(in.world.zy * 6.1 + in.world.x * 2.3) * 0.4;
-    if (0.45 * id + 0.55 * sprig < 0.12 + 0.62 * smoothstep(0.3, 0.95, rim)) { discard; }
+    // Far off the pattern is finer than a pixel, so clumps as wide as a few pixels take over.
+    let beyond = smoothstep(0.03, 0.14, pixel);
+    let cover = mix(0.45 * id + 0.55 * sprig, 0.35 * sprig + 0.65 * speck, beyond);
+    if (cover < 0.12 + 0.62 * smoothstep(0.3, 0.95, rim)) { discard; }
     // Twigs carry their leaves in tufts: each tuft leans its own way and shades the ones below.
     let tuft = vec3f(vnoise(in.world.yz * 3.4), vnoise(in.world.xz * 3.4 + 5.0), vnoise(in.world.xy * 3.4 + 9.0)) - 0.5;
     n = normalize(n + off * 1.1 + tuft * 1.5);
-    albedo *= (0.55 + 0.8 * id) * mix(0.25, 1.0, smoothstep(0.02, 0.2, edge)) * (0.45 + 1.0 * sprig);
+    albedo *= (0.62 + 0.8 * id) * mix(0.35, 1.0, smoothstep(0.02, 0.2, edge)) * (0.6 + 1.0 * sprig);
+    albedo = mix(albedo, in.col * (0.55 + 0.9 * fract(speck * 5.1)) * (0.65 + 0.7 * sprig), beyond * 0.7);
+    albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.3, 0.55, 0.15))) * vec3f(1.05, 1.0, 0.7), 0.28);
+    n = normalize(n + (vec3f(speck, fract(speck * 3.7), fract(speck * 9.1)) - 0.5) * beyond * 1.1);
     albedo = mix(albedo, albedo * vec3f(1.25, 1.15, 0.6), step(0.85, fract(id * 7.7)) * 0.5);
   }
   else if (tile == -1.0) {
-    // Bark: furrows that run up the trunk, plates between them, and the light catching their edges.
-    let bu = in.uv * vec2f(11.0, 1.3);
-    let wander = fbm(in.uv * vec2f(3.0, 0.9), 3) * 2.4;
-    let ridge = abs(vnoise(bu + vec2f(wander, 0.0)) * 2.0 - 1.0);
-    let ridgeNext = abs(vnoise(bu + vec2f(wander + 0.35, 0.0)) * 2.0 - 1.0);
-    let plate = vnoise(in.uv * vec2f(5.0, 7.0) + 3.0);
-    let fine = 1.0 - smoothstep(0.003, 0.03, max(fw.x, fw.y));
-    let grain = vec2f(bu.x + wander, bu.y) * vec2f(5.5, 6.0);
-    let cracks = abs(vnoise(grain) * 2.0 - 1.0);
-    let fibre = vnoise(grain * vec2f(2.7, 2.0));
-    albedo *= 1.0 + fine * (0.12 + 0.4 * (fibre - 0.5) - 0.46 * (1.0 - smoothstep(0.02, 0.24, cracks)));
-    albedo *= (0.38 + 0.85 * smoothstep(0.05, 0.6, ridge)) * (0.8 + 0.4 * plate);
-    let side = normalize(cross(n, vec3f(0.0, 1.0, 0.0)) + vec3f(0.0001, 0.0, 0.0));
-    n = normalize(n + side * (ridgeNext - ridge) * 1.6);
-    // Moss and lichen on the weather side.
-    let green = smoothstep(0.55, 0.8, fbm(in.uv * vec2f(2.2, 1.1) + 11.0, 3)) * smoothstep(-0.2, 0.6, n.x * 0.6 + n.z * 0.8);
-    albedo = mix(albedo, vec3f(0.07, 0.11, 0.035), green * 0.6);
+    // Bark, drawn once round the trunk (materials.js), with moss climbing from the foot on the shaded side.
+    let at = vec2f(in.uv.x * 0.5, in.uv.y / ${TILE_M}.0);
+    let s = vec4f(textureSampleGrad(materials, smp, at, 10, ux * vec2f(0.5, 0.5), uy * vec2f(0.5, 0.5))); let t = textureSampleGrad(materials, smp, at, 10 + SKINS, ux * 0.5, uy * 0.5);
+    let round = normalize(cross(vec3f(0.0, 1.0, 0.001), n)); let axis = cross(n, round); let tilt = t.xy * 2.0 - 1.0;
+    albedo *= s.rgb * s.rgb / ${BARK_MEAN} * (0.35 + 0.65 * t.z); n = normalize(n + (round * tilt.x + axis * tilt.y) * 1.1);
+    let climb = in.world.y - loadBilinear(heightTex, mapUv(in.world)); let wetland = textureSampleLevel(miscTex, smp, mapUv(in.world), 0.0).r;
+    let green = smoothstep(0.42, 0.72, fbm(vec2f(in.world.x + in.world.z, in.world.y) * 2.1, 3) + 0.35 * exp(-climb * 1.3) + 0.25 * (n.z * 0.7 - n.x * 0.5) - 0.12) * smoothstep(0.4, 0.75, wetland) * exp(-climb * 0.16) * step(u.sea.y, 0.5);
+    if (green > 0.01) { let m = skinAt(select(in.world.xy, in.world.zy, abs(n.x) > abs(n.z)), 8, ux, uy); albedo = mix(albedo, m.c * 0.9, green * smoothstep(0.2, 0.6, m.h + green * 0.6)); }
   }
-  else if (tile == -4.0) { albedo = mix(albedo, vec3f(0.05, 0.045, 0.04), smoothstep(0.62, 0.7, fbm(in.uv * vec2f(2.5, 26.0), 2))); }
+  else if (tile == -29.0 || tile == -30.0) {
+    // A dead trunk. Bark drops off in sheets and shows the wood, which softens and breaks into cubes. Moss covers what faces up.
+    let at = vec2f(in.uv.x * 0.5, in.uv.y / ${TILE_M}.0); let rot = tile == -30.0;
+    let peel = select(smoothstep(0.52, 0.6, fbm(vec2f(in.uv.x * 2.0, in.uv.y * 0.9) + in.own * 9.0, 3)), 1.0, rot);
+    let s1 = textureSampleGrad(materials, smp, at, 10, ux * 0.5, uy * 0.5); let t1 = textureSampleGrad(materials, smp, at, 10 + SKINS, ux * 0.5, uy * 0.5);
+    let s2 = textureSampleGrad(materials, smp, at, 11, ux * 0.5, uy * 0.5); let t2 = textureSampleGrad(materials, smp, at, 11 + SKINS, ux * 0.5, uy * 0.5);
+    let s = mix(s1.rgb * s1.rgb, s2.rgb * s2.rgb * select(1.7, 1.15, rot), peel); let t = mix(t1, t2, peel); let tilt = t.xy * 2.0 - 1.0; let up = n.y;
+    let round = normalize(cross(vec3f(0.31, 0.2, 0.93), n)); albedo *= s / ${BARK_MEAN} * (0.35 + 0.65 * t.z); n = normalize(n + (round * tilt.x + cross(n, round) * tilt.y) * 0.9);
+    let wetland = textureSampleLevel(miscTex, smp, mapUv(in.world), 0.0).r;
+    let green = smoothstep(0.35, 0.8, up * 0.75 + 0.7 * (fbm(in.world.xz * 2.3 + in.world.y, 3) - 0.5) + select(-0.45, -0.04, rot)) * smoothstep(0.35, 0.65, wetland);
+    if (green > 0.01) { let gx = dpx.xz / ${TILE_M}.0; let gy = dpy.xz / ${TILE_M}.0; let m = skinAt(in.world.xz + vec2f(in.world.y * 0.6, 0.0), 8, gx, gy); let k = smoothstep(0.15, 0.5, green * 1.2 + 0.4 * (m.h - 0.5)); albedo = mix(albedo, m.c, k); n = normalize(mix(n, normalize(vec3f(m.tilt.x, 1.0, m.tilt.y) + in.nrm), k * 0.6)); }
+  }
+  else if (tile == -31.0) { albedo *= 0.86 + 0.28 * vnoise(in.world.xz * 260.0 + in.world.y * 310.0); }
+  else if (tile == -4.0) {
+    // Birch: papery white rolls with dark breathing pores across them, peeling to pink, and black and cracked at the foot.
+    let climb = in.world.y - loadBilinear(heightTex, mapUv(in.world)); let q = vec2f(in.uv.x * 2.0, in.world.y * 1.4);
+    let pores = smoothstep(0.66, 0.74, fbm(q * vec2f(1.6, 16.0), 2)); let peel = smoothstep(0.56, 0.64, fbm(q * vec2f(1.1, 3.7) + 7.0, 3)); let lines = vnoise(q * vec2f(3.0, 70.0));
+    albedo *= mix(vec3f(1.0), vec3f(1.0, 0.76, 0.6), peel * 0.7) * (0.84 + 0.2 * lines) * (0.9 + 0.2 * fbm(q * 5.0, 3)); albedo = mix(albedo, vec3f(0.05, 0.043, 0.038), pores * 0.92);
+    let foot = smoothstep(0.9, 0.1, climb + 0.8 * (vnoise(q * 3.0) - 0.5)); let at = vec2f(in.uv.x * 0.5, in.world.y / ${TILE_M}.0); let s = textureSampleGrad(materials, smp, at, 10, dpx.xy * 0.5, dpy.xy * 0.5);
+    albedo = mix(albedo, s.rgb * s.rgb * 0.45, foot); n = normalize(n + vec3f(0.0, (lines - 0.5) * 0.35, 0.0));
+  }
   else if (tile == -5.0) { albedo *= 0.75 + 0.25 * sin(in.uv.y * 34.0) + 0.2 * (vnoise(in.uv * 30.0) - 0.5); }
   else if (tile == -6.0) { albedo *= 0.62 + 0.45 * abs(sin(in.uv.x * PI * 5.0)); }
-  else if (tile == -7.0) {
-    // Coral: polyps as fine pale dots, and grooves winding over brain coral.
-    let dots = smoothstep(0.62, 0.8, vnoise(in.world.xz * 38.0 + in.world.y * 31.0));
-    let grooves = abs(sin(fbm(in.world.xz * 5.0 + in.world.y * 4.0, 3) * 28.0));
-    albedo *= (0.75 + 0.3 * grooves) * (1.0 + 0.5 * dots);
+  else if (tile == -7.0 || tile == -27.0 || tile == -28.0) {
+    // Living skin of the reef, laid on from three sides so it runs unbroken round every form.
+    var w = pow(abs(n), vec3f(4.0)); w /= (w.x + w.y + w.z);
+    let brain = tile == -27.0; let porous = tile == -28.0;
+    // Coral cups are a centimetre or so across; the pores of a sponge are finer and uneven.
+    let scale = select(select(75.0, 60.0, porous), 32.0, brain);
+    let near = 1.0 - smoothstep(0.25, 0.9, pixel * scale);
+    let q = in.world * scale;
+    if (brain) {
+      // Valleys wind between ridges at one spacing, the way brain coral grows.
+      let p = in.world * 26.0;
+      let bend = vec3f(vnoise(p.yz + 3.0), vnoise(p.zx + 7.0), vnoise(p.xy + 11.0)) * 5.0;
+      let a = p.x * 5.1 + p.z * 2.3 + bend.x * 2.2 + bend.y; let b = p.y * 5.3 - p.x * 1.9 + p.z * 3.7 + bend.z * 2.2;
+      let ridge = sin(a + 1.6 * sin(b * 0.7)) * mix(0.35, 1.0, near);
+      let slope = cos(a + 1.6 * sin(b * 0.7)) * near;
+      albedo *= mix(vec3f(0.45, 0.62, 0.42), vec3f(1.35, 1.2, 1.0), smoothstep(-0.7, 0.6, ridge));
+      n = normalize(n - slope * 0.5 * normalize(vec3f(5.1, 1.0, 2.3)));
+    } else {
+      let cx = cellAt(q.zy); let cy = cellAt(q.xz); let cz = cellAt(q.xy);
+      let d = cx.d * w.x + cy.d * w.y + cz.d * w.z;
+      let off = vec3f(0.0, cx.off.y, cx.off.x) * w.x + vec3f(cy.off.x, 0.0, cy.off.y) * w.y + vec3f(cz.off.x, cz.off.y, 0.0) * w.z;
+      let rim = smoothstep(0.16, 0.34, d) * (1.0 - smoothstep(0.42, 0.7, d));
+      let cup = 1.0 - smoothstep(0.1, 0.26, d);
+      albedo *= 1.0 + near * (select(0.55, 0.15, porous) * rim - select(0.35, 0.7, porous) * cup - 0.1);
+      n = normalize(n + off * near * select(0.9, 0.6, porous) * (cup + 0.6 * rim));
+    }
+    // Growing tips and rims are pale. Older faces carry algae, and pink crust where they have died back.
+    let patchA = fbm(in.world.xz * 3.1 + in.world.y * 2.3, 3); let patchB = fbm(in.world.zy * 2.7 + in.world.x * 1.9 + 5.0, 3);
+    albedo *= 0.72 + 0.56 * patchA;
+    let old = smoothstep(0.55, 0.72, patchB) * (1.0 - smoothstep(-0.2, 0.8, n.y) * 0.6);
+    albedo = mix(albedo, mix(vec3f(0.13, 0.13, 0.06), vec3f(0.36, 0.17, 0.2), step(0.5, patchA)) * (0.7 + 0.6 * patchA), old * 0.65);
+    albedo += in.col * 0.22 * pow(1.0 - abs(dot(n, normalize(u.eye.xyz - in.world))), 2.5);
   }
   else if (tile == -3.0) {
     let grain = fbm(in.world.xz * 1.3 + in.world.y, 4);
     albedo *= 0.7 + 0.6 * grain;
+    // The rock texture of the ground, laid on from three sides (materials.js).
+    let gx = dpx / ${TILE_M}.0; let gy = dpy / ${TILE_M}.0; var w = pow(abs(n), vec3f(5.0)); w /= (w.x + w.y + w.z); let q = in.world;
+    var stone = vec3f(0.0); var tilt = vec3f(0.0);
+    if (w.x > 0.03) { let m = skinAt(q.zy, 4, gx.zy, gy.zy); stone += m.c * (0.45 + 0.55 * m.open) * w.x; tilt += vec3f(0.0, m.tilt.y, m.tilt.x) * w.x; }
+    if (w.y > 0.03) { let m = skinAt(q.xz, 4, gx.xz, gy.xz); stone += m.c * (0.45 + 0.55 * m.open) * w.y; tilt += vec3f(m.tilt.x, 0.0, m.tilt.y) * w.y; }
+    if (w.z > 0.03) { let m = skinAt(q.xy, 4, gx.xy, gy.xy); stone += m.c * (0.45 + 0.55 * m.open) * w.z; tilt += vec3f(m.tilt.x, m.tilt.y, 0.0) * w.z; }
+    albedo *= stone / 0.2; n = normalize(n + tilt * 1.1);
     albedo = mix(albedo, vec3f(0.2, 0.24, 0.1), smoothstep(0.55, 0.7, fbm(in.world.xz * 0.6 + 9.0, 3)) * smoothstep(0.3, 0.9, n.y) * 0.6);
   }
-  if (tile == -26.0) { albedo *= 0.82 + 0.36 * vnoise(vec2f(in.world.y * 90.0, (in.world.x + in.world.z) * 60.0)); }
+  if (tile == -8.0) { albedo *= 0.84 + 0.2 * vnoise(in.uv * 60.0) + 0.14 * vnoise(in.uv * 17.0 + 5.0); }
+  if (hide && in.misc.z < 1.5) {
+    let q = vec3f(in.uv, in.own.x); let hair = hairOf(in.misc.x); let near = 1.0 - smoothstep(0.004, 0.02, max(fw.x, fw.y));
+    let across = normalize(cross(n, vec3f(0.3, 1.0, 0.2)));
+    if (in.misc.x < ${BARE} - 0.03) {
+      // Feathers and scales overlap in rows.
+      let row = q.xy * vec2f(46.0, 60.0); let cell = fract(row + vec2f(0.0, 0.5 * floor(row.x))) - 0.5;
+      albedo *= 1.0 - near * 0.35 * smoothstep(0.25, 0.5, length(cell * vec2f(1.0, 0.8)));
+    } else if (hair < 0.02) {
+      // Skin of the nose is pebbled. Hoof and horn are grained along their length.
+      let pebble = vnoise(q.xy * 260.0 + q.z * 190.0);
+      albedo *= 0.8 + 0.4 * pebble; n = normalize(n + across * near * (pebble - 0.5) * 0.6);
+    } else {
+      // Locks stand together, with darker hair between and at the roots. Old coats wear, fade and pick up dust low down.
+      let lock = fur.lock; let rooted = select(0.86, mix(0.55, 1.12, shellOf(in.down)), in.down >= 1.0);
+      albedo *= rooted * (1.0 + near * (0.55 * (lock - 0.5) + 0.35 * (fur.strand - 0.5)));
+      albedo *= 0.86 + 0.28 * vnoise(q.xy * 9.0 + q.z * 5.0);
+      let dust = smoothstep(0.42, 0.02, q.y) * vnoise(q.xy * 31.0 + q.z * 40.0) * (1.0 - u.air.w);
+      albedo = mix(albedo, vec3f(0.23, 0.18, 0.12), dust * 0.45);
+      n = normalize(n + across * near * ((lock - 0.5) * 0.5 + (fur.strand - 0.5) * 0.35));
+    }
+  }
   if (u.airX.w > 0.0 && !animal(in.misc.x) && tile != -26.0 && in.world.y > loadBilinear(waterTex, mapUv(in.world))) {
     // Snow settles on branches, stones and whatever leaves face up.
     let clump = vnoise(in.world.xz * 2.3 + in.world.y) * 0.5 + vnoise(in.world.xz * 11.0 + in.world.y * 7.0) * 0.5;
     let caught = select(smoothstep(0.25, 0.75, n.y), 0.35 + 0.65 * abs(n.y), leaf || blade);
     albedo = mix(albedo, vec3f(0.84, 0.87, 0.92), clamp(u.airX.w * 1.5 * caught - clump * 0.55, 0.0, 0.96));
   }
+  // Fire: grass and litter burn away from the tips down, leaves within reach of the flames char,
+  // and crowns above them turn brown in the heat.
+  var ember = vec3f(0.0);
+  if (u.fire.y > 0.5 && (tile > -25.0 || tile < -28.5) && !animal(tile) && tile != -9.0) {
+    let f = fireField(in.world.xz);
+    if (f.y > 0.05 && f.x < 1e5 && burns(f, in.world.xz)) {
+      let age = fireAge(f, in.world.xz); let lasts = u.fire.z;
+      if (age > 0.0) {
+        let h = in.world.y - loadBilinear(heightTex, mapUv(in.world));
+        let green = leaf || blade || tile == -2.0 || tile == -15.0;
+        let own = vnoise(in.world.xz * 7.0 + in.world.y * 9.0) * 0.6 + hash2(floor(in.world.xz * 26.0) + floor(in.world.y * 26.0) * 7.0) * 0.4;
+        let reach = f.w * 1.25;
+        let burnt = smoothstep(0.0, lasts * 0.7, age) * smoothstep(reach * 1.25, reach * 0.8, h);
+        // Grass goes whole. Bark only blackens.
+        if (green && own < burnt * select(0.82, 1.1, tile == -2.0 && h > 0.05)) { discard; }
+        albedo = mix(albedo, vec3f(0.018, 0.016, 0.015), burnt * select(0.8, 0.97, green));
+        // Scorch climbs to several times the flame length (Van Wagner 1973).
+        let scorch = smoothstep(lasts, lasts * 6.0, age) * smoothstep(reach * 5.0, reach * 2.5, h) * (1.0 - burnt);
+        if (green) { albedo = mix(albedo, vec3f(0.105, 0.062, 0.032) * (0.5 + 0.9 * own), scorch * 0.92); }
+        ember = vec3f(1.0, 0.22, 0.03) * smoothstep(0.12, 0.0, abs(own - burnt * 0.9)) * smoothstep(reach * 1.2, reach * 0.6, h) * exp(-age / (lasts * 1.6)) * smoothstep(0.0, 2.0, age) * 3.0 / pow(u.eyes.x, 0.6);
+      }
+    }
+  }
   let thin = tile == -2.0 || tile == -13.0 || tile == -14.0 || tile == -15.0 || blade;
   if (thin && !front) { n = -n; }
-  let shade = select(in.misc.z, 1.0, tile == -9.0);
+  let shade = select(min(in.misc.z, 1.0), 1.0, tile == -9.0);
   let v = normalize(u.eye.xyz - in.world);
   let soft = leaf || thin;
   let facing = dot(n, u.sun.xyz);
-  let ndl = select(max(facing, 0.0), clamp((facing + 0.45) / 1.45, 0.0, 1.0), soft);
+  let ndl = select(max(facing, 0.0), clamp((facing + 0.45) / 1.45, 0.0, 1.0), soft || tile == -31.0);
   // Under water, plants skip the sun's shadow map: fine coral and waving blades only
   // speckle it, and light scattered in the water softens real shadows there anyway.
   let wet = loadBilinear(waterTex, mapUv(in.world)) - in.world.y > 0.3;
   // A bias of 0.004 spans nearly 12 metres in the sun's depth range.
-  let foliage = blade || leaf || tile == -1.0 || tile == -4.0;
+  let foliage = blade || leaf || tile == -1.0 || tile == -4.0 || tile < -28.5;
   let bias = select(select(0.0015, 0.004, soft), 0.00012, foliage);
   let vis = select(shadowAt(in.world + n * select(0.1, 0.35, soft), bias), 1.0, wet) * in.misc.y;
   var col = albedo * (u.sunCol.rgb * ndl * vis * mix(0.5, 1.0, shade) + in.sky * (0.35 + 0.65 * shade));
@@ -1703,10 +1902,40 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
     let openness = 0.18 + 0.32 * shade;
     col += albedo * (in.sky + u.sunCol.rgb * 0.055) * openness * (1.0 - 0.45 * cut.vein);
   }
+  if ((leaf || blade || tile == -2.0 || tile == -15.0) ) {
+    // Sunlight passed from leaf to leaf reaches into the shade of a crown, yellower at each step.
+    col += albedo * vec3f(1.3, 1.25, 0.5) * u.sunCol.rgb * in.misc.y * max(u.sun.y, 0.0) * (0.05 + 0.13 * shade * shade);
+    // The waxy skin of a leaf mirrors the sky at a low angle, and the sun as a soft streak.
+    let mirror = 0.035 + 0.5 * pow(1.0 - abs(dot(n, v)), 5.0);
+    let wax = select(0.45, 1.0, blade) * (0.55 + 0.6 * u.air.w);
+    let bright = pow(max(dot(n, normalize(v + u.sun.xyz)), 0.0), mix(26.0, 90.0, u.air.w));
+    col += (in.sky * mirror * 0.55 + u.sunCol.rgb * vis * bright * 0.075 * (1.0 + 2.0 * u.air.w)) * wax * shade;
+  }
   if (soft) {
     // Light through a leaf from behind: the veins hold it back and show dark.
     let through = (pow(max(dot(-v, u.sun.xyz), 0.0), 3.0) * 0.6 + max(-facing, 0.0) * 0.25) * select(1.0, (1.0 - 0.55 * cut.vein) * select(1.0, 0.4, tile == -21.0), blade);
     col += albedo * vec3f(1.25, 1.3, 0.55) * u.sunCol.rgb * through * vis * shade;
+  }
+  if (hide) {
+    let edge = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+    let half = normalize(v + u.sun.xyz); let light = u.sunCol.rgb * vis; let hair = hairOf(in.misc.x);
+    if (in.misc.z > 1.5) {
+      // The lid comes down over a wet eye, which mirrors the sky.
+      if (in.own.x > 1.0 - 2.05 * fract(in.down)) { col = vec3f(0.05, 0.04, 0.034) * (in.sky + light * ndl); }
+      else { col = albedo * (in.sky + light * ndl) + in.sky * (0.04 + 0.5 * edge) + light * 2.5 * pow(max(dot(n, half), 0.0), 260.0); }
+    } else if (in.misc.x < ${BARE} - 0.03) {
+      col += (albedo * 0.5 + 0.02) * edge * shade * in.sky + light * ndl * 0.04 * pow(max(dot(n, half), 0.0), 26.0);
+    } else if (hair < 0.02) {
+      // Wet skin, polished horn.
+      col += in.sky * (0.03 + 0.25 * edge) * shade + light * ndl * 0.16 * pow(max(dot(n, half), 0.0), 42.0);
+    } else {
+      // A hair is a thin cylinder: it shines in a cone about its own length, and lets light through at the outline (Kajiya and Kay 1989).
+      let lie = furLie(in.uv.y).xy; let det = ux.x * uy.y - ux.y * uy.x; let way = (dpx * (lie.x * uy.y - lie.y * uy.x) + dpy * (lie.y * ux.x - lie.x * ux.y)) * sign(det);
+      let along = way / max(length(way), 1e-9); let th = dot(along, half);
+      let shine = pow(sqrt(max(1.0 - th * th, 0.0)), 60.0);
+      col += (albedo * 0.5 + 0.012) * shine * ndl * light * 0.28 * (1.0 - 0.5 * hair) * (1.0 + 2.0 * u.air.w);
+      col += (albedo * 0.7 + 0.015) * edge * shade * (in.sky * 0.9 + light * (0.25 + 1.3 * pow(max(dot(-v, u.sun.xyz), 0.0), 4.0)));
+    }
   }
   col *= mix(1.0, 0.75, u.air.w);
   // Under water: the light reaching a plant has come down through the sea.
@@ -1716,58 +1945,176 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
     let k = select(vec3f(0.9, 0.3, 0.22), SEA_K, u.sea.y > 0.5);
     col *= exp(-k * deep * mix(1.2, 1.0 / max(sunUnder().y, 0.3), 0.6)) * (1.0 + causticAt(in.world, deep) * 1.2);
   }
-  col += albedo * localLight(in.world, n);
+  col += albedo * (localLight(in.world, n) + fireLight(in.world, n)) + ember;
   if (tile == -9.0) { col += vec3f(1.0, 0.4, 0.1) * 0.8 * pow(max(1.0 - in.misc.z * 8.0, 0.0), 2.0); }
   return vec4f(col, 1.0);
 }
 
-// ---- Smoke and flames of a wildfire -----------------------------------------
-// Soft squares that face the eye, laid over the scene from far to near. what.x is the age
-// from 0 to 1, what.y a number of its own, what.z 0 for smoke and 1 for flame, what.w its strength.
-struct FOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) what: vec4f, @location(2) lit: vec3f, @location(3) world: vec3f };
-@vertex fn vsFire(@builtin(vertex_index) i: u32, @location(0) at: vec4f, @location(1) what: vec4f) -> FOut {
+// ---- Embers ------------------------------------------------------------------
+// Sparks carried up from the front (see wildfire.js), drawn as short streaks along their way.
+struct EOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) glow: f32 };
+@vertex fn vsEmber(@builtin(vertex_index) i: u32, @location(0) at: vec4f, @location(1) way: vec4f) -> EOut {
   var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
   let c = corners[i];
-  var o: FOut;
-  var world = at.xyz;
-  if (what.z > 0.5) {
-    // Flames stand up and lean with the wind.
-    let up = c.y * 0.5 + 0.5;
-    world += normalize(vec3f(u.right.x, 0.0, u.right.z)) * (c.x * 0.42 * at.w) + vec3f(0.0, (up * 1.15 - 0.15) * at.w, 0.0);
-    world += vec3f(u.windDir.x, 0.0, u.windDir.y) * (up * up * at.w * (0.2 + 0.9 * u.weather.z));
-  } else {
-    let a = what.y * 6.28 + what.x * 0.8; let s = sin(a); let k = cos(a);
-    let q = vec2f(c.x * k - c.y * s, c.x * s + c.y * k) * at.w;
-    world += u.right.xyz * q.x + u.up.xyz * q.y;
-  }
-  o.world = world; o.pos = u.viewProj * vec4f(world, 1.0); o.uv = c; o.what = what;
-  // Sunlight scatters forward through smoke, so it glows when the sun is behind it.
-  let toSun = max(dot(normalize(at.xyz - u.eye.xyz), u.sun.xyz), 0.0);
-  o.lit = u.sunCol.rgb * (0.12 + 0.35 * pow(toSun, 6.0)) * cloudShadow(at.xyz) * max(u.sun.y + 0.1, 0.0) * 1.4 + skyLight(vec3f(0.0, 1.0, 0.0)) * 0.55;
+  let far = distance(at.xyz, u.eye.xyz);
+  // Never thinner than about a pixel, and fainter instead.
+  let wide = max(at.w, far * u.right.w * 0.0014);
+  let along = way.xyz * 0.012;
+  let side = normalize(cross(along + vec3f(0.0, 1e-4, 0.0), at.xyz - u.eye.xyz)) * wide;
+  var o: EOut;
+  o.pos = u.viewProj * vec4f(at.xyz + side * c.x + (along + normalize(along + vec3f(0.0, 1e-5, 0.0)) * wide) * c.y, 1.0);
+  o.uv = c; o.glow = way.w * pow(at.w / wide, 1.4) * smoothstep(0.4, 1.5, far);
   return o;
 }
-@fragment fn fsFire(in: FOut) -> @location(0) vec4f {
-  let t = u.eye.w; let own = in.what.y * 61.0; let near = smoothstep(0.6, 3.0, distance(in.world, u.eye.xyz));
-  if (in.what.z > 0.5) {
-    let v = in.uv.y * 0.5 + 0.5;
-    // Heat pulls the noise upward; the edges tear and the tip breaks off.
-    let rise = vec2f(in.uv.x * 1.5 + own, v * 1.9 - t * 1.9 - own);
-    let warp = fbm(rise + vec2f(0.0, 7.0), 2) - 0.5;
-    let n = fbm(rise * vec2f(1.6, 1.1) + warp, 4);
-    let x = in.uv.x + warp * 1.3 * v;
-    let body = 1.0 - abs(x) / max(0.75 * (1.0 - v * 0.75), 0.05);
-    let f = clamp((body + (n - 0.62) * 2.1 * (0.35 + v)) * 1.3, 0.0, 1.0) * smoothstep(0.0, 0.2, v - 0.16 * in.uv.x * in.uv.x) * smoothstep(1.0, 0.75, v);
-    let heat = f * (1.0 - 0.45 * v);
-    let col = vec3f(1.0, 0.24, 0.03) * f * 1.5 + vec3f(1.0, 0.5, 0.12) * pow(heat, 2.5) * 3.2;
-    return vec4f(col * in.what.w * near / pow(u.eyes.x, 0.6), f * 0.25 * near);
+@fragment fn fsEmber(in: EOut) -> @location(0) vec4f {
+  let a = clamp(1.0 - dot(in.uv, in.uv), 0.0, 1.0);
+  return vec4f(vec3f(1.0, 0.34, 0.06) * (a * a * in.glow * 26.0 / pow(u.eyes.x, 0.5)), 0.0);
+}
+`;
+
+// ---- Flames and smoke of a wildfire -------------------------------------------
+// Both are volumes, marched from the eye. Flames fill a layer over the ground where the front
+// is now; noise that climbs through the layer tears it into tongues. The result is laid over
+// the scene in the last pass.
+export const VEIL = COMMON + SKY_READ + MAPS + FIRE_READ + SMOKE_READ + FULLSCREEN + /* wgsl */ `
+@group(0) @binding(15) var depthTex: texture_depth_2d;
+@group(0) @binding(16) var shapeTex: texture_3d<f32>;
+@group(0) @binding(17) var fineTex: texture_3d<f32>;
+fn dither(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
+// Light a flame gives off for how hot it is there, 0 to 1: deep red, orange, then yellow.
+fn flameColour(h: f32) -> vec3f { return vec3f(1.0, 0.16, 0.012) * smoothstep(0.0, 0.3, h) * 1.3 + vec3f(1.0, 0.38, 0.04) * h * h * 2.0 + vec3f(1.0, 0.7, 0.2) * pow(h, 6.0) * 1.4; }
+// away is how far in metres the nearest flaming ground may be, so the march can stride over the rest.
+struct Flame { dense: f32, heat: f32, tall: f32, away: f32 };
+fn flameAt(p: vec3f, ground: f32) -> Flame {
+  var o: Flame;
+  let h = p.y - ground;
+  // Flames lean with the wind: look up what burns at the foot of this one.
+  let t = u.eye.w;
+  // Air drawn in from the sides folds them over as they rise.
+  let fold = textureSampleLevel(shapeTex, smp, vec3f(p.x, h * 0.55 - t * 1.9, p.z) / 7.0, 0.0).gba - 0.45;
+  let root = p.xz - u.front.yz * h * 0.7 + fold.xz * min(h, 3.0) * 0.75;
+  let f = fireField(root);
+  if (f.y < 0.18 || f.x > 1e5) { o.away = 1.0; return o; }
+  let age = fireAge(f, root);
+  let lasts = u.fire.z;
+  o.away = max(-0.5 - age, age - lasts * 2.2) * f.z * 0.5;
+  if (age < -0.5 || age > lasts * 2.2 || !burns(f, root)) { return o; }
+  // How strongly each spot burns: quickly up, slowly out, with bright and weak stretches along the front.
+  let along = vnoise(root * 0.16 + vec2f(t * 0.05, 0.0)) * 0.7 + vnoise(root * 0.7 + vec2f(0.0, t * 0.6)) * 0.5;
+  let power = smoothstep(-0.5, 1.5, age) * exp(-max(age - 1.0, 0.0) / (lasts * 0.42)) * (0.12 + 1.5 * along * along);
+  // Every metre or so of the front flares and sinks on its own.
+  let flare = vnoise(root * 1.15 + vec2f(t * 0.35, -t * 0.8)) * 0.65 + vnoise(root * 2.9 + vec2f(-t * 1.6, t * 0.9)) * 0.35;
+  let tall = f.w * power * (0.3 + 2.5 * flare * flare) + 0.1;
+  o.tall = tall; o.away = 0.0;
+  if (h > tall * 1.7) { return o; }
+  // Tongues: noise stretched upward, rising faster than a run and folding over itself.
+  let rise = 2.4 + 1.1 * sqrt(tall);
+  let q = vec3f(p.x - u.front.y * h * 0.4, h, p.z - u.front.z * h * 0.4);
+  let w = q + fold * (0.6 + 0.8 * min(h, 3.0));
+  let scale = 0.62 / (0.7 + 0.18 * tall);
+  let n1 = textureSampleLevel(shapeTex, smp, vec3f(w.x, w.y * 0.46 - t * rise * 0.46, w.z) * scale * 0.3, 0.0).r;
+  let n2 = textureSampleLevel(fineTex, smp, vec3f(w.x, w.y * 0.6 - t * rise * 0.6, w.z) * scale * 0.62 + 0.3, 0.0).r;
+  let up = h / tall;
+  let body = 0.9 - up * 0.85 + (n1 - 0.58) * (2.4 + 1.6 * up) + (n2 - 0.42) * (1.1 + 1.1 * up);
+  o.heat = clamp(0.72 - 0.42 * up + (n1 - 0.55) * 1.7 + (n2 - 0.4) * 1.9 - 0.16, 0.1, 1.0);
+  o.dense = smoothstep(0.42, 0.95, body) * smoothstep(-0.05, 0.1, h) * (1.0 - 0.6 * smoothstep(0.3, 1.4, up)) * smoothstep(0.08, 0.6, tall);
+  return o;
+}
+@fragment fn fs(in: VOut) -> @location(0) vec4f {
+  let size = vec2f(textureDimensions(depthTex));
+  let px = vec2i(clamp(vec2f(in.uv.x * 0.5 + 0.5, 0.5 - in.uv.y * 0.5) * size, vec2f(0.0), size - 1.0));
+  let d = textureLoad(depthTex, px, 0);
+  let ro = u.eye.xyz;
+  let ray = u.fwd.xyz + u.right.xyz * (in.uv.x * u.right.w * u.up.w) + u.up.xyz * (in.uv.y * u.right.w);
+  let stretch = length(ray); let rd = ray / stretch;
+  var tScene = 1e6;
+  if (d < 1.0) { tScene = u.post.z * u.post.w / (u.post.w - d * (u.post.w - u.post.z)) * stretch; }
+  let jit = fract(dither(in.pos.xy) + fract(u.eye.w * 7.13));
+  let shy = pow(u.eyes.x, 0.6);
+
+  // Flames.
+  var glow = vec3f(0.0); var see = 1.0; var tFlame = 1e6;
+  if (u.front.w > 0.5) {
+    let end = min(tScene, 700.0);
+    var t = 0.25 + 0.15 * jit;
+    for (var i = 0; i < 160; i++) {
+      if (t >= end || see < 0.03) { break; }
+      let p = ro + rd * t;
+      let least = 0.045 + t * 0.0055;
+      let far = fireFar(p.xz) - 26.0;
+      if (far > least) { t += far; continue; }
+      let ground = loadBilinear(heightTex, mapUv(p));
+      let h = p.y - ground;
+      if (h > 16.0) { if (rd.y > 0.35) { break; } t += max(least, (h - 16.0) * 0.8); continue; }
+      let f = flameAt(p, ground);
+      // Bigger steps through the empty air above short flames.
+      var seg = least * (0.85 + 0.3 * jit);
+      if (f.dense <= 0.0) { seg = max(seg, max(min((h - max(f.tall, 0.5) * 1.7) * 0.6, 2.0), min(f.away, 6.0))); }
+      if (f.dense > 0.01) {
+        let thick = 1.0 - exp(-f.dense * seg * 3.2);
+        glow += see * flameColour(f.heat) * thick * 1.25;
+        see *= 1.0 - thick * 0.85;
+        tFlame = min(tFlame, t);
+      }
+      t += seg;
+    }
+    glow /= shy;
   }
-  let r = length(in.uv);
-  let swirl = fbm(in.uv * 1.6 + vec2f(own, own * 1.7) + vec2f(0.0, -t * 0.05), 4);
-  let a = clamp((1.0 - r) * 1.7 + (swirl - 0.5) * 2.2 - 0.25, 0.0, 1.0) * smoothstep(1.0, 0.7, r) * in.what.w * near;
-  // Fresh smoke is brown and lit from below; it greys and pales as it thins.
-  let tone = mix(vec3f(0.2, 0.165, 0.14), vec3f(0.42, 0.41, 0.41), smoothstep(0.0, 0.5, in.what.x)) * (0.65 + 0.7 * swirl);
-  let glow = vec3f(1.0, 0.27, 0.05) * 0.55 * pow(1.0 - in.what.x, 14.0) / pow(u.eyes.x, 0.6);
-  return vec4f((tone * in.lit * 1.5 + glow) * a, a);
+
+  // Smoke, with the flames showing through it where they stand.
+  var col = vec3f(0.0); var keep = 1.0;
+  if (u.smokeY.z > 0.5) {
+    let lo = vec3f(u.smoke.x - u.smoke.z * 0.5, u.smokeY.x - 5.0, u.smoke.y - u.smoke.z * 0.5);
+    let hi = vec3f(u.smoke.x + u.smoke.z * 0.5, u.smokeY.y + u.smoke.w, u.smoke.y + u.smoke.z * 0.5);
+    let inv = 1.0 / (rd + vec3f(1e-5));
+    let a = (lo - ro) * inv; let b = (hi - ro) * inv;
+    let t0 = max(max(max(min(a.x, b.x), min(a.y, b.y)), min(a.z, b.z)), 0.0);
+    let t1 = min(min(min(max(a.x, b.x), max(a.y, b.y)), max(a.z, b.z)), tScene);
+    if (t1 > t0) {
+      const STEPS = 44;
+      let sky = skyLight(vec3f(0.0, 1.0, 0.0)) * 0.85;
+      let mu = dot(rd, u.sun.xyz);
+      let g = 0.55;
+      let lobe = 0.55 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5) + 0.55;
+      let sun = u.sunCol.rgb * lobe * 0.42 * smoothstep(-0.02, 0.06, u.sun.y);
+      let drift = vec3f(u.airflow.x, 0.0, u.airflow.y);
+      var flamed = tFlame >= 1e6;
+      for (var i = 0; i < STEPS; i++) {
+        let x = (f32(i) + jit) / f32(STEPS);
+        // Steps shorter near the eye.
+        let t = t0 + (t1 - t0) * x * (0.4 + 0.6 * x);
+        let seg = (t1 - t0) * (0.4 + 1.2 * x) / f32(STEPS);
+        if (!flamed && t > tFlame) { col += keep * glow; keep *= see; flamed = true; }
+        let p = ro + rd * t;
+        let ground = loadBilinear(heightTex, mapUv(p));
+        let raw = smokeAt(p, ground);
+        if (raw.x < 0.004) { continue; }
+        // Billows: rounded cells wear the edges away, finer ones where it is close and thin.
+        let q = p - drift * 0.9 - vec3f(0.0, u.eye.w * 2.6, 0.0);
+        let big = textureSampleLevel(shapeTex, smp, q / 130.0, 0.0);
+        let small = textureSampleLevel(fineTex, smp, (q + (big.gba - 0.5) * 9.0) / 21.0, 0.0);
+        let body = big.g * 0.7 + big.b * 0.32 + small.r * 0.18 + small.g * 0.06;
+        let dense = raw.x * 1.9 * smoothstep(0.66 - 0.4 * min(raw.x, 1.0), 0.86 - 0.36 * min(raw.x, 1.0), body) * smoothstep(0.0, 9.0, t);
+        if (dense <= 0.0) { continue; }
+        // How much smoke stands between here and the sun.
+        var shade = 0.0;
+        for (var k = 1; k <= 4; k++) { let r = f32(k * k) * 9.0; let at = p + u.sun.xyz * r; shade += smokeAt(at, ground).x * f32(2 * k - 1) * 9.0; }
+        // Each billow has a lit side and a dark one: is the smoke thicker a little way toward the sun?
+        let ahead = textureSampleLevel(shapeTex, smp, (q + u.sun.xyz * 16.0) / 130.0, 0.0);
+        let lit = clamp(0.5 + 2.6 * (big.g * 0.7 + big.b * 0.32 - ahead.g * 0.7 - ahead.b * 0.32), 0.12, 1.0);
+        let light = sun * (exp(-shade * 0.011) * 0.72 + exp(-shade * 0.002) * 0.2) * (0.35 + 1.25 * lit) + sky * (0.3 + 0.35 * lit + 0.45 * exp(-raw.x * 1.4));
+        // Fresh smoke is brown, old smoke grey. Low down the fire lights it from beneath.
+        let tone = mix(vec3f(0.66, 0.65, 0.66), vec3f(0.36, 0.29, 0.24), clamp(raw.y * 0.5, 0.0, 0.8));
+        let under = vec3f(1.0, 0.3, 0.05) * min(raw.y, 1.2) * exp(-max(p.y - ground, 0.0) / 10.0 - fireFar(p.xz) / 14.0) * mix(0.3, 0.16, smoothstep(-0.05, 0.25, u.sun.y)) / u.eyes.x;
+        let hide = 1.0 - exp(-dense * seg * 0.045);
+        col += keep * hide * (tone * light + under * u.front.w);
+        keep *= 1.0 - hide;
+        if (keep < 0.015) { break; }
+      }
+      if (!flamed) { col += keep * glow; keep *= see; }
+    } else { col = glow; keep = see; }
+  } else { col = glow; keep = see; }
+  return vec4f(col, 1.0 - keep);
 }
 `;
 
@@ -1775,6 +2122,7 @@ struct FOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1
 // Air in front of things: single scattering marched from the eye, shaded by the cloud
 // shadow map and the sun's shadow map, which is what makes sun shafts.
 export const POST = COMMON + STARS + SKY_READ + MAPS + CLOUDS + AURORA_WGSL + FULLSCREEN + /* wgsl */ `
+override linear: bool = false;
 @group(0) @binding(14) var hdrTex: texture_2d<f32>;
 @group(0) @binding(15) var depthTex: texture_depth_2d;
 @group(0) @binding(19) var veilTex: texture_2d<f32>;
@@ -2077,6 +2425,10 @@ fn nightSky(rd: vec3f) -> vec3f {
     // The sun's disc.
     if (u.air.x > 0.0) { col += u.sunCol.rgb * smoothstep(0.99996, 0.99999, mu) * 900.0; }
     else { col += vec3f(6.4) * smoothstep(0.99996, 0.99999, mu) * 900.0; }
+    if (u.sun2.w > 0.0) {
+      let off = length(rd - u.sun2.xyz); let r = u.sun2.w;
+      col += u.sun2Col.rgb * (smoothstep(r * 1.15, r * 0.85, off) + 0.0016 * r / (off + r) * exp(-off * 9.0));
+    }
   } else {
     col = hdr * airKeep(airDepth(ro, rd, tScene)) + air.lit + air.amb * ambient * 0.5;
   }
@@ -2144,7 +2496,7 @@ fn nightSky(rd: vec3f) -> vec3f {
   }
 
   // ---- Smoke and flames ----
-  let veil = textureLoad(veilTex, px, 0);
+  let veil = textureSampleLevel(veilTex, smp, vec2f(in.uv.x * 0.5 + 0.5, 0.5 - in.uv.y * 0.5), 0.0);
   col = col * (1.0 - veil.a) + veil.rgb;
 
   // ---- Lightning ----
@@ -2179,6 +2531,8 @@ fn nightSky(rd: vec3f) -> vec3f {
   if (u.weather.y > 0.01) { col += (ambient * 0.35 + vec3f(0.02)) * rainStreaks(in.uv) * 0.5 * (1.0 - u.airG.w); }
   if (u.weather.y * u.airG.w > 0.01) { col = mix(col, (ambient * 0.9 + u.sunCol.rgb * 0.1) * 1.15, min(snowFlakes(ro, rd, tScene), 1.0) * 0.85); }
 
+  // The web's lens (web.js) takes the light itself and makes the picture from it.
+  if (linear) { return vec4f(min(col, vec3f(6e4)), 1.0); }
   let out = tonemap(col) + vec3f((jit - 0.5) / 255.0);
   return vec4f(out, 1.0);
 }

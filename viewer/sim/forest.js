@@ -8,7 +8,7 @@
 // No drawing here: tests and the command line run it too.
 
 /** Indexes match PLANT_KINDS in src/core/plants.ts. */
-export const DEAD = 6;
+export const DEAD = 6, LOG = 48, STUMP = 49, SAPLING = 51;
 export const TREES = [
   // height m, years to grow most of it, greatest age, leaf area m2, shade tolerant, coldest month C, mean C low and high, wetness wanted, share that survives a ground fire when grown
   { name: 'broadleaf', tall: 18, slow: 55, age: 350, leaf: 170, tolerant: true, frost: -14, low: 3, high: 26, wet: [1.35, 2.0], bark: 0.45, tinder: 0.7 },
@@ -18,6 +18,15 @@ export const TREES = [
   { name: 'flat-top', tall: 9, slow: 35, age: 130, leaf: 90, tolerant: false, frost: 8, low: 16, high: 36, wet: [0.65, 1.1], bark: 0.92, tinder: 0.7 },
   { name: 'birch', tall: 16, slow: 22, age: 110, leaf: 75, tolerant: false, frost: -50, low: -8, high: 16, wet: [0.85, 1.5], bark: 0.15, tinder: 0.9 },
 ];
+/**
+ * Share of a fallen trunk's wood lost in a year. Rot doubles in speed for every 10 C and slows
+ * where wood is dry or waterlogged. Logs in cool temperate forest lose about 3% a year, in the
+ * wet tropics ten times that in small wood (Harmon and others 1986, Mackensen and others 2003).
+ */
+export const rotRate = (celsius, damp) => (celsius < -8 ? 0.002 : 0.031 * 2 ** ((Math.min(celsius, 32) - 10) / 10)) * (0.35 + 0.65 * ramp(0.1, 0.5, damp)) * (1 - 0.5 * ramp(0.85, 1, damp));
+/** How far gone a log looks, from the share of its wood left: 0 sound, 1 mossy, 2 a red mound. */
+export const rotStage = (left) => (left > 0.74 ? 0 : left > 0.34 ? 1 : 2);
+const GONE = 0.09, LOG_M = 8, SAPLING_M = 2.4;
 const LIGHT_CELL = 8, TIERS = 8, TIER_M = 3.5, FIRE_CELL = 16, PER_CELL = 4;
 
 const ramp = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -126,10 +135,26 @@ export function makeForest(land, climate, plants, seed) {
   }
   canopy();
 
+  // Fallen trunks and the stumps they leave: place, direction, size against the log model, and the share of wood left.
+  const logs = [];
+  const fall = (p, left = 1) => {
+    const grown = T.size[p] * T.full[p], tall = (TREES[T.was[p]] ?? TREES[0]).tall * grown;
+    if (tall < 4) return;
+    const turn = Math.floor(rnd() * 256), a = (turn / 255) * 6.283, reach = Math.min(1.7, (tall * 0.72) / LOG_M), away = reach * LOG_M * 0.5 + 0.4;
+    const x = T.x[p] + Math.cos(a) * away, z = T.z[p] - Math.sin(a) * away, edge = sizeM / 2 - 2 * cellM;
+    if (Math.abs(x) < edge && Math.abs(z) < edge && !land.wet[under(x, z)]) logs.push({ x, y: heightAt(x, z), z, scale: reach, turn, kind: LOG, left, tint: Math.floor(rnd() * 256) });
+    logs.push({ x: T.x[p], y: T.y[p], z: T.z[p], scale: 0.55 + 0.65 * grown, turn, kind: STUMP, left, tint: Math.floor(rnd() * 256) });
+  };
+  // A forest that has stood a while already has its share of dead wood, at every stage.
+  for (let p = 0; p < count; p++) if (T.kind[p] !== DEAD && T.size[p] > 0.5 && rnd() < 0.09) { T.was[p] = T.kind[p]; const x = T.x[p], z = T.z[p]; T.x[p] += 5 * (rnd() - 0.5); T.z[p] += 5 * (rnd() - 0.5); T.y[p] = heightAt(T.x[p], T.z[p]); fall(p, Math.exp(-3 * rnd())); T.x[p] = x; T.z[p] = z; T.y[p] = heightAt(x, z); }
+  function rot(dt, warming) {
+    for (let i = logs.length - 1; i >= 0; i--) { const l = logs[i], c = lit(l.x, l.z); l.left *= Math.exp(-dt * rotRate(mild[c] + warming, damp[c])); if (l.left < GONE) { logs[i] = logs[logs.length - 1]; logs.pop(); } }
+  }
+
   let soil = 1;
   /** Passes dt years. year is this year's rain against the usual, warming is in C. */
   function step(dt, warming = 0, year = 1) {
-    canopy();
+    canopy(); rot(dt, warming);
     // Deep soil evens out one dry year.
     soil += (year - soil) * (1 - Math.exp(-dt / 4));
     const fit = new Float32Array(cells * TREES.length), room4 = new Float32Array(cells);
@@ -147,7 +172,7 @@ export function makeForest(land, climate, plants, seed) {
       T.age[p] += dt;
       if (kind === DEAD) {
         // A dead trunk stands for a decade or two, then falls.
-        if (rnd() < 1 - Math.exp(-dt / 14)) { remove(p); p--; }
+        if (rnd() < 1 - Math.exp(-dt / 14)) { fall(p, 0.85); remove(p); p--; }
         continue;
       }
       const t = TREES[kind], s = T.size[p], good = fit[c * TREES.length + kind];
@@ -164,7 +189,7 @@ export function makeForest(land, climate, plants, seed) {
       if (T.age[p] > t.age) risk += 0.1;
       if (rnd() < 1 - Math.exp(-risk * dt)) {
         died++;
-        if (s > 0.55 && rnd() < 0.3) { T.kind[p] = DEAD; T.age[p] = 0; } else { remove(p); p--; }
+        if (s > 0.55 && rnd() < 0.5) { T.was[p] = kind; T.kind[p] = DEAD; T.age[p] = 0; } else { fall(p); remove(p); p--; }
       }
     }
     // Seedlings: from trees near by, and a few seeds carried in by wind and birds from far off.
@@ -245,6 +270,8 @@ export function makeForest(land, climate, plants, seed) {
     const hot = new Uint8Array(fside * fside);
     for (const c of list) { hot[c] = 1; since[c] = 0; }
     let lost = 0;
+    // Dry rotten wood burns through. Sound logs char.
+    for (let i = logs.length - 1; i >= 0; i--) { const l = logs[i], c = Math.min(fside - 1, Math.max(0, Math.floor((0.5 - l.z / sizeM) * fside))) * fside + Math.min(fside - 1, Math.max(0, Math.floor((l.x / sizeM + 0.5) * fside))); if (hot[c] && rnd() < 1.15 - l.left) { logs[i] = logs[logs.length - 1]; logs.pop(); } }
     for (let p = 0; p < count; p++) {
       const c = Math.min(fside - 1, Math.max(0, Math.floor((0.5 - T.z[p] / sizeM) * fside))) * fside + Math.min(fside - 1, Math.max(0, Math.floor((T.x[p] / sizeM + 0.5) * fside)));
       if (!hot[c]) continue;
@@ -253,30 +280,34 @@ export function makeForest(land, climate, plants, seed) {
       // Thick bark and a high crown get a grown tree through. Saplings burn.
       if (rnd() < t.bark * ramp(0.12, 0.6, s) * (1 - 0.35 * (1 - Math.exp(-0.5 * shade[c])))) continue;
       lost++;
-      if (s > 0.3) { T.kind[p] = DEAD; T.age[p] = 0; } else { remove(p); p--; }
+      if (s > 0.3) { T.was[p] = T.kind[p]; T.kind[p] = DEAD; T.age[p] = 0; } else { remove(p); p--; }
     }
     return lost;
   }
 
   const forest = {
-    T, get count() { return count; }, rest, side, fside, since, shade, open, step, ignite, burn, tinder, canopy, wetAt,
+    T, get count() { return count; }, rest, logs, side, fside, since, shade, open, step, ignite, burn, tinder, canopy, wetAt,
     /** Counts by kind, leaf area per ground area, and mean height of the trees that make the canopy. */
     measure() {
       const byKind = new Array(TREES.length + 1).fill(0);
       let tallest = 0, leaf = 0, land8 = 0;
       for (let p = 0; p < count; p++) { byKind[T.kind[p]]++; if (T.kind[p] !== DEAD) tallest = Math.max(tallest, T.size[p] * T.full[p] * TREES[T.kind[p]].tall); }
       for (let c = 0; c < cells; c++) if (rootable[c] > 0) { land8++; leaf += leaves[c * TIERS]; }
-      return { trees: count - byKind[DEAD], byKind, leafArea: land8 ? leaf / land8 : 0, tallestM: tallest };
+      return { trees: count - byKind[DEAD], logs: logs.filter((l) => l.kind === LOG).length, byKind, leafArea: land8 ? leaf / land8 : 0, tallestM: tallest };
     },
     /** The baked format again: place (x, y, z, scale) and look (kind, variant, turn, tint), with the plants that are not trees. */
     plants() {
-      const total = rest.length + count, place = new Float32Array(total * 4), look = new Uint8Array(total * 4);
+      const total = rest.length + count + logs.length, place = new Float32Array(total * 4), look = new Uint8Array(total * 4);
       let o = 0;
       for (const p of rest) { place.set(plants.place.subarray(p * 4, p * 4 + 4), o * 4); look.set(plants.look.subarray(p * 4, p * 4 + 4), o * 4); o++; }
       for (let p = 0; p < count; p++, o++) {
         place[o * 4] = T.x[p]; place[o * 4 + 1] = T.y[p]; place[o * 4 + 2] = T.z[p]; place[o * 4 + 3] = T.size[p] * T.full[p];
-        const l = T.look[p]; look[o * 4] = T.kind[p]; look[o * 4 + 1] = l & 3; look[o * 4 + 2] = (l >>> 8) & 255; look[o * 4 + 3] = (l >>> 16) & 255;
+        const l = T.look[p], kind = T.kind[p], tall = kind === DEAD ? 99 : T.size[p] * T.full[p] * TREES[kind].tall;
+        look[o * 4] = kind; look[o * 4 + 1] = l & 3; look[o * 4 + 2] = (l >>> 8) & 255; look[o * 4 + 3] = (l >>> 16) & 255;
+        // Young trees have a form of their own, not a small copy of the old one's.
+        if (tall < SAPLING_M && kind !== 3) { look[o * 4] = SAPLING; look[o * 4 + 1] = kind === 1 ? 1 : kind === 2 ? 2 : 0; place[o * 4 + 3] = tall; }
       }
+      for (const l of logs) { place.set([l.x, l.y - (l.kind === LOG ? 0.03 : 0), l.z, l.scale], o * 4); look.set([l.kind, rotStage(l.left), l.turn, l.tint], o * 4); o++; }
       return { place, look, count: total };
     },
   };

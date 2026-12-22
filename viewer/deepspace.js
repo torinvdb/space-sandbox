@@ -1,6 +1,6 @@
 // Draws comets, belts and black holes in the star system view.
 import { BELT, DUST, GAS, HOLE } from './deepspace-shaders.js';
-import { AU_KM, G } from './sim/orbit.js';
+import { AU_KM, G, centreLight } from './sim/orbit.js';
 import { DAYS, KM_S, beltBodies, dustTail, iceActivity, starMu } from './sim/smallbodies.js';
 
 const GRAINS = 4500, MAX_COMETS = 8;
@@ -61,7 +61,7 @@ export async function createDeepSpace(device, { compile, cameraLayout, cameraBin
 
   /** One comet's tails at its state. Returns how many grains were written. */
   function layComet(slot, at, vel, rel, seed, dustToGas, nucleusKm, pixelAngle, first) {
-    const r = len(at), L = system.star.luminosity, mu = starMu(system);
+    const r = len(at), L = centreLight(system), mu = starMu(system);
     const activity = iceActivity(r, L);
     const size = Math.sqrt(nucleusKm / 5);
     // Sunlight at the comet, softened as for the planets so far comets still show.
@@ -113,7 +113,7 @@ export async function createDeepSpace(device, { compile, cameraLayout, cameraBin
    */
   function update({ sim, rel, pixelAngle, time, hole }) {
     frame = { comets: 0, grains: 0, hole: false, belts: [] };
-    const star = sim.bodies[0];
+    const star = sim.anchor('star');
     for (const c of (system.comets ?? []).slice(0, MAX_COMETS)) {
       const b = sim.bodies[sim.index.get(c.id)];
       const at = b.pos.map((v, k) => v - star.pos[k]), vel = b.vel.map((v, k) => v - star.vel[k]);
@@ -153,7 +153,7 @@ export async function createDeepSpace(device, { compile, cameraLayout, cameraBin
 
 /** The numbers shown for a comet: distance, speed, activity and tail. */
 export function cometFacts(comet, system, sim) {
-  const b = sim.bodies[sim.index.get(comet.id)], star = sim.bodies[0];
+  const b = sim.bodies[sim.index.get(comet.id)], star = sim.anchor('star');
   const r = len(b.pos.map((v, k) => v - star.pos[k]));
-  return { r, speed: len(b.vel.map((v, k) => v - star.vel[k])) * KM_S, activity: iceActivity(r, system.star.luminosity), periodDays: 2 * Math.PI * Math.sqrt(comet.orbit.a ** 3 / (G * sim.bodies[0].mass)) * DAYS };
+  return { r, speed: len(b.vel.map((v, k) => v - star.vel[k])) * KM_S, activity: iceActivity(r, centreLight(system)), periodDays: 2 * Math.PI * Math.sqrt(comet.orbit.a ** 3 / (G * star.mass)) * DAYS };
 }

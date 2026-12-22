@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>space-sandbox</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #dfe4ee; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  #panel { position: fixed; top: 12px; left: 12px; width: 230px; padding: 12px 14px; }
+  #panel h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
+  label { display: block; margin: 8px 0 2px; font-size: 12px; }
+  input[type=range] { width: 100%; }
+  #note { position: fixed; bottom: 12px; left: 12px; font-size: 12px; color: #8b94a8; }
+  #error { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: 40px; text-align: center; font-size: 16px; }
+</style>
+<link rel="stylesheet" href="hud.css">
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="panel">
+  <h1><a class="studio-link" href="./" title="Back to the studio">Studio</a> / Deep space</h1>
+  <label for="zoom">Distance: <output id="scale"></output></label><input id="zoom" type="range" min="0.5" max="8.95" step="0.005">
+  <button id="fly" type="button">Fly out</button>
+</div>
+<div id="note">Drag to turn. Scroll to move from the nearest stars to the far galaxies.</div>
+<div id="error"></div>
+<script type="module" src="cosmos.js"></script>
+</body>
+</html>

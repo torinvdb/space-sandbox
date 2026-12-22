@@ -42,8 +42,8 @@ function publish(plants) {
   if (A) {
     const half = info.sizeM / 2, inside = [];
     for (let p = 0; p < n; p++) if (Math.abs(A.x[p]) < half && Math.abs(A.z[p]) < half) inside.push(p);
-    const herd = new Float32Array(inside.length * 7);
-    inside.forEach((p, i) => herd.set([A.id[p], A.kind[p], A.x[p], A.z[p], A.age[p], A.coat[p], A.bulk[p]], i * 7));
+    const herd = new Float32Array(inside.length * 9);
+    inside.forEach((p, i) => herd.set([A.id[p], A.kind[p], A.x[p], A.z[p], A.age[p], A.coat[p], A.bulk[p], A.pack[p], A.store[p]], i * 9));
     message.herd = herd; give.push(herd.buffer);
   }
   if (world.fire) message.fire = { began: world.fire.began, when: world.fire.when.slice() };
@@ -96,5 +96,6 @@ onmessage = async ({ data }) => {
   } else if (data.type === 'pace') { pace = data.pace; owed = 0; force = force || !pace; }
   else if (data.type === 'warming') { world.warming = data.value; world.wildlife?.survey(false); }
   else if (data.type === 'fire') { const lit = world.ignite(data.x, data.z, Math.max(world.dryness(), 0.75)); postMessage({ type: 'lit', lit }); force = true; }
+  else if (data.type === 'kill') world?.wildlife?.take(data.id, data.pack);
   else if (data.type === 'phase' && world) { world.day += daysTo(data.value); force = true; }
 };

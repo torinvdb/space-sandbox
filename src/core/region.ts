@@ -8,7 +8,8 @@
 //
 //   1. lays fractal relief over the globe's own slope, and any volcano
 //   2. lets rain carve valleys (the same river erosion as the globe), through
-//      hard and soft beds of rock in canyon country
+//      hard and soft beds of rock in canyon country, and storms cut
+//      gullies into the slopes between them                      rills.ts
 //   3. grinds valleys into troughs where ice has flowed          glacier.ts
 //   4. grows dunes from loose sand                               dunes.ts
 //   5. cuts river beds that meander on flat ground, fills lakes
@@ -22,6 +23,7 @@ import { cellOfDirection } from './cubesphere.ts';
 import { DUNE_CELL_M, DUNE_SIDE, duneField } from './dunes.ts';
 import { flood } from './erosion.ts';
 import { grindTroughs } from './glacier.ts';
+import { growIce } from './ice.ts';
 import type { Globe } from './globe.ts';
 import { makeGrid, type Grid } from './grid.ts';
 import { hash3 } from './hash.ts';
@@ -29,8 +31,9 @@ import { volcanoCrater, volcanoOf, volcanoSlope, type Volcano } from './landform
 import { meander, type Course } from './meander.ts';
 import { fbm, ridged, smoothstep } from './noise.ts';
 import { scatterPlants, type Plants } from './plants.ts';
+import { cutRills, washiness } from './rills.ts';
 
-export const COVERS = ['water', 'sand', 'grass', 'forest floor', 'dry earth', 'rock', 'scree', 'snow', 'mud', 'gravel', 'salt', 'ash', 'lava rock'] as const;
+export const COVERS = ['water', 'sand', 'grass', 'forest floor', 'dry earth', 'rock', 'scree', 'snow', 'mud', 'gravel', 'salt', 'ash', 'lava rock', 'ice'] as const;
 
 export interface RegionOptions {
   /** Unit direction of the patch centre on the globe. */
@@ -313,7 +316,8 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
         // Smooth minimum, so the valley side meets the hills without a crease.
         const soft = final ? 0.6 : 14;
         const gap = Math.max(0, soft - Math.abs(h[t] - ground)) / soft;
-        const joined = Math.min(h[t], ground) - gap * gap * soft * 0.25;
+        // The rounding fades out toward the end of the cut's reach, or it would stop there in a step.
+        const joined = Math.min(h[t], ground) - gap * gap * soft * 0.25 * (final ? 1 : 1 - smoothstep(reachM - 140, reachM, dist));
         if (joined < h[t]) h[t] = dist <= half ? Math.min(joined, ground) : joined;
         if (final && dist <= half && !(level[t] <= lv - 0.25)) level[t] = lv - 0.25;
       }
@@ -350,7 +354,10 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
         for (let q = -40; q < 0; q++) { lx.push(sx + ux * n * q * 0.05); ly.push(sy + uy * n * q * 0.05); }
         lx.push(...xs); ly.push(...ys);
         for (let q = 1; q <= 16; q++) { lx.push(tx + ux * n * q * 0.05); ly.push(ty + uy * n * q * 0.05); }
-        const wide = meander(lx, ly, w, free, (x, y) => (alongX ? y > margin && y < n - margin : x > margin && x < n - margin), seed + 96);
+        // Its limits wander too, so a bend that reaches them does not run along a ruled line.
+        const room = (along: number, side: number) => margin * (1.6 + 2.4 * fbm(seed + 97, along / (w * 5), side, 0.5, 2));
+        const inside = (along: number, across: number) => across > room(along, 0.5) && across < n - room(along, 9.5);
+        const wide = meander(lx, ly, w, free, (x, y) => (alongX ? inside(x, y) : inside(y, x)), seed + 96);
         const went = (q: number) => { const a = alongX ? wide.x[q] : wide.y[q]; return highSide ? n - 1 - a : a; };
         let out = 0;
         while (out < wide.x.length - 1 && went(out) < n - 1) out++;
@@ -404,7 +411,8 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     }
     // The spreading leaves streaks between columns. Blur them out.
     const blur = new Float64Array(cells);
-    for (let pass = 0; pass < 24; pass++) {
+    const passes = Math.round(24 * Math.min(4, Math.max(1, 5 / cellM)));
+    for (let pass = 0; pass < passes; pass++) {
       for (let c = 0; c < cells; c++) {
         if (steps[c] === 0 || steps[c] === 65535) { blur[c] = ceiling[c]; continue; }
         blur[c] = (ceiling[grid.nb[c * 8]] + ceiling[grid.nb[c * 8 + 1]] + ceiling[grid.nb[c * 8 + 2]] + ceiling[grid.nb[c * 8 + 3]]) * 0.25;
@@ -416,10 +424,11 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
       const tilted = h[c] + Math.min(1800, steps[c] * cellM * 0.7) * 0.035 * (1 - 0.5 * rugged);
       // Where the valley was cut through a hill, the side keeps climbing at a slope the ground can hold.
       const soft = 18;
-      const side0 = ceiling[c] + 0.35 * (before0[c] - baseAt[c]);
-      const gap = Math.max(0, soft - Math.abs(tilted - side0)) / soft;
-      const side = ceiling[c] + 0.35 * (before0[c] - baseAt[c]);
-      h[c] = Math.min(tilted, side) - gap * gap * soft * 0.25;
+      // The old hills come back over a few hundred metres, so the valley's edge is a slope and not a step.
+      const back = smoothstep(0, 320, steps[c] * cellM);
+      const side = ceiling[c] + 0.35 * back * (before0[c] - baseAt[c]);
+      const gap = Math.max(0, soft - Math.abs(tilted - side)) / soft;
+      h[c] = Math.min(tilted, side) - gap * gap * soft * 0.25 * smoothstep(0, 140, steps[c] * cellM);
     }
   }
 
@@ -505,6 +514,11 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
       }
       markSinks();
     }
+  }
+  // Storms cut gullies into the slopes between the streams, and spread the soil below them.
+  if (o.hasAir && o.wetness > 0.05 && !erg && !saltPan) {
+    markSinks();
+    cutRills(h, n, { cellM, strength: washiness(sample(globe.rain, cx, cy, cz)) * (canyon ? 0.6 : 1), seed: seed ^ 0x4111, fixed: sink });
   }
   // Edge cells never erode, so drop each to its inner neighbour to avoid a rim.
   for (let s = 0; s < n; s++) {
@@ -608,6 +622,14 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     }
   }
 
+  // A valley cold and snowy enough still holds its glacier, over the river and the lakes.
+  let ice: Float64Array | null = null;
+  if (o.hasAir && landform === 9 && !erg) {
+    const mm = sample(globe.rain, cx, cy, cz), at0 = sample(globe.temp, cx, cy, cz) / 100 + 0.0065 * Math.max(0, sample(globe.height, cx, cy, cz));
+    ice = growIce({ n, cellM, h, order: d.order, count: d.orderLength, recv: d.recv, area, summerC: at0 + 0.9 * (sample(globe.swing, cx, cy, cz) / 100), snowMm: mm });
+    for (let c = 0; c < cells; c++) if (ice[c] > 0) { h[c] += ice[c]; if (level[c] === level[c] && level[c] < h[c]) level[c] = NaN; }
+  }
+
   // Distance to water, for moisture and for reeds.
   const far = 60;
   const wdist = new Uint8Array(cells).fill(far);
@@ -653,6 +675,7 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     let cv: number;
     const beach = o.hasSea && h[c] < 2.2 && sl < 0.25;
     if (wet) cv = 0;
+    else if (ice && ice[c] > 0) cv = 13;
     else if (coneAt.length && coneAt[c] > 60 && t + swHere * 0.4 > -1.5 && coneAt[c] / 3000 + 0.5 * fbm(seed + 65, i * cellM * 0.0016, j * cellM * 0.0016, 0, 4) > 0.16 + 0.5 * rainN) cv = sl > 0.8 || fbm(seed + 66, i * cellM * 0.005, j * cellM * 0.005, 0, 4) > 0.05 ? 12 : 11;
     else if (sl > (canyon ? 0.85 : 1.05)) cv = 5;
     else if (sl > (canyon ? 0.55 : 0.72)) cv = 6;

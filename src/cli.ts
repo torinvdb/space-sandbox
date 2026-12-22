@@ -95,6 +95,11 @@ Viewing:
       --years --warming --fire   Years of plant and animal life to pass first (0 for today's), C of climate change, hours since a fire was lit.
       --snow --temp --aurora     Snow on the ground 0 to 1, air temperature in C, aurora 0 to 100.
       --shower --meteors         Meteor shower by number from 0, and how many times its real rate.
+      --web 1 --webx --webz --webyaw  Hang a spider's web at that spot, turned by that many degrees.
+      --aperture --samples       Lens opening in millimetres and eye positions per picture, for the blur close to the web.
+    deep-space:
+      --ly <n>                   Distance from the Sun in light years, 3 to 900 million. Default: 120000
+      --yaw --pitch --fov        Camera angles in radians, field of view in degrees.
 
 <recipe> is a path to a JSON file or the name of an example: ${exampleNames().join(', ')}.
 <planet> is a baked planet folder, a planet id under out/, or <system>/<body> for a world in a system.
@@ -217,6 +222,7 @@ function bakeSystem(recipe: SystemRecipe, args: string[]) {
   return {
     ok: true, out: dir, seconds: (Date.now() - started) / 1000,
     star: system.star.blackHole ? `black hole, ${system.star.massSun} Sun masses` : `${system.star.spectralClass} class, ${system.star.massSun} Sun masses, ${system.star.temperatureK} K`,
+    ...(system.companion ? { companion: `${system.companion.mode} pair, ${system.companion.spectralClass} class, ${system.companion.massSun} Sun masses, ${system.companion.orbit.a} AU away` } : {}),
     bodies: system.bodies.length, comets: system.comets.length, belts: system.belts.length, worlds: worlds.length, habitable: habitableWorlds(system),
   };
 }
@@ -340,8 +346,9 @@ function systemDir(arg: string | undefined): string | null {
 }
 
 async function shot(planetArg: string | undefined, args: string[]) {
-  const systemAt = systemDir(planetArg);
-  const dir = resolve(systemAt ?? planetDir(planetArg));
+  const deepSpace = planetArg === 'deep-space';
+  const systemAt = deepSpace ? null : systemDir(planetArg);
+  const dir = deepSpace ? join(process.cwd(), 'out') : resolve(systemAt ?? planetDir(planetArg));
   const out = option(args, '--out') ?? fail('shot needs --out <file.png>.');
   const require = createRequire(import.meta.url);
   let playwright: { chromium: { launch(o: object): Promise<any> } };
@@ -376,7 +383,15 @@ async function shot(planetArg: string | undefined, args: string[]) {
   // With --region the picture is taken on the ground, inside a baked patch.
   const regionName = option(args, '--region');
   let page = 'index.html';
-  if (systemAt) {
+  if (deepSpace) {
+    page = 'cosmos.html';
+    for (const key of [...query.keys()]) if (key !== 'ui' && key !== 'offscreen') query.delete(key);
+    query.set('d', String(numberOption(args, '--ly', 120000, 3, 9e8)));
+    for (const name of ['yaw', 'pitch', 'fov', 'seed']) {
+      const value = option(args, `--${name}`);
+      if (value !== undefined) query.set(name, value);
+    }
+  } else if (systemAt) {
     page = 'system.html';
     for (const key of [...query.keys()]) if (key !== 'ui' && key !== 'offscreen') query.delete(key);
     query.set('system', basename(dir));
@@ -393,7 +408,7 @@ async function shot(planetArg: string | undefined, args: string[]) {
     for (const key of [...query.keys()]) if (key !== 'planet' && key !== 'ui' && key !== 'offscreen') query.delete(key);
     query.set('region', regionName);
     query.set('t', option(args, '--time') ?? '12');
-    for (const name of ['x', 'z', 'h', 'yaw', 'pitch', 'hour', 'clouds', 'rain', 'wind', 'haze', 'exposure', 'fov', 'step', 'flash', 'mist', 'soak', 'quality', 'flow', 'lamp', 'moon', 'off', 'winddir', 'auto', 'shower', 'meteors', 'month', 'years', 'warming', 'fire', 'hours', 'snow', 'temp', 'aurora', 'maglat']) {
+    for (const name of ['x', 'z', 'h', 'yaw', 'pitch', 'hour', 'clouds', 'rain', 'wind', 'haze', 'exposure', 'fov', 'step', 'flash', 'mist', 'soak', 'quality', 'flow', 'lamp', 'moon', 'off', 'winddir', 'auto', 'shower', 'meteors', 'month', 'years', 'warming', 'fire', 'hours', 'snow', 'temp', 'aurora', 'maglat', 'web', 'webx', 'webz', 'webyaw', 'aperture', 'samples']) {
       const value = option(args, `--${name}`);
       if (value !== undefined) query.set(name, value);
     }

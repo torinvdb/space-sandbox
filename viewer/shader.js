@@ -19,6 +19,7 @@ import { AURORA_WGSL } from './aurora-gpu.js';
 // the sky reflection. Ice: GGX specular (Walter et al. 2007). Written from the papers; see REFERENCES.md.
 
 export const MAX_STORMS = 6;
+export const MAX_MOONS = 4;
 export const UNIFORM_FLOATS = 112;
 
 export const SHADER = /* wgsl */ `
@@ -36,6 +37,7 @@ struct Uniforms {
   glow: vec4f,       // colour of the aurora's lower edge, w: how far the sea stood below today's, in metres
   glowHigh: vec4f,   // colour higher up, w: how much colder the world was, in C
   storms: array<vec4f, 12>, // pairs: centre and radius; strength, turn, side, 0
+  moons: array<vec4f, ${MAX_MOONS}>, // centre in planet radii and radius, 0 for none
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var smp: sampler;
@@ -202,7 +204,7 @@ fn thicknessOver(ha: f32, hb: f32, a: vec3f) -> f32 {
   let low = a.x * a.x * overlap(h0, h1, LOW_LO, mix(LOW_LO, LOW_HI, 0.3 + 0.7 * a.x)) * 60000.0;
   // Heaped tops: a tall cloud is as high as it is thick. The top fades out over its upper third.
   let tallTop = mix(LOW_HI, TALL_HI, a.y);
-  let tall = a.y * (0.7 * overlap(h0, h1, LOW_LO, mix(LOW_LO, tallTop, 0.7)) + 0.3 * overlap(h0, h1, LOW_LO, tallTop)) * 17000.0;
+  let tall = a.y * a.y * 1.25 * (0.7 * overlap(h0, h1, LOW_LO, mix(LOW_LO, tallTop, 0.7)) + 0.3 * overlap(h0, h1, LOW_LO, tallTop)) * 17000.0;
   let veil = a.z * a.z * overlap(h0, h1, VEIL_LO, VEIL_HI) * 5200.0;
   return low + tall + veil;
 }
@@ -293,13 +295,65 @@ fn marchClouds(eye: vec3f, rd: vec3f, sun: vec3f, tGround: f32, jitter: f32) -> 
 fn tonemap(c: vec3f) -> vec3f {
   let x = c * u.view.w * 0.19;
   let m = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-  return pow(clamp(m, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
+  // From space the lit air veils everything, so pictures from orbit are printed with more contrast.
+  let deep = mix(1.0, 1.62, smoothstep(0.02, 0.6, length(u.eye.xyz) - 1.0));
+  return pow(clamp(m, vec3f(0.0), vec3f(1.0)), mix(vec3f(1.0), vec3f(0.93, 1.0, 1.14), (deep - 1.0) * 1.6) * deep / 2.2);
 }
 
 fn ggx(nh: f32, rough: f32) -> f32 {
   let a2 = rough * rough * rough * rough;
   let d = nh * nh * (a2 - 1.0) + 1.0;
   return a2 / (PI * d * d);
+}
+
+// ---- Moons ----
+// Bare rock worn by impacts: bowls with raised rims at every size, small ones far more common than large
+// (Neukum and others 2001), over darker plains where old lava filled the largest basins.
+fn pits(p: vec3f, size: f32, seed: f32, share: f32) -> vec2f {
+  let q = p * size; let base = floor(q); var h = 0.0; var ray = 0.0;
+  for (var k = 0; k < 27; k++) {
+    let c = base + vec3f(f32(k % 3) - 1.0, f32((k / 3) % 3) - 1.0, f32(k / 9) - 1.0);
+    let r0 = hash3(c + seed); if (r0 > share) { continue; }
+    let at = c + 0.25 + 0.5 * vec3f(hash3(c + seed + 5.1), hash3(c + seed + 9.7), hash3(c + seed + 13.3));
+    // Only craters whose centre lies near the surface count, measured from the centre put onto it.
+    let onto = normalize(at) * size; if (length(onto - at) > 0.6) { continue; }
+    let r = 0.16 + 0.3 * hash3(c + seed + 21.0); let d = length(q - onto) / r; if (d > 3.0) { continue; }
+    let bowl = select(0.0, (d * d - 1.0) * 0.55, d < 1.0); let rim = 0.28 * exp(-(d - 1.0) * (d - 1.0) * select(9.0, 26.0, d < 1.0));
+    h += (bowl + rim) * r; ray += step(hash3(c + seed + 31.0), 0.14) * exp(-d * 1.1) * (0.6 + 0.8 * vnoise(normalize(q - onto) * 9.0));
+  }
+  return vec2f(h / size, ray);
+}
+fn moonHeight(p: vec3f, seed: f32, fine: f32) -> f32 {
+  var h = pits(p, 2.6, seed, 0.55).x + pits(p, 6.0, seed + 40.0, 0.6).x + pits(p, 14.0, seed + 80.0, 0.6).x * (1.0 - smoothstep(0.012, 0.03, fine));
+  // Craters smaller than a few pixels fade out instead of flickering.
+  let mid = 1.0 - smoothstep(0.004, 0.012, fine); let small = 1.0 - smoothstep(0.0015, 0.005, fine);
+  if (mid > 0.0) { h += mid * pits(p, 34.0, seed + 120.0, 0.6).x; }
+  if (small > 0.0) { h += small * pits(p, 80.0, seed + 160.0, 0.6).x; }
+  return h + 0.012 * fbm(p * 7.0 + seed);
+}
+struct Moon { t: f32, lit: vec3f };
+fn moonsAlong(eye: vec3f, rd: vec3f, sun: vec3f, sunCol: vec3f) -> Moon {
+  var o: Moon; o.t = -1.0;
+  for (var i = 0; i < ${MAX_MOONS}; i++) {
+    let m = u.moons[i]; if (m.w <= 0.0) { continue; }
+    let hit = hitSphere(eye - m.xyz, rd, m.w).x;
+    if (hit <= 0.0 || (o.t > 0.0 && hit > o.t)) { continue; }
+    let p = (eye + rd * hit - m.xyz) / m.w; let seed = f32(i) * 17.0 + 3.0; let fine = u.look.w * hit / m.w; let e = max(fine * 1.5, 0.0015);
+    let x = normalize(cross(vec3f(0.13, 1.0, 0.07), p)); let y = cross(p, x);
+    let h0 = moonHeight(p, seed, fine); let slope = vec2f(moonHeight(normalize(p + x * e), seed, fine) - h0, moonHeight(normalize(p + y * e), seed, fine) - h0) / e;
+    let n = normalize(p - (x * slope.x + y * slope.y) * 0.62);
+    let plains = smoothstep(0.5, 0.64, fbm(p * 1.5 + seed * 3.0)); let grain = fbm(p * 26.0);
+    var c = mix(vec3f(0.30, 0.285, 0.265), vec3f(0.115, 0.112, 0.115), plains * 0.85) * (0.78 + 0.44 * grain);
+    c += vec3f(0.17) * min(1.0, pits(p, 2.6, seed, 0.55).y * 0.6 + pits(p, 6.0, seed + 40.0, 0.6).y * 0.35);
+    // Dust sends light back the way it came, so a full moon looks flat (Lommel and Seeliger).
+    let mu0 = max(dot(n, sun), 0.0); let mu = max(dot(n, -rd), 0.02);
+    // The planet's shadow, and the light it throws on the moon's night side.
+    let place = m.xyz + p * m.w; let along = dot(place, sun); let shade = select(1.0, smoothstep(0.97, 1.03, length(place - sun * along)), along < 0.0);
+    let toPlanet = -normalize(m.xyz); let full = 0.5 + 0.5 * dot(normalize(m.xyz), sun);
+    o.lit = c * (sunCol * 0.62 * mu0 / (mu0 + mu) * step(0.0, dot(p, sun) + 0.06) * shade + vec3f(0.25, 0.4, 0.7) * 0.5 * (1.0 - full) * max(dot(n, toPlanet), 0.0) / dot(m.xyz, m.xyz));
+    o.t = hit;
+  }
+  return o;
 }
 
 @fragment fn fs(in: VOut) -> @location(0) vec4f {
@@ -320,6 +374,11 @@ fn ggx(nh: f32, rough: f32) -> f32 {
 
   let ground = hitSphere(eye, rd, 1.0);
   let hitGround = ground.x > 0.0;
+
+  let moon = moonsAlong(eye, rd, sun, sunCol); let inFront = moon.t > 0.0 && (!hitGround || moon.t < ground.x);
+  if (inFront) { colour = moon.lit; }
+  // Nothing of the planet or its air lies before a moon on the near side.
+  if (inFront && moon.t < length(eye)) { return vec4f(tonemap(colour), 1.0); }
 
   if (hitGround) {
     let p = eye + rd * ground.x;
@@ -363,7 +422,15 @@ fn ggx(nh: f32, rough: f32) -> f32 {
       land = mix(land, vec3f(0.42, 0.39, 0.36) * (0.8 + 0.4 * k3), steep * 0.6 * (1.0 - step(0.4, base.a)));
       // Map colours are picked to read well on a flat sheet. Real land reflects
       // less light, which lets the blue of the air show over it as it does on Earth.
-      base = vec4f(land * mix(0.6, 0.9, step(0.4, base.a)), base.a);
+      // Forest from orbit is a dark olive, near 4 percent grey in blue; bare ground keeps its warmth.
+      let grey = dot(land, vec3f(0.3, 0.55, 0.15)); let leafy = smoothstep(0.0, 0.12, land.g - land.r);
+      land = max(mix(vec3f(grey), land, 0.95) * mix(vec3f(0.72, 0.72, 0.5), vec3f(1.5, 0.6, 0.12), leafy), vec3f(0.004));
+      base = vec4f(mix(land, base.rgb * shade * drift * 0.9, step(0.4, base.a)), base.a);
+    }
+    // Shelf water is bright only where it is a few metres deep; the rest of the shelf goes dark with depth.
+    if (base.a > 0.75) {
+      let pale = smoothstep(0.06, 0.42, base.g) ; let reef = fbm(p * 34.0);
+      base = vec4f(mix(vec3f(0.004, 0.018, 0.055), vec3f(0.02, 0.17, 0.22), pow(pale, 2.2) * (0.35 + 0.9 * reef)), base.a);
     }
     // Coasts blend the codes for land and water, so molten rock is checked against its own map.
     let molten = base.a > 0.15 && base.a < 0.35 && climate.z > 0.1;

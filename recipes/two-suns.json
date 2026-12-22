@@ -1,0 +1,11 @@
+{
+  "$schema": "../schema/system.schema.json",
+  "kind": "system",
+  "id": "two-suns",
+  "description": "A close pair of stars, yellow and orange, with every planet going round both.",
+  "seed": "twins",
+  "starMass": 1,
+  "companion": "close",
+  "companionMass": 0.72,
+  "planets": 6
+}

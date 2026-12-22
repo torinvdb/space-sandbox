@@ -37,7 +37,7 @@
 <div id="labels"></div>
 <div id="panel" class="card">
   <h1><a class="studio-link" href="./" title="Back to the studio">Studio</a> / Star system</h1>
-  <div class="row"><a class="studio-link" id="holoLink" href="./" title="The same system on the holo table">Switch to holo view</a></div>
+  <div class="row"><a class="studio-link" id="holoLink" href="./" title="The same system on the holo table">Switch to holo view</a> <a class="studio-link" href="cosmos.html" title="The stars around, the galaxy and the galaxies beyond">Deep space</a></div>
   <script>document.getElementById('holoLink').addEventListener('click', (e) => { const v = new URLSearchParams(location.search).get('system'); if (v) { e.currentTarget.href = './#/system/' + v; localStorage.setItem('view', 'holo'); } });</script>
   <label for="system">System</label><select id="system"></select>
   <label for="mode">Motion</label>

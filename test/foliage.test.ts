@@ -63,4 +63,18 @@ describe('tree geometry', () => {
     expect(Buffer.from(a.buffer).equals(Buffer.from(buildPlant(4, 1, 1).buffer))).toBe(true);
     expect(ringCentre(a, 7, 9)).not.toEqual(ringCentre(buildPlant(4, 2, 1), 7, 9));
   });
+
+  it('keeps every far crown on a limb', () => {
+    for (const kind of [0, 2, 4, 5]) for (let variant = 0; variant < 3; variant++) {
+      const v = buildPlant(kind, variant, 2), wood: number[][] = [], leaves: number[][] = [];
+      for (let i = 0; i < v.length; i += VERTEX_FLOATS) (v[i + 11] === -15 ? leaves : wood).push([v[i], v[i + 1], v[i + 2]]);
+      // A far leaf mass is 24 triangles in a row. Its middle must sit near the end of a limb, not in open air.
+      for (let i = 0; i < leaves.length; i += 72) {
+        const mass = leaves.slice(i, i + 72), middle = [0, 1, 2].map((k) => mass.reduce((sum, p) => sum + p[k], 0) / mass.length);
+        const size = Math.max(...mass.map((p) => Math.hypot(p[0] - middle[0], p[1] - middle[1], p[2] - middle[2])));
+        const gap = Math.min(...wood.map((p) => Math.hypot(p[0] - middle[0], p[1] - middle[1], p[2] - middle[2])));
+        expect(gap).toBeLessThan(size);
+      }
+    }
+  });
 });

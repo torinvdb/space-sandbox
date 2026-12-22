@@ -1,6 +1,7 @@
 // Writes the JSON Schemas in schema/ from the defaults and ranges in the source.
 import { writeFileSync } from 'node:fs';
 import { CENTRES, EDIT_RANGES, SYSTEM_DEFAULTS, SYSTEM_RANGES } from '../src/core/system.ts';
+import { COMPANIONS } from '../src/core/companion.ts';
 import { ATMOSPHERES, DEFAULTS, RANGES } from '../src/recipe.ts';
 
 function schema(title: string, defaults: object, ranges: Record<string, [number, number]>, extra: Record<string, Record<string, unknown>>) {
@@ -19,7 +20,7 @@ write('recipe.schema.json', schema('Planet recipe', DEFAULTS, RANGES, {
   atmosphere: { enum: ATMOSPHERES }, id: { pattern: '^[a-z0-9][a-z0-9-]{0,63}$' },
 }));
 write('system.schema.json', { ...schema('Star system recipe', SYSTEM_DEFAULTS, SYSTEM_RANGES, {
-  kind: { const: 'system' }, centre: { enum: CENTRES }, id: { pattern: '^[a-z0-9][a-z0-9-]{0,47}$' },
+  kind: { const: 'system' }, centre: { enum: CENTRES }, companion: { enum: COMPANIONS }, id: { pattern: '^[a-z0-9][a-z0-9-]{0,47}$' },
   edits: {
     description: 'Hand changes to single bodies, keyed by body id (b to m, or a moon such as c1).',
     propertyNames: { pattern: '^[b-m][1-8]?$' },

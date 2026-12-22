@@ -30,6 +30,8 @@ Goal: a system recipe that validates, bakes, and gives the star and bodies the b
 | A red dwarf | `starMass` | 0.1 to 0.5 |
 | A hot blue-white star | `starMass` | 2 to 8 |
 | A black hole at the centre | `centre`, `starMass` | `black hole`, 3 to 40 |
+| Two suns, planets round both | `companion` | `close` |
+| A far second star | `companion` | `wide` |
 | Let the seed pick the star | `starMass` | 0 |
 | A set number of planets | `planets` | 1 to 12. 0 lets the seed pick 5 to 9 |
 | Many moons, or none | `moons` | 2 for twice the usual, 0 for none |

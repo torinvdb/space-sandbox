@@ -8,6 +8,7 @@ import { createCamera } from './camera.js';
 // planets with live previews on the holo table, and the physics of every world.
 // Plain JavaScript, no libraries. Talks to the local server under /api/studio.
 
+import { SUN_EARTH_MASSES, centreMass } from './sim/orbit.js';
 import { createHolo, loadHoloMap } from './holo.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -140,7 +141,7 @@ function bodyCounts(system) {
 function systemScene(system, selected = null) {
   return {
     kind: 'system', system, selected,
-    starRgb: cssRgb(starColour(system.star.temperatureK)),
+    starRgb: cssRgb(starColour(system.star.temperatureK)), star2Rgb: system.companion ? cssRgb(starColour(system.companion.temperatureK)) : null,
     colours: Object.fromEntries(system.bodies.map((b) => [b.id, cssRgb(bodyColour(b))])),
   };
 }
@@ -589,7 +590,7 @@ function bodyTabs(body, system) {
   const i = c.interior;
   const fractions = Object.fromEntries(c.elements);
   const parent = body.parent === 'star' ? null : system.bodies.find((b) => b.id === body.parent);
-  const centralMass = parent ? parent.massEarth / 332946 : system.star.massSun + body.massEarth / 332946;
+  const centralMass = parent ? parent.massEarth / 332946 : (centreMass(system) + body.massEarth) / SUN_EARTH_MASSES;
   const yearDays = periodDays(body.orbit.a, centralMass);
   return [
     { key: 'overview', label: 'Overview', html: `<details><summary>Physical properties</summary><div class="stats">
@@ -669,6 +670,8 @@ const STARTS = [
   { title: 'A metal-rich star', text: 'Rich in heavy elements, so giant planets form more often.', recipe: { starMass: 1.2, metallicity: 0.35, seed: 'forge' } },
   { title: 'A hot white star', text: 'A bright A star: the habitable zone sits far out.', recipe: { starMass: 1.9, seed: 'glare' } },
   { title: 'A black hole', text: 'Planets round a hole of ten Suns, lit by its disc of hot gas.', recipe: { centre: 'black hole', starMass: 10, seed: 'umbra' } },
+  { title: 'Two suns', text: 'A close pair of stars, with every planet going round both.', recipe: { starMass: 1, companion: 'close', companionMass: 0.7, seed: 'twins' } },
+  { title: 'A far companion', text: 'Planets keep to one star while a second circles far outside them.', recipe: { starMass: 1.1, companion: 'wide', companionMass: 0.6, seed: 'consort' } },
 ];
 
 async function libraryView() {
@@ -741,12 +744,15 @@ function starBlock(system) {
       ${stat('Luminosity', sig(s.luminosity, 3), 'Sun')}${stat('Gas falling in', sig(h.feedEarthPerYear * 1e6, 2), 'millionths of an Earth a year')}${zones}</div>
       <p class="dim" style="font-size:12px">The disc shines mostly in X-rays. The pictures show it in visible colours, and the habitable zone counts its total light.</p>`;
   }
+  const two = system.companion;
+  const pair = two ? `<div class="eyebrow" style="margin-top:14px">Second star</div><div class="stats">${stat('Class', two.spectralClass)}${stat('Mass', fmt(two.massSun, 2), 'Sun')}${stat('Luminosity', sig(two.luminosity, 3), 'Sun')}${stat('Surface', fmt(two.temperatureK, 0), 'K')}
+    ${stat('Distance', fmt(two.orbit.a, 2), 'AU')}${stat(two.mode === 'close' ? 'Planets last outside' : 'Planets last within', fmt(two.stableAu, 2), 'AU')}</div>` : '';
   return `<div class="stats">
     ${stat('Class', s.spectralClass)}${stat('Mass', fmt(s.massSun, 2), 'Sun')}
     ${stat('Luminosity', sig(s.luminosity, 3), 'Sun')}${stat('Surface', fmt(s.temperatureK, 0), 'K')}
     ${stat('Radius', fmt(s.radiusKm, 0), 'km')}${stat('Metallicity', `${s.metallicity >= 0 ? '+' : ''}${fmt(s.metallicity ?? 0, 2)}`, '[Fe/H]')}
     ${zones}
-  </div>`;
+  </div>${pair}`;
 }
 
 function placesBlock(planetId, entry) {
@@ -1040,6 +1046,10 @@ async function systemEditor(params) {
   const massSlider = () => (recipe.centre === 'black hole'
     ? slider('starMass', 'Mass', recipe.starMass, 0, 40, 0.5, '', 'In Sun masses, from 3. 0 lets the seed choose.', recipe.starMass ? fmt(recipe.starMass, 1) : 'from seed')
     : slider('starMass', 'Mass', recipe.starMass, 0, 8, 0.01, '', 'In Sun masses. 0 lets the seed choose. Below 0.08 is a brown dwarf.', recipe.starMass ? fmt(recipe.starMass, 2) : 'from seed'));
+  recipe.companion = recipe.companion ?? 'none'; recipe.companionMass = recipe.companionMass ?? 0; recipe.companionAu = recipe.companionAu ?? 0;
+  // Close pairs sit within an AU or two, wide ones out to thousands, so the slider for each has its own span.
+  const pairSliders = () => (recipe.centre !== 'star' || recipe.companion === 'none' ? '' : slider('companionMass', 'Its mass', recipe.companionMass, 0, recipe.starMass || 1, 0.01, '', 'In Sun masses, at most the first star. 0 lets the seed choose.', recipe.companionMass ? fmt(recipe.companionMass, 2) : 'from seed')
+    + slider('companionAu', 'Its distance in AU', recipe.companionAu, 0, recipe.companion === 'close' ? 2 : 1000, recipe.companion === 'close' ? 0.01 : 1, '', recipe.companion === 'close' ? 'Planets start outside about three times this. 0 lets the seed choose.' : 'Planets past about a fifth of this are lost. 0 leaves room for all of them.', recipe.companionAu ? fmt(recipe.companionAu, 2) : 'from seed'));
   let system = null;
   let selected = saved?.selected ?? params.get('body');
   const R = store.defaults.systemRanges;
@@ -1052,6 +1062,8 @@ async function systemEditor(params) {
         { key: 'star', label: 'Star', html: `<div class="form">
           <div class="field"><label for="f-centre">Centre</label><select id="f-centre"><option value="star" ${recipe.centre === 'star' ? 'selected' : ''}>Star</option><option value="black hole" ${recipe.centre === 'black hole' ? 'selected' : ''}>Black hole</option></select></div>
           <div id="massField">${massSlider()}</div>
+          <div class="field" id="pairField" ${recipe.centre === 'star' ? '' : 'hidden'}><label for="f-companion">Second star</label><select id="f-companion">${[['none', 'None'], ['close', 'Close pair, planets round both'], ['wide', 'Wide pair, planets round one']].map(([v, t]) => `<option value="${v}" ${recipe.companion === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+          <div id="pairSliders">${pairSliders()}</div>
           ${slider('metallicity', 'Metallicity', recipe.metallicity, R.metallicity[0], R.metallicity[1], 0.01, '[Fe/H]', 'Heavy elements in the star against the Sun, in dex. Metal-rich stars form more giant planets.')}
           </div>${section('What it makes', '<div id="starStats"></div>')}` },
         { key: 'planets', label: 'Planets', html: `<div class="form">
@@ -1170,19 +1182,29 @@ async function systemEditor(params) {
       recipe[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
       if (id === 'id') $('#title').textContent = recipe.id;
       const out = $(`#o-${id}`);
-      if (out) out.textContent = id === 'starMass' ? (recipe.starMass ? fmt(recipe.starMass, 2) : 'from seed') : id === 'planets' ? (recipe.planets || 'from seed') : id === 'comets' ? recipe.comets : id === 'metallicity' ? `${fmt(recipe.metallicity, 2)} [Fe/H]` : fmt(recipe[key], 2);
+      if (out) out.textContent = id.startsWith('companion') ? (recipe[key] ? fmt(recipe[key], 2) : 'from seed') : id === 'starMass' ? (recipe.starMass ? fmt(recipe.starMass, 2) : 'from seed') : id === 'planets' ? (recipe.planets || 'from seed') : id === 'comets' ? recipe.comets : id === 'metallicity' ? `${fmt(recipe.metallicity, 2)} [Fe/H]` : fmt(recipe[key], 2);
       update();
     });
   };
   bind('id', 'id', (v) => v.toLowerCase().replace(/[^a-z0-9-]+/g, '-'));
   bind('seed', 'seed');
   bind('description', 'description');
-  const bindMass = () => bind('starMass', 'starMass', (v) => { const m = Number(v), least = recipe.centre === 'black hole' ? 3 : 0.08; return m > 0 && m < least ? least : m; });
+  const bindMass = () => bind('starMass', 'starMass', (v) => { const m = Number(v), least = recipe.centre === 'black hole' ? 3 : 0.08; const mass = m > 0 && m < least ? least : m; if (mass && recipe.companionMass > mass) recipe.companionMass = mass; return mass; });
   bindMass();
+  const bindPair = () => {
+    if (!$('#f-companionMass')) return;
+    bind('companionMass', 'companionMass', (v) => { const m = Number(v); return m > 0 && m < 0.08 ? 0.08 : m; });
+    bind('companionAu', 'companionAu', Number);
+  };
+  const showPair = () => { $('#pairField').hidden = recipe.centre !== 'star'; $('#pairSliders').innerHTML = pairSliders(); bindPair(); };
+  bindPair();
+  $('#f-companion').addEventListener('change', (e) => { recipe.companion = e.target.value; recipe.companionMass = 0; recipe.companionAu = 0; showPair(); update(); });
   $('#f-centre').addEventListener('change', (e) => {
     recipe.centre = e.target.value;
     // Each kind has its own span of masses, so start from a common one.
     recipe.starMass = recipe.centre === 'black hole' ? 10 : 1;
+    if (recipe.centre === 'black hole') { recipe.companion = 'none'; $('#f-companion').value = 'none'; }
+    showPair();
     $('#massField').innerHTML = massSlider();
     bindMass();
     update();

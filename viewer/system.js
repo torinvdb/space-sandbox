@@ -3,7 +3,8 @@
 // Rocky worlds use the same baked colour maps as the planet view.
 import { loadPlanet } from './data.js';
 import { embedded, hidePanels, keepDetail, nextFrame, offerPictures, renderScale, rest, tell, textureToCanvas } from './embed.js';
-import { AU_KM, G, Sim, SUN_EARTH_MASSES, keplerState, period } from './sim/orbit.js';
+import { starColour } from './sim/starlight.js';
+import { AU_KM, G, Sim, SUN_EARTH_MASSES, centreMass, keplerState, period } from './sim/orbit.js';
 import { cometFacts, createDeepSpace } from './deepspace.js';
 import { perihelia, systemEvents } from './sim/smallbodies.js';
 import { BODY, LINES, SKY, TONE } from './system-shaders.js';
@@ -80,7 +81,7 @@ function tonePipelineFor(target) {
 }
 const tonePipeline = tonePipelineFor(format);
 
-const cameraData = new Float32Array(24);
+const cameraData = new Float32Array(36);
 const cameraBuffer = device.createBuffer({ size: cameraData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 const cameraBind = device.createBindGroup({ layout: cameraLayout, entries: [{ binding: 0, resource: { buffer: cameraBuffer } }] });
 const deep = await createDeepSpace(device, { compile, cameraLayout, cameraBind, format: HDR, blend: premultiplied });
@@ -111,18 +112,6 @@ function ensureTargets(w, h) {
   toneBind = device.createBindGroup({ layout: tonePipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: hdrView }, { binding: 1, resource: { buffer: toneBuffer } }] });
 }
 
-// Colour of a black body, fitted to the CIE colour matching functions. Good from
-// 1000 K to 40000 K. After Tanner Helland's fit, normalised to the brightest channel.
-function starColour(kelvin) {
-  const t = kelvin / 100;
-  const r = t <= 66 ? 255 : 329.7 * (t - 60) ** -0.1332;
-  const g = t <= 66 ? 99.47 * Math.log(t) - 161.12 : 288.12 * (t - 60) ** -0.0755;
-  const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.52 * Math.log(t - 10) - 305.04;
-  const c = [r, g, b].map((v) => Math.max(0, Math.min(255, v)) / 255);
-  const m = Math.max(...c);
-  return c.map((v) => v / m);
-}
-
 const DAYS_PER_YEAR = 365.25;
 const fmt = (v, digits = 2) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en') : Number(v.toPrecision(digits + 1)).toString());
 
@@ -137,7 +126,7 @@ function simBody(id) { return state.sim.bodies[state.sim.index.get(id)]; }
 function cometRecord(id) { return (state.system.comets ?? []).find((c) => c.id === id); }
 /** A comet is framed by its coma, which is far wider than its nucleus. */
 const COMET_VIEW_AU = 60000 / AU_KM;
-function radiusAu(id) { return cometRecord(id) ? COMET_VIEW_AU : id === 'star' ? state.system.star.radiusKm / AU_KM : simBody(id).radiusKm / AU_KM; }
+function radiusAu(id) { return cometRecord(id) ? COMET_VIEW_AU : simBody(id).radiusKm / AU_KM; }
 
 async function chooseSystem(id) {
   const system = await fetch(`data/${id}/system.json`).then((r) => (r.ok ? r.json() : null));
@@ -145,6 +134,7 @@ async function chooseSystem(id) {
   state.system = system;
   state.id = id;
   state.colour = starColour(system.star.temperatureK);
+  state.colour2 = system.companion ? starColour(system.companion.temperatureK) : [0, 0, 0];
   deep.load(system);
   timeline.refresh();
   resetSim();
@@ -191,13 +181,20 @@ function resetSim() {
     return keplerState({ ...orbit, meanAnomalyDeg: ((E - orbit.e * Math.sin(E)) * 180) / Math.PI }, mu, 0).pos;
   });
   state.orbitShapes = state.system.bodies.map((b) => {
-    const parentMass = b.parent === 'star' ? state.system.star.massSun * SUN_EARTH_MASSES : bodyRecord(b.parent).massEarth;
+    const parentMass = b.parent === 'star' ? centreMass(state.system) : bodyRecord(b.parent).massEarth;
     const mu = G * (parentMass + b.massEarth);
     const T = period(b.orbit, mu);
     return { id: b.id, parent: b.parent, pts: around(b.orbit, mu), periodYears: T };
   });
+  // Each star of a close pair has its own ellipse about the balance point; a wide one circles the first star.
+  const pair = sim.pair;
+  if (pair) {
+    const mu = G * pair.centre.mass, pts = around(pair.orbit, mu), share = pair.close ? pair.body.mass / pair.centre.mass : 0, periodYears = period(pair.orbit, mu);
+    state.orbitShapes.push({ id: 'star2', parent: 'star', pts: pts.map((p) => p.map((v) => v * (1 - share))), periodYears });
+    if (pair.close) state.orbitShapes.push({ id: 'star', parent: 'star', pts: pts.map((p) => p.map((v) => -v * share)), periodYears });
+  }
   for (const c of state.system.comets ?? []) {
-    const mu = G * state.system.star.massSun * SUN_EARTH_MASSES;
+    const mu = G * centreMass(state.system);
     state.orbitShapes.push({ id: c.id, parent: 'star', comet: true, pts: around(c.orbit, mu, 600), periodYears: period(c.orbit, mu) });
   }
 }
@@ -216,6 +213,7 @@ function buildLabels() {
     state.labels.set(id, el);
   };
   add('star', state.system.star.blackHole ? `${state.id} (black hole)` : `${state.id} (${state.system.star.spectralClass} star)`, false);
+  if (state.system.companion) add('star2', `${state.id} B (${state.system.companion.spectralClass} star)`, false);
   for (const c of state.system.comets ?? []) add(c.id, c.name, true);
   for (const b of state.system.bodies) add(b.id, b.name.replace(`${state.id} `, ''), b.parent !== 'star');
 }
@@ -242,7 +240,7 @@ function framing(id) {
 }
 
 function focusPosition() {
-  const p = simBody(state.focus)?.pos ?? [0, 0, 0];
+  const p = (state.focus === 'star' ? state.sim.anchor('star') : simBody(state.focus))?.pos ?? [0, 0, 0];
   if (state.blend >= 1 || !state.from) return [...p];
   const t = state.blend * state.blend * (3 - 2 * state.blend);
   return p.map((v, k) => state.from[k] + (v - state.from[k]) * t);
@@ -339,9 +337,16 @@ function showInfo() {
       $('close').addEventListener('click', () => zoomTo((40 * h.horizonKm) / AU_KM));
       return;
     }
-    box.innerHTML = `<h1>${state.id}</h1><table>${row('Star', `${st.spectralClass} class, ${st.temperatureK} K`)}${row('Mass', `${st.massSun} Sun`)}${row('Brightness', `${fmt(st.luminosity)} Sun`)}
+    box.innerHTML = `<h1>${state.id}</h1><table>${row('Star', `${st.spectralClass} class, ${st.temperatureK} K`)}${s.companion ? row('Second star', `${s.companion.spectralClass} class, ${s.companion.mode} pair, ${fmt(s.companion.orbit.a)} AU away`) : ''}${row('Mass', `${st.massSun} Sun`)}${row('Brightness', `${fmt(st.luminosity)} Sun`)}
       ${row('Radius', `${fmt(st.radiusKm)} km`)}${row('Habitable zone', `${s.zones.habitableInner} to ${s.zones.habitableOuter} AU`)}${row('Frost line', `${s.zones.frostLine} AU`)}
       ${row('Bodies', `${s.bodies.filter((b) => b.parent === 'star').length} planets, ${s.bodies.filter((b) => b.parent !== 'star').length} moons`)}${small}</table>`;
+    return;
+  }
+  if (state.focus === 'star2') {
+    const c = s.companion, days = state.sim.pair ? period(c.orbit, G * state.sim.pair.centre.mass) * DAYS_PER_YEAR : 0;
+    box.innerHTML = `<h1>${state.id} B</h1><table>${row('Star', `${c.spectralClass} class, ${c.temperatureK} K`)}${row('Mass', `${c.massSun} Sun`)}${row('Brightness', `${fmt(c.luminosity)} Sun`)}
+      ${row('Radius', `${fmt(c.radiusKm)} km`)}${row('Distance', `${fmt(c.orbit.a)} AU, e ${c.orbit.e}`)}${row('Orbit', days > 700 ? `${fmt(days / DAYS_PER_YEAR)} years` : `${fmt(days)} days`)}
+      ${row('Planets last', c.mode === 'close' ? `outside ${fmt(c.stableAu)} AU` : `within ${fmt(c.stableAu)} AU`)}</table>`;
     return;
   }
   const comet = cometRecord(state.focus);
@@ -508,7 +513,7 @@ function recordTrails() {
   const sim = state.sim;
   sim.bodies.forEach((b, i) => {
     const t = state.trails[i];
-    const parent = b.parent ? simBody(b.parent) : null;
+    const parent = b.parent ? sim.anchor(b.parent) : null;
     const rel = parent ? b.pos.map((v, k) => v - parent.pos[k]) : [...b.pos];
     if (t.points.length < TRAIL_POINTS) t.points.push(rel); else t.points[t.next] = rel;
     t.next = (t.next + 1) % TRAIL_POINTS;
@@ -558,8 +563,10 @@ function frame(now) {
   const rel = (p) => [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
   const starPos = sim.bodies[0].pos;
   const starRel = rel(starPos);
+  const second = sim.pair?.body ?? null;
   const exposure = Number($('exposure').value) / 100;
-  cameraData.set([...right, 0, ...up, 0, ...fwd, 0, tanHalf, aspect, now / 1000, exposure, ...starRel, state.system.star.radiusKm / AU_KM, ...state.colour, 1]);
+  cameraData.set([...right, 0, ...up, 0, ...fwd, 0, tanHalf, aspect, now / 1000, exposure, ...starRel, state.system.star.radiusKm / AU_KM, ...state.colour, 1,
+    ...rel(sim.anchor('star').pos), 0, ...(second ? rel(second.pos) : [0, 0, 1]), second ? second.radiusKm / AU_KM : 0, ...state.colour2, second ? Math.sqrt(state.system.companion.luminosity / state.system.star.luminosity) : 0]);
   device.queue.writeBuffer(cameraBuffer, 0, cameraData);
   toneData[0] = exposure;
   device.queue.writeBuffer(toneBuffer, 0, toneData);
@@ -607,6 +614,7 @@ function frame(now) {
       r = Math.min(r, Math.max(trueR, sep * 0.3));
       if (sep / (dist * pixelAngle) < 6) hidden = true;
     }
+    if (sb === second) r = Math.max(trueR, Math.max(1.6, 3 * Math.min(1, second.radiusKm / state.system.star.radiusKm)) * pixelAngle * dist);
     if (i === 0) r = Math.max(trueR, 3 * pixelAngle * dist);
     // What lies behind a black hole's disc or shadow is not seen in its true place, so it is left out.
     if (hole && sb.id !== holeId && dist > hole.away) {
@@ -632,9 +640,10 @@ function frame(now) {
   draws.forEach((d, slot) => {
     const o = (slot * STRIDE) / 4;
     const { sb, record, p, r } = d;
-    const kind = d.i === 0 ? 2 : record && record.kind !== 'rocky' ? 1 : 0;
+    const star = d.i === 0 || sb === second;
+    const kind = star ? 2 : record && record.kind !== 'rocky' ? 1 : 0;
     const rings = record?.rings ?? null;
-    const half = d.i === 0 ? r * 1.02 : r * (rings ? rings[1] * 1.02 : 1.06);
+    const half = star ? r * 1.02 : r * (rings ? rings[1] * 1.02 : 1.06);
     const { axis, bx, bz, spin } = bodyFrame(record, sim.time);
     const toStar = rel(starPos).map((v, k) => v - p[k]);
     const ds = Math.hypot(...toStar) || 1;
@@ -652,12 +661,12 @@ function frame(now) {
       ...toStar.map((v) => v / ds), strength,
       ...state.colour, sb.id === state.focus ? 1 : 0,
       look.hue, look.contrast, look.bands, look.storms,
-      0.45, 0.42, 0.4, spin,
+      ...(star ? (d.i === 0 ? state.colour : state.colour2) : [0.45, 0.42, 0.4]), spin,
       ...axis, (sb.id.charCodeAt(0) % 17) + 0.37,
     ], o);
     // Shadow casters: a moon's planet and sister moons, or a planet's own moons.
     const parentId = record?.parent;
-    const casters = d.i === 0 ? [] : draws.filter((e) => e !== d && e.i !== 0 && (e.record?.parent === sb.id || e.sb.id === parentId || (parentId && parentId !== 'star' && e.record?.parent === parentId)))
+    const casters = star ? [] : draws.filter((e) => e !== d && e.i !== 0 && (e.record?.parent === sb.id || e.sb.id === parentId || (parentId && parentId !== 'star' && e.record?.parent === parentId)))
       .sort((a, b) => b.r - a.r).slice(0, 4);
     for (let k = 0; k < 4; k++) bodyData.set(casters[k] ? [...casters[k].p, casters[k].r] : [0, 0, 0, 0], o + 40 + k * 4);
     // Light thrown back by the planet onto its moon: strongest when the planet is seen full from the moon.
@@ -668,6 +677,12 @@ function frame(now) {
       const full = 0.5 - 0.5 * (dir[0] * toStar[0] + dir[1] * toStar[1] + dir[2] * toStar[2]) / ds;
       bodyData.set([...dir, Math.min(0.25, 0.6 * (parent.r / dist) ** 2 * 40) * full], o + 56);
     } else bodyData.set([0, 0, 0, 0], o + 56);
+    // The second star's light, set against the first by how much of each arrives.
+    if (second && !star) {
+      const to = second.pos.map((v, k) => v - sb.pos[k]), away = Math.hypot(...to) || 1;
+      const share = (state.system.companion.luminosity * ds * ds) / (state.system.star.luminosity * away * away);
+      bodyData.set([...to.map((v) => v / away), strength * Math.min(1.5, Math.sqrt(share))], o + 60);
+    } else bodyData.set([0, 0, 0, 0], o + 60);
     d.bind = world ? world.bind : blankBind;
   });
   device.queue.writeBuffer(bodyBuffer, 0, bodyData, 0, (draws.length * STRIDE) / 4);
@@ -682,8 +697,7 @@ function frame(now) {
   if ($('orbits').checked) {
     if (sim.mode === 'rails') {
       for (const shape of state.orbitShapes) {
-        const parent = simBody(shape.parent);
-        const base = rel(parent.pos);
+        const base = rel(sim.anchor(shape.parent).pos);
         const moon = shape.parent !== 'star';
         const size = Math.hypot(...shape.pts[0]);
         // Moon orbits fade in as the camera comes close to their planet.
@@ -699,7 +713,7 @@ function frame(now) {
       sim.bodies.forEach((b, i) => {
         const t = state.trails[i];
         if (t.points.length < 2) return;
-        const parent = b.parent ? simBody(b.parent) : null;
+        const parent = b.parent ? sim.anchor(b.parent) : null;
         const base = parent ? rel(parent.pos) : rel([0, 0, 0]);
         const n = t.points.length;
         const start = n < TRAIL_POINTS ? 0 : t.next;

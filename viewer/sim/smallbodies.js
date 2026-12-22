@@ -5,7 +5,7 @@
 //   comet gas release    Marsden, Sekanina and Yeomans (1973)
 //   dust tail            Finson and Probstein (1968)
 //   two-body motion      Curtis, "Orbital Mechanics for Engineering Students"
-import { AU_KM, G, SUN_EARTH_MASSES, keplerState, period } from './orbit.js';
+import { AU_KM, G, centreLight, centreMass, keplerState, period } from './orbit.js';
 
 const YEAR_S = 3.15576e7;
 export const DAYS = 365.25;
@@ -16,7 +16,7 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const len = (a) => Math.hypot(a[0], a[1], a[2]);
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 
-export const starMu = (system) => G * system.star.massSun * SUN_EARTH_MASSES;
+export const starMu = (system) => G * centreMass(system);
 
 /**
  * Water ice turned to gas at r AU from a star of luminosity L Suns, against the
@@ -61,7 +61,7 @@ export function propagate(pos, vel, mu, dt) {
 export function cometState(comet, system, t) {
   const s = keplerState(comet.orbit, starMu(system), t);
   const r = len(s.pos);
-  return { ...s, r, activity: iceActivity(r, system.star.luminosity) };
+  return { ...s, r, activity: iceActivity(r, centreLight(system)) };
 }
 
 /** Times of closest approach between two dates. */

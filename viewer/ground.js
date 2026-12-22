@@ -1,3 +1,4 @@
+import { CRAG_LODS, cragCells, gridIndex, pickCrags } from './crag.js';
 import { hidePanels, keepDetail, nextFrame, offerPictures, renderScale, rest, textureToCanvas } from './embed.js';
 import { groundPath } from './sim/flight.js';
 import { beetlePose, MAX_BEETLES, POSE_FLOATS, SCALE } from './beetle.js';
@@ -5,19 +6,25 @@ import { beetlePose, MAX_BEETLES, POSE_FLOATS, SCALE } from './beetle.js';
 import { buildLeafSheet, buildPlant, KINDS, PICK_STEP, treeLevels, VARIANTS, VENT_TOP, VERTEX_FLOATS } from './flora.js';
 import { buildCloudNoise } from './cloud-noise.js';
 import { buildMaterials, surfaceInfo } from './materials.js';
+import { BEND_FLOATS, createBend } from './sim/bend.js';
 import { CHUNK, loadRegion } from './ground-data.js';
 import { meteorsAt, sourcesAt } from './sim/meteors.js';
 import { meteorShowers } from './sim/smallbodies.js';
+import { secondSun, starColour } from './sim/starlight.js';
 import { createWaterSim } from './water-sim.js';
 import { stepWeather } from './weather.js';
 import { createAirTables } from './air-gpu.js';
 import { loadLocalWeather } from './localweather.js';
 import { transmittance } from './sim/air.js';
 import { createSound, soundSpeed } from './sound.js';
-import { startLife } from './life.js';
+import { createFlocks, FLOCK_BYTES } from './flocks.js';
+import { BONE_BYTES, startLife } from './life.js';
 import { seedOf } from './sim/forest.js';
+import { AU_KM, SUN_EARTH_MASSES, centreMass } from './sim/orbit.js';
 import { auroraColours, worldFacts } from './worldair.js';
-import { CLOUD_SHADOW, MAX_LIGHTS, MAX_METEORS, POST, SCENE, SHADOW, SKY_BAKE, UNIFORM_FLOATS } from './ground-shaders.js';
+import { CLOUD_SHADOW, MAX_LIGHTS, MAX_METEORS, POST, SCENE, SHADOW, SKY_BAKE, UNIFORM_FLOATS, VEIL } from './ground-shaders.js';
+import { createWildfire } from './wildfire.js';
+import { createWebScene } from './web.js';
 
 const $ = (id) => document.getElementById(id);
 // A script error stops the view; record it so a headless shot fails at once instead of waiting.
@@ -54,8 +61,8 @@ async function compile(code, label) {
   if (problems.length) fail(`Shader error in ${label}: ` + problems.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join(' | '));
   return module;
 }
-const [sceneModule, shadowModule, skyModule, cloudShadowModule, postModule] = await Promise.all([
-  compile(SCENE, 'scene'), compile(SHADOW, 'shadow'), compile(SKY_BAKE, 'sky'), compile(CLOUD_SHADOW, 'cloud shadow'), compile(POST, 'post'),
+const [sceneModule, shadowModule, skyModule, cloudShadowModule, postModule, veilModule] = await Promise.all([
+  compile(SCENE, 'scene'), compile(SHADOW, 'shadow'), compile(SKY_BAKE, 'sky'), compile(CLOUD_SHADOW, 'cloud shadow'), compile(POST, 'post'), compile(VEIL, 'flames and smoke'),
 ]);
 
 // ---- Layouts ---------------------------------------------------------------
@@ -66,30 +73,36 @@ const footData = new Float32Array(MAX_BEETLES * POSE_FLOATS);
 const footTargets = device.createBuffer({ size: footData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 const footBuffer = device.createBuffer({ size: footData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
 const footEntry = { binding: 21, resource: { buffer: footBuffer } };
+const boneBuffer = device.createBuffer({ size: BONE_BYTES + FLOCK_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+const bend = createBend(), bendBuffer = device.createBuffer({ size: BEND_FLOATS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+const bendEntry = { binding: 28, resource: { buffer: bendBuffer } };
+const bendLayout = { binding: 28, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } };
+const boneEntry = { binding: 27, resource: { buffer: boneBuffer } };
+const boneLayout = { binding: 27, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } };
+const fireLayout = { binding: 26, visibility: BOTH, buffer: { type: 'read-only-storage' } };
 const footLayout = { binding: 21, visibility: BOTH, buffer: { type: 'read-only-storage' } };
 const compute = GPUShaderStage.COMPUTE;
 const gaitLayout = device.createBindGroupLayout({ entries: [
   { binding: 0, visibility: compute, buffer: {} }, { binding: 1, visibility: compute, sampler: {} },
-  ...[3, 5, 6, 7].map(binding => ({ binding, visibility: compute, texture: { sampleType: binding === 3 ? 'unfilterable-float' : 'float' } })),
+  ...[3, 5, 6, 7, 8].map(binding => ({ binding, visibility: compute, texture: { sampleType: binding === 3 ? 'unfilterable-float' : 'float' } })),
   { binding: 22, visibility: compute, buffer: { type: 'storage' } }, { binding: 23, visibility: compute, buffer: {} },
 ] });
 const gait = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [gaitLayout] }),
   compute: { module: sceneModule, entryPoint: 'placeFeet' } });
 const lightLayout = device.createBindGroupLayout({ entries: [
-  footLayout,
+  footLayout, boneLayout, bendLayout,
   { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
   texEntry(3, 'unfilterable-float'), texEntry(4, 'unfilterable-float'), texEntry(11, 'float'),
 ] });
 const mainLayout = device.createBindGroupLayout({ entries: [
   { binding: 24, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 25, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-  footLayout,
+  footLayout, boneLayout, bendLayout, fireLayout,
   { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
   { binding: 2, visibility: BOTH, sampler: { type: 'comparison' } },
   texEntry(3, 'unfilterable-float'), texEntry(4, 'unfilterable-float'), texEntry(5, 'float'), texEntry(6, 'float'), texEntry(7, 'float'), texEntry(8, 'float'),
   texEntry(9, 'float'), texEntry(10, 'depth'), texEntry(11, 'float'), texEntry(12, 'float'),
   texEntry(13, 'float'), vol(16), vol(17),
   { binding: 19, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } },
-  { binding: 20, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
 ] });
 // The cloud shadow bake reads only the noise volumes.
 const volumeLayout = device.createBindGroupLayout({ entries: [
@@ -99,8 +112,13 @@ const volumeLayout = device.createBindGroupLayout({ entries: [
 const postLayout = device.createBindGroupLayout({ entries: [
   { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
   { binding: 2, visibility: BOTH, sampler: { type: 'comparison' } },
-  texEntry(9, 'float'), texEntry(10, 'depth'), texEntry(13, 'float'), texEntry(14, 'float'), texEntry(15, 'depth'), vol(16), vol(17), texEntry(19, 'unfilterable-float'),
+  texEntry(9, 'float'), texEntry(10, 'depth'), texEntry(13, 'float'), texEntry(14, 'float'), texEntry(15, 'depth'), vol(16), vol(17), texEntry(19, 'float'),
   { binding: 18, visibility: BOTH, buffer: {} },
+] });
+// Flames and smoke read the ground, the depth of the scene and the noise volumes.
+const veilLayout = device.createBindGroupLayout({ entries: [
+  { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} },
+  texEntry(3, 'unfilterable-float'), texEntry(9, 'float'), texEntry(15, 'depth'), vol(16), vol(17), fireLayout, vol(28), { binding: 29, visibility: BOTH, sampler: {} },
 ] });
 const skyLayout = device.createBindGroupLayout({ entries: [
   { binding: 0, visibility: BOTH, buffer: {} }, { binding: 1, visibility: BOTH, sampler: {} }, { binding: 2, visibility: BOTH, buffer: {} },
@@ -110,7 +128,7 @@ const lightPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [lightLa
 const mainPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [mainLayout] });
 const volumePipeLayout = device.createPipelineLayout({ bindGroupLayouts: [volumeLayout] });
 const postPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [postLayout] });
-const postPipeline = (target) => device.createRenderPipeline({ layout: postPipeLayout, vertex: { module: postModule, entryPoint: 'vsFull' }, fragment: { module: postModule, entryPoint: 'fs', targets: [{ format: target }] } });
+const postPipeline = (target, linear = false) => device.createRenderPipeline({ layout: postPipeLayout, vertex: { module: postModule, entryPoint: 'vsFull' }, fragment: { module: postModule, entryPoint: 'fs', constants: { linear }, targets: [{ format: target }] } });
 
 const STRIDE = VERTEX_FLOATS * 4;
 const plantBuffers = [
@@ -120,6 +138,7 @@ const plantBuffers = [
   ] },
   { arrayStride: 32, stepMode: 'instance', attributes: [{ shaderLocation: 5, offset: 0, format: 'float32x4' }, { shaderLocation: 6, offset: 16, format: 'float32x4' }] },
 ];
+const cragBuffers = [{ arrayStride: 8, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }];
 const depthOn = { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' };
 const depthOff = { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' };
 const premultiplied = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } };
@@ -133,14 +152,18 @@ const pipes = {
   post: postPipeline(format),
   terrain: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsTerrain' }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn }),
   plant: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsPlant', buffers: plantBuffers }, fragment: { module: sceneModule, entryPoint: 'fsPlant', targets: [{ format: HDR }] }, depthStencil: depthOn }),
+  crags: CRAG_LODS.map(({ side }) => device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsCrag', constants: { cragSide: side }, buffers: cragBuffers }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn })),
+  shadowCrags: CRAG_LODS.map(({ side }) => device.createRenderPipeline({ layout: lightPipeLayout, vertex: { module: shadowModule, entryPoint: 'vsCrag', constants: { cragSide: side }, buffers: cragBuffers }, depthStencil: { ...depthOn, depthBias: 2, depthBiasSlopeScale: 2.5 } })),
   detail: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsDetail' }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn }),
-  fire: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsFire', buffers: [{ arrayStride: 32, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] }] },
-    fragment: { module: sceneModule, entryPoint: 'fsFire', targets: [{ format: HDR, blend: premultiplied }] }, depthStencil: { ...depthOn, depthWriteEnabled: false } }),
+  veil: device.createRenderPipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [veilLayout] }), vertex: { module: veilModule, entryPoint: 'vsFull' }, fragment: { module: veilModule, entryPoint: 'fs', targets: [{ format: HDR }] } }),
+  ember: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsEmber', buffers: [{ arrayStride: 32, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }, { shaderLocation: 1, offset: 16, format: 'float32x4' }] }] },
+    fragment: { module: sceneModule, entryPoint: 'fsEmber', targets: [{ format: HDR, blend: premultiplied }] }, depthStencil: { ...depthOn, depthWriteEnabled: false } }),
   water: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsWater' }, fragment: { module: sceneModule, entryPoint: 'fsWater', targets: [{ format: HDR, blend: premultiplied }] }, depthStencil: depthOn }),
 };
 
 const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat', maxAnisotropy: 4 });
 const shadowSampler = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
+const OFF = new Set((params.get('off') ?? '').split(','));
 const uniforms = new Float32Array(UNIFORM_FLOATS);
 // Stands in for the map of the living world while there is none: full grass, no soot, full shade.
 const calmTex = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
@@ -155,6 +178,12 @@ for (let j = 0, k = 0; j < DETAIL_SIDE - 1; j++) for (let i = 0; i < DETAIL_SIDE
 }
 const detailBuffer = device.createBuffer({ size: detailIndex.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
 device.queue.writeBuffer(detailBuffer, 0, detailIndex);
+// Cliffs: one instance of a finely cut square for every steep cell in reach (crag.js).
+const cragIndex = CRAG_LODS.map(({ side }) => {
+  const index = gridIndex(side), buffer = device.createBuffer({ size: index.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(buffer, 0, index);
+  return { buffer, count: index.length };
+});
 const uniformBuffer = device.createBuffer({ size: uniforms.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 const skyTex = device.createTexture({ size: [SKY_W, SKY_H], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
 const cloudShadowTex = device.createTexture({ size: [CLOUD_SHADOW_SIZE, CLOUD_SHADOW_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
@@ -163,6 +192,7 @@ const vol3 = (tex) => tex.createView({ dimension: '3d' });
 const BOLT_SEGMENTS = 32;
 const boltData = new Float32Array(4 + BOLT_SEGMENTS * 8);
 const boltBuffer = device.createBuffer({ size: boltData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const wildfire = await createWildfire(device, { sampler, noise: vol3(noise.shape) });
 const volumeBind = device.createBindGroup({ layout: volumeLayout, entries: [
   { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 16, resource: vol3(noise.shape) }, { binding: 17, resource: vol3(noise.detail) },
 ] });
@@ -230,7 +260,7 @@ function beginLife(region) {
   const can = wanted && setting && !setting.seabed && region.recipe.atmosphere !== 'none' && region.recipe.wetness > 0;
   $('life').hidden = !can;
   if (!can) return;
-  state.life = startLife(device, region, planetId, {
+  state.life = startLife(device, region, planetId, boneBuffer, {
     planetSeed: seedOf(region.recipe.seed), seed: seedOf(`${region.recipe.seed}/${region.info.name}`), phase: yearPhase(), pace: Number($('speed').value), years: num('years', 0), warming: num('warming', 0), still: offscreen, fireHours: params.has('fire') ? num('fire') : null,
     eye: [state.x, state.z, state.yaw], onPlants: () => { state.lastPick = null; }, onState: showLife,
   });
@@ -271,8 +301,9 @@ function drawLifeChart(years) {
 
 async function choose(name) {
   const region = await loadRegion(device, planetId, name);
-  state.region = region;
+  state.region = region; state.web = null;
   beginLife(region);
+  state.flocks = createFlocks(device, region, boneBuffer, BONE_BYTES);
   state.facts = worldFacts(region.recipe, surface.world, surface.info);
   state.airKey = ''; state.local = null; state.snow = null;
   const t = region.textures;
@@ -284,24 +315,27 @@ async function choose(name) {
   state.gaitBind = device.createBindGroup({ layout: gaitLayout, entries: [
     { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler },
     { binding: 3, resource: view(t.height) }, { binding: 5, resource: view(t.normal) },
-    { binding: 6, resource: view(t.splatA) }, { binding: 7, resource: view(t.splatB) },
+    { binding: 6, resource: view(t.splatA) }, { binding: 7, resource: view(t.splatB) }, { binding: 8, resource: view(t.misc) },
     { binding: 22, resource: { buffer: footBuffer } }, { binding: 23, resource: { buffer: footTargets } },
   ] });
   state.lightBind = device.createBindGroup({ layout: lightLayout, entries: [
-    footEntry,
+    footEntry, boneEntry, bendEntry,
     { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 3, resource: view(t.height) },
     { binding: 4, resource: view(waterLevel) }, { binding: 11, resource: view(leafTex) },
   ] });
-  state.mainBind = device.createBindGroup({ layout: mainLayout, entries: [
+  const bindMain = () => { state.mainBind = device.createBindGroup({ layout: mainLayout, entries: [
+    { binding: 26, resource: { buffer: wildfire.buffer } },
     { binding: 24, resource: view(t.landform) }, { binding: 25, resource: view(state.life?.texture ?? calmTex) },
-    footEntry,
-    { binding: 19, resource: materials.tiles }, { binding: 20, resource: { buffer: materials.palette } },
+    footEntry, boneEntry, bendEntry,
+    { binding: 19, resource: materials.tiles },
     { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 2, resource: shadowSampler },
     { binding: 3, resource: view(t.height) }, { binding: 4, resource: view(waterLevel) }, { binding: 5, resource: view(t.normal) },
     { binding: 6, resource: view(t.splatA) }, { binding: 7, resource: view(t.splatB) }, { binding: 8, resource: view(t.misc) },
     { binding: 9, resource: view(skyTex) }, { binding: 10, resource: view(shadowTex) }, { binding: 11, resource: view(leafTex) }, { binding: 12, resource: view(waterFlow) },
     { binding: 13, resource: view(cloudShadowTex) }, { binding: 16, resource: vol3(noise.shape) }, { binding: 17, resource: vol3(noise.detail) },
-  ] });
+  ] }); state.veilBind = null; };
+  wildfire.attach(region, bindMain);
+  bindMain();
   // Where the land or water surface lies, so the cloud base sits above it. Over the
   // deep sea this is the sea surface, not the floor.
   let low = Infinity, high = -Infinity, sum = 0;
@@ -328,6 +362,9 @@ async function choose(name) {
   device.queue.writeBuffer(state.indexBuffer, 0, index);
   state.indexCount = index.length; state.grid = g;
   state.lastPick = null; state.skyKey = '';
+  state.crag?.buffer.destroy();
+  const steep = OFF.has('crags') ? new Float32Array(0) : cragCells(region.height, region.n, region.size, step);
+  state.crag = { cells: steep, eye: null, ranges: [], buffer: device.createBuffer({ size: Math.max(8, (steep.length / 6) * 8), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }) };
   if (!params.has('x') && !params.has('z')) {
     // Start somewhere dry with a view: the first dry spot found walking out from the centre.
     for (let r = 0; r < region.size * 0.4; r += 20) {
@@ -403,8 +440,9 @@ $('burn').addEventListener('click', () => {
   state.life.fire(state.x + Math.sin(state.yaw) * 90, state.z - Math.cos(state.yaw) * 90);
 });
 const surface = await surfaceInfo(planetId);
-const materials = await buildMaterials(device, surface.elements);
+const materials = await buildMaterials(device, surface.elements, num('texels', offscreen ? 512 : 1024));
 await choose(firstRegion);
+if (params.has('web')) await hangWeb(num('webx', state.x), num('webz', state.z), { yaw: (num('webyaw', 0) * Math.PI) / 180, seed: num('webseed', 1), drips: params.get('drips')?.split(',').map(Number) ?? null }).catch((e) => fail(e.message));
 
 const sound = createSound({ speed: state.facts.air ? soundSpeed(state.facts.air.mass, state.facts.kelvin) : 343 });
 $('sound').addEventListener('change', () => sound.toggle($('sound').checked));
@@ -481,9 +519,12 @@ function hash(a, b) {
   return (h >>> 0) / 4294967296;
 }
 const FAR = num('far', 2600);
-const UNDER_RANGE = [35, 110, 260], ROCK_RANGE = [60, 250, 1500];
+const UNDER_RANGE = [35, 110, 260], WOOD_RANGE = [16, 45, 150], ROCK_RANGE = [60, 250, 1500];
 const QUALITY = num('quality', 1);
-const OFF = new Set((params.get('off') ?? '').split(','));
+// How far off plants keep their detail: 1 is the usual distance, less is quicker to draw.
+const DETAIL = num('detail', 1);
+// How far to the side of the view distant plants are still drawn, as a cosine. A long lens can take a higher one.
+const SIDE = num('side', 0.42);
 /** The vent chimney in grid square (a, b) of a vent field, if it has one. */
 function ventAt(a, b) {
   if (hash(a * 13 + 1, b * 7 - 3) > 0.45) return null;
@@ -522,7 +563,7 @@ function reefPiece(put, gi, gj, x, y, z, deep, lod, buckets) {
 const CLUTTER = {
   1: [[43, 0.04, 0.05, 0.12]],
   2: [[43, 0.03, 0.05, 0.15], [45, 0.02, 0.8, 1.2]],
-  3: [[45, 0.55, 0.8, 1.4], [44, 0.1, 0.7, 1.3], [43, 0.05, 0.06, 0.18]],
+  3: [[45, 0.3, 0.8, 1.4], [44, 0.12, 0.7, 1.3], [43, 0.05, 0.06, 0.18], [50, 0.035, 0.8, 1.6]],
   4: [[43, 0.3, 0.04, 0.16], [44, 0.02, 0.6, 1.0]],
   5: [[43, 0.25, 0.08, 0.35]],
   6: [[43, 0.6, 0.06, 0.3]],
@@ -556,6 +597,32 @@ function placeClutter(region, buckets) {
   }
 }
 
+/** Rock that has come down from a cliff: blocks strewn at its foot, a few large among many small. */
+function placeTalus(region, put) {
+  const cell = 2.6, reach = 110, half = region.size / 2 - 30, gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell), span = Math.ceil(reach / cell), e = Math.max(4, region.size / region.n);
+  for (let j = -span; j <= span; j++) for (let i = -span; i <= span; i++) {
+    const a = gx + i, b = gz + j, x = (a + hash(a * 3 + 5, b)) * cell, z = (b + hash(a, b * 3 + 5)) * cell, d = Math.hypot(x - state.x, z - state.z), r = hash(a * 17, b * 7 + 3);
+    if (d > reach || d < 1.5 || Math.abs(x) > half || Math.abs(z) > half || region.waterAt(x, z) > -900) continue;
+    const h = region.heightAt(x, z), sx = region.heightAt(x + 2, z) - region.heightAt(x - 2, z), sz = region.heightAt(x, z + 2) - region.heightAt(x, z - 2), slope = Math.hypot(sx, sz) / 4;
+    if (slope > 1.1) continue;
+    // How steeply the ground rises above this spot, within three cells up the hill.
+    let above = 0; for (const [u, v] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const far of [1, 2, 3]) above = Math.max(above, (region.heightAt(x + u * e * far, z + v * e * far) - h) / (e * far));
+    const fed = Math.min(1, Math.max(0, (above - 0.55) / 1.1));
+    if (r > 0.12 + fed * 0.6 || fed <= 0) continue;
+    // Sizes fall off as a power law, as broken rock does.
+    const wide = Math.min(4.2, 0.35 * (0.02 + hash(a - 31, b + 13)) ** -0.62);
+    put(11, Math.floor(hash(a, b + 41) * 3), d < 25 ? 0 : d < 70 ? 1 : 2, x, h - wide * 0.02, z, wide, hash(b, a + 9) * 6.28, -0.5 + 0.7 * hash(a + 2, b));
+  }
+}
+/** Fallen trees and stumps under woodland, where no simulation keeps track of them. */
+function placeDeadwood(region, put) {
+  const cell = 11, reach = 90, half = region.size / 2 - 6, gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell), span = Math.ceil(reach / cell);
+  for (let j = -span; j <= span; j++) for (let i = -span; i <= span; i++) {
+    const a = gx + i, b = gz + j, x = (a + hash(a * 7 + 1, b)) * cell, z = (b + hash(a, b * 7 + 1)) * cell, d = Math.hypot(x - state.x, z - state.z), r = hash(a * 13, b * 5 + 9);
+    if (d > reach || Math.abs(x) > half || Math.abs(z) > half || region.cover[region.cellAt(x, z)] !== 3 || region.waterAt(x, z) > -900 || r > 0.42) continue;
+    put(r < 0.3 ? 48 : 49, Math.floor(hash(a, b + 77) * 3), d < 18 ? 0 : d < 45 ? 1 : 2, x, region.heightAt(x, z), z, 0.6 + 0.7 * hash(a + 3, b), hash(b, a) * 6.28, hash(a, b), 0);
+  }
+}
 function placeAnimals(region, buckets, seaLife) {
   const half = region.size / 2 - 3;
   const lights = [];
@@ -591,6 +658,21 @@ function placeAnimals(region, buckets, seaLife) {
       if (depth(x, z) < 0.3) return;
       if (r(0) < 0.3) raw(33, r(1) < 0.6 ? 0 : 1, lod(d), x, 0, z, 0.9 + 0.5 * r(2), r(3) * 6.28, 0.25 + 0.3 * r(4), 1, -(0.4 + 1.2 * r(5)));
       if (r(6) < 0.35) still(41, r(7) < 0.5 ? 0 : seaLife === 4 ? 2 : 1, lod(d), x + 2, bed(x + 2, z - 1), z - 1, 0.8 + 0.6 * r(8), r(9) * 6.28);
+    });
+    // Big swimmers cross open water: rays with slow wings, sharks and barracuda on patrol.
+    around(85, 190, 15, (a, b, x, z, d, r) => {
+      const deep = depth(x, z); if (deep < 2.2) return;
+      const way = r(4) < 0.5 ? -1 : 1, y = bed(x, z) + Math.min(deep - 0.8, 1.2 + 5 * r(7));
+      if (r(0) < 0.55) { const k = r(1) < 0.3 && deep > 5 ? 0 : r(1) < 0.7 ? 1 : 2; raw(52, k, lod(d), x, k === 2 ? bed(x, z) + 0.5 : y, z, [2.6, 1.3, 0.9][k] * (0.8 + 0.4 * r(2)), r(3) * 6.28, way * [1.3, 1.1, 0.5][k], 1, 9 + 12 * r(5)); }
+      if (r(6) < 0.5) { const k = r(8) < 0.55 ? 0 : r(8) < 0.7 && deep > 5 ? 1 : 2; raw(53, k, lod(d), x + 20, Math.min(y, top(x, z) - 0.7), z - 15, [1.5, 2.6, 1.1][k], r(9) * 6.28, way * [1.2, 1.1, 0.9][k], 1, 12 + 14 * r(10)); }
+    });
+    // Animals of the floor: an octopus by the coral, clams, sea cucumbers, urchins, and garden eels in open sand.
+    around(5, 34, 16, (a, b, x, z, d, r) => {
+      if (depth(x, z) < 0.8) return;
+      const reef = seaLife === 3, k = r(0);
+      if (k < (reef ? 0.05 : 0.025)) still(54, Math.floor(r(1) * 3), lod(d), x, bed(x, z), z, 0.7 + 0.5 * r(2), r(3) * 6.28);
+      else if (k < 0.32) still(55, r(1) < (reef ? 0.3 : 0) ? 0 : r(1) < 0.62 ? 2 : 1, lod(d), x, bed(x, z), z, 0.7 + 0.6 * r(2), r(3) * 6.28);
+      else if (k > 0.86 && region.cover[region.cellAt(x, z)] <= 1 && Math.hypot(x - state.x, z - state.z) > 2.5) still(56, Math.floor(r(1) * 3), lod(d), x, bed(x, z), z, 0.9 + 0.5 * r(2), r(3) * 0.8);
     });
     // Turtles cruise the reef and seagrass.
     if (seaLife === 3 || seaLife === 5) around(70, 160, 12, (a, b, x, z, d, r) => {
@@ -661,24 +743,17 @@ function placeAnimals(region, buckets, seaLife) {
   if (hasAir) {
     const coverAt = (x, z) => region.cover[region.cellAt(x, z)];
     const wetNear = (x, z) => [[5, 0], [-5, 0], [0, 5], [0, -5]].some(([dx, dz]) => top(x + dx, z + dz) > bed(x + dx, z + dz));
-    // Birds wheel overhead in loose flocks: gulls over water and shore, others inland.
-    around(260, 900, 31, (a, b, x, z, d, r) => {
-      if (r(0) > 0.5 || sunY < -0.05) return;
-      const ground = Math.max(bed(x, z), top(x, z)), sea = top(x, z) > bed(x, z) || coverAt(x, z) === 1;
-      const kind = sea ? 0 : r(1) < 0.6 ? 1 : 2, count = 3 + Math.floor(r(2) * 7), radius = 20 + 30 * r(3);
-      const speed = (r(4) < 0.5 ? -1 : 1) * (9 + 4 * r(5)), y = ground + 25 + 45 * r(6);
-      for (let k = 0; k < count; k++) raw(36, kind, d < 120 ? 0 : 1, x, y + (hash(a + k, b) - 0.5) * 6, z, (kind === 1 ? 0.6 : 0.85) * (0.9 + 0.2 * hash(k, b)), r(7) * 6.28 + k * 0.12, speed, 1, radius + (hash(k, a) - 0.5) * 8);
-    });
     if (depth(state.x, state.z) < 0) {
       const warm = (region.info.setting?.tempC ?? 15) > 8;
-      // Butterflies over grass and flowers by day.
+      // Butterflies over grass and flowers by day, kept away from flames.
+      const hot = (x, z) => wildfire.active && wildfire.fronts.some(([fx, fz]) => Math.hypot(fx - x, fz - z) < 45);
       if (warm && sunY > 0.1) around(10, 40, 32, (a, b, x, z, d, r) => {
-        if (r(0) > 0.3 || coverAt(x, z) !== 2 || depth(x, z) > -0.05) return;
+        if (r(0) > 0.3 || coverAt(x, z) !== 2 || depth(x, z) > -0.05 || hot(x, z)) return;
         for (let k = 0; k < 1 + Math.floor(r(1) * 3); k++) raw(37, Math.floor(r(2) * 3), 0, x, bed(x, z) + 0.6 + 0.8 * hash(k, a), z, 1.4, r(3) * 6.28 + k * 2, (r(4) < 0.5 ? -1 : 1) * (0.6 + 0.6 * hash(k, b)), 1, 1 + 2 * hash(a, k));
       });
       // Dragonflies hawk along the water's edge.
       if (warm && sunY > 0.05) around(8, 45, 33, (a, b, x, z, d, r) => {
-        if (r(0) > 0.35 || !wetNear(x, z)) return;
+        if (r(0) > 0.35 || !wetNear(x, z) || hot(x, z)) return;
         raw(38, Math.floor(r(1) * 3), 0, x, Math.max(bed(x, z), top(x, z)) + 0.5 + r(2), z, 1.3, r(3) * 6.28, (r(4) < 0.5 ? -1 : 1) * (2.5 + 2 * r(5)), 1, 2 + 3 * r(6));
       });
       // Beetles walk the forest floor and bare earth.
@@ -721,36 +796,12 @@ function pickPlants(fwd) {
     if (!b) { b = []; buckets.set(key, b); }
     b.push(x, y, z, scale, Math.sin(turn), Math.cos(turn), tint, kind < 7 && lod < 2 ? (lod === 0 ? 1 : -1) : 0);
   };
-  // Schools of fish over a living sea floor, each circling its own centre. They are
-  // laid out on a 40 m grid around the eye from a hash, so they stay put as it moves.
   const seaLife = region.info.setting?.seabed ?? 0;
-  if (seaLife >= 2 && seaLife <= 5 && !OFF.has('fish')) {
-    const cell = 40;
-    const gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell);
-    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
-      const a = gx + i, b = gz + j;
-      if (hash(a * 31 + 7, b * 17 + 3) > 0.7) continue;
-      const cx = (a + 0.5) * cell, cz = (b + 0.5) * cell;
-      const top = region.waterAt(cx, cz), bed = region.heightAt(cx, cz);
-      if (top - bed < 2.5) continue;
-      const cy = bed + 1.2 + (top - bed - 2.2) * hash(a + 3, b - 5) * 0.8;
-      const kind = Math.floor(hash(a - 11, b + 13) * 3);
-      const count = 16 + Math.floor(hash(a + 21, b) * 40);
-      const radius = 3 + 6 * hash(a, b + 41);
-      const speed = (0.9 + 0.8 * hash(a + 5, b + 5)) * (hash(a, b) < 0.5 ? -1 : 1);
-      const size = kind === 0 ? 0.35 : 0.22;
-      const bucket = modelIndex(22, kind, 0);
-      let list = buckets.get(bucket);
-      if (!list) { list = []; buckets.set(bucket, list); }
-      for (let f = 0; f < count; f++) {
-        const r1 = hash(a * 7 + f, b * 13 - f), r2 = hash(a - f * 3, b + f * 5), r3 = hash(f, a + b);
-        list.push(cx, cy + (r3 - 0.5) * 1.6, cz, size * (0.8 + 0.4 * r1), hash(a, b + 7) * 6.283 + f * 0.09 + r2 * 0.5, speed * (0.95 + 0.1 * r1), 1, radius + (r2 - 0.5) * 2.2);
-      }
-    }
-  }
   state.beetles = [];
   if (!OFF.has('animals')) placeAnimals(region, buckets, seaLife);
   if (!OFF.has('clutter') && state.y - region.heightAt(state.x, state.z) < 40) placeClutter(region, buckets);
+  if (!OFF.has('talus') && !seaLife) placeTalus(region, put);
+  if (!state.life && !OFF.has('plants')) placeDeadwood(region, put);
   const half = region.size / 2;
   const fl = Math.hypot(fwd[0], fwd[2]) || 1, fx = fwd[0] / fl, fz = fwd[2] / fl;
   const lookingDown = fwd[1] < -0.75;
@@ -759,24 +810,27 @@ function pickPlants(fwd) {
     const d = Math.hypot(mx, mz);
     if (d > FAR + CHUNK) continue;
     // Skip squares behind the eye or well off to the side.
-    if (d > CHUNK * 1.6 && !lookingDown && (mx * fx + mz * fz) / d < 0.42) continue;
+    if (d > CHUNK * 1.6 && !lookingDown && (mx * fx + mz * fz) / d < (d > 90 + CHUNK ? SIDE : Math.min(SIDE, 0.42))) continue;
     const c = cj * side + ci;
     if (OFF.has('plants')) continue;
     for (let s = starts[c]; s < starts[c + 1]; s++) {
       const p = order[s], kind = look[p * 4];
       const x = place[p * 4], y = place[p * 4 + 1], z = place[p * 4 + 2];
       const dist = Math.hypot(x - state.x, z - state.z, y - state.y);
-      const range = kind === 11 ? ROCK_RANGE : UNDER_RANGE;
+      const range = kind === 11 ? ROCK_RANGE : kind === 48 || kind === 49 || kind === 51 ? WOOD_RANGE : UNDER_RANGE;
       if (dist > (kind < 7 ? FAR : range[2])) continue;
       // Past the middle distance, draw every other bush: the ground colour carries the rest.
       if (kind >= 7 && kind !== 11 && dist > range[1] * 1.4 && (p & 1)) continue;
-      const variant = look[p * 4 + 1], scale = place[p * 4 + 3];
+      // Far trees thin out the same way, and the ones that stay are drawn a little larger to close the gaps.
+      const thin = kind < 7 && dist > 500 * Math.max(0.6, DETAIL) ? (dist > 1100 * Math.max(0.6, DETAIL) ? 3 : 1) : 0;
+      if (p & thin) continue;
+      const variant = look[p * 4 + 1], scale = place[p * 4 + 3] * (thin === 3 ? 1.4 : thin ? 1.2 : 1);
       // Broadleaved trees and bushes are marked so that they turn and drop their leaves.
-      const turn = (look[p * 4 + 2] / 255) * 6.283, tint = look[p * 4 + 3] / 255 + (kind === 0 || kind === 5 ? 2 : 0);
+      const turn = (look[p * 4 + 2] / 255) * 6.283, tint = look[p * 4 + 3] / 255 + (kind === 0 || kind === 5 || (kind === 51 && variant === 0) ? 2 : 0);
       if (kind < 7) {
-        for (const lod of treeLevels(dist)) put(kind, variant, lod, x, y, z, scale, turn, tint);
+        for (const lod of treeLevels(dist / DETAIL)) put(kind, variant, lod, x, y, z, scale, turn, tint);
       } else {
-        put(kind, variant, dist < range[0] ? 0 : dist < range[1] ? 1 : 2, x, y, z, scale, turn, tint);
+        put(kind, variant, dist < range[0] * DETAIL ? 0 : dist < range[1] * DETAIL ? 1 : 2, x, y, z, scale, turn, tint);
       }
     }
   }
@@ -793,6 +847,8 @@ function pickPlants(fwd) {
     const stand = state.life?.ready ? 0.12 + 0.88 * state.life.stand(x, z) : 1;
     return stand * (k === 2 ? 0.35 + 0.65 * (region.moist[cell] / 255) : k === 3 ? (state.life?.ready ? 0.14 + 0.45 * state.life.open(x, z) : 0.14) : k === 4 ? 0.1 : k === 8 ? 0.25 : 0);
   };
+  // Grass, herbs and seed heads each have ground of their own, so no two metres look alike.
+  const patchy = (x, z, sizeM, salt) => { const u = x / sizeM, v = z / sizeM, i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, s = a * a * (3 - 2 * a), t = b * b * (3 - 2 * b), h = (p, q) => hash(p + salt, q - salt); return (h(i, j) * (1 - s) + h(i + 1, j) * s) * (1 - t) + (h(i, j + 1) * (1 - s) + h(i + 1, j + 1) * s) * t; };
   if (state.region.recipe.atmosphere !== 'none' && !OFF.has('grass')) {
     const near = 24, stepN = 0.34;
     const gx0 = Math.floor((state.x - near) / stepN), gz0 = Math.floor((state.z - near) / stepN), span = Math.ceil((near * 2) / stepN);
@@ -807,10 +863,22 @@ function pickPlants(fwd) {
         continue;
       }
       const chance = grassOn(x, z);
-      if (r > chance * (1 - 0.5 * (d / near))) continue;
-      const flower = hash(gi + 500, gj - 500) < 0.035 * chance;
+      if (r > chance * (0.55 + 0.75 * patchy(x, z, 3.1, 5)) * (1 - 0.5 * (d / near))) continue;
+      const herbs = patchy(x, z, 7, 11), roll = hash(gi + 500, gj - 500);
+      const flower = roll < 0.05 * chance * herbs, herb = !flower && roll > 1 - 0.34 * herbs * herbs, seeding = !flower && !herb && patchy(x, z, 11, 47) > 0.62 && hash(gi - 31, gj + 5) < 0.34;
       const wet = region.waterAt(x, z) > region.heightAt(x, z);
-      put(wet ? 20 : flower ? 17 : 15, Math.floor(r * 97) % VARIANTS, d < 9 ? 0 : 1, x, region.heightAt(x, z), z, 0.7 + 0.9 * hash(gi, gj + 77) * chance + (flower ? 0.2 : 0), r * 80, hash(gi - 9, gj));
+      const tall = 0.62 + 0.75 * patchy(x, z, 5, 23);
+      put(wet ? 20 : flower ? 17 : herb ? 46 : seeding ? 47 : 15, Math.floor(r * 97) % VARIANTS, d < 9 ? 0 : 1, x, region.heightAt(x, z), z, (0.7 + 0.9 * hash(gi, gj + 77) * chance) * (herb ? 0.95 : tall) + (flower ? 0.2 : 0), r * 80, hash(gi - 9, gj));
+    }
+    // Short new growth fills in between the tufts underfoot.
+    const low = 9, stepL = 0.24, lx = Math.floor((state.x - low) / stepL), lz = Math.floor((state.z - low) / stepL), spanL = Math.ceil((low * 2) / stepL);
+    for (let j = 0; j < spanL; j++) for (let i = 0; i < spanL; i++) {
+      const gi = lx + i, gj = lz + j, x = (gi + hash(gi + 211, gj)) * stepL, z = (gj + hash(gj, gi + 307)) * stepL, d = Math.hypot(x - state.x, z - state.z);
+      if (d > low || region.waterAt(x, z) > region.heightAt(x, z)) continue;
+      const r = hash(gi * 3 + 17, gj * 19 + 1);
+      if (r > grassOn(x, z) * (0.35 + 0.65 * patchy(x, z, 1.7, 71)) * (1 - 0.6 * (d / low) ** 3)) continue;
+      const herb = hash(gi + 77, gj - 13) < 0.3 * patchy(x, z, 7, 11);
+      put(herb ? 46 : 15, herb ? 1 : Math.floor(r * 83) % VARIANTS, d < 3 ? 0 : 1, x, region.heightAt(x, z), z, (herb ? 0.5 : 0.32) + 0.3 * hash(gj, gi + 7), r * 90, hash(gi - 29, gj));
     }
     const far = 130, stepF = 1.15;
     const fx0 = Math.floor((state.x - far) / stepF), fz0 = Math.floor((state.z - far) / stepF), spanF = Math.ceil((far * 2) / stepF);
@@ -862,6 +930,21 @@ function airNow() {
   }
   return state.air;
 }
+/** The second sun of a world with two: direction and angular radius, then the colour and brightness of its disc. */
+function secondDisc(day, sunAt, pixel) {
+  const system = state.sky?.system, body = state.sky?.body, none = [0, 0, 0, 0, 0, 0, 0, 0];
+  const two = system?.companion ? secondSun(system, body, (yearPhase() + day / (2 * Math.PI * 365)) * Math.sqrt(body.orbit.a ** 3 / (centreMass(system) / SUN_EARTH_MASSES))) : null;
+  if (!two) return none;
+  // A star further east rises later.
+  const at = sunAt(day - two.east, two.up);
+  if (at[1] < -0.02) return none;
+  // The first sun is drawn a little larger than life, so the second is too. A far one is a point, never less than a pixel wide.
+  const first = system.star.radiusKm / AU_KM / body.orbit.a, wide = 0.0063 * (two.radius / first), drawn = Math.max(wide, pixel * 1.6);
+  const tint = starColour(system.companion.temperatureK), base = starColour(system.star.temperatureK), light = sunColour(at[1], state.y);
+  // Brightness of the disc is its light over the patch of sky it is drawn on.
+  const power = 900 * two.light * (0.0063 / drawn) ** 2;
+  return [...at, drawn, ...light.map((v, k) => (v * tint[k] * power) / base[k]), 0];
+}
 /** Sunlight left after its path through the air, as the ground receives it. */
 function sunColour(sunY, height) {
   if (!state.facts.air) return [6.4, 6.4, 6.4].map((v) => v * Math.max(0, Math.min(1, sunY / 0.01 + 0.5)));
@@ -871,14 +954,16 @@ function sunColour(sunY, height) {
 }
 
 let depthTex = null, colourTex = null, hdrTex = null, veilTex = null, postBind = null;
+// Flames and smoke are soft, so on screen they are drawn at half size.
+const VEIL_SHARE = offscreen ? 1 : 0.5;
 function targets(w, h) {
   if (depthTex && depthTex.width === w && depthTex.height === h) return;
-  state.veilClear = false;
+  state.veilClear = false; state.veilBind = null;
   depthTex?.destroy(); colourTex?.destroy(); hdrTex?.destroy(); veilTex?.destroy();
   depthTex = device.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
   hdrTex = device.createTexture({ size: [w, h], format: HDR, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
   // Smoke and flames, laid over the scene and its sky in the last pass.
-  veilTex = device.createTexture({ size: [w, h], format: HDR, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+  veilTex = device.createTexture({ size: [Math.max(1, Math.ceil(w * VEIL_SHARE)), Math.max(1, Math.ceil(h * VEIL_SHARE))], format: HDR, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
   colourTex = offscreen ? device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }) : null;
   postBind = device.createBindGroup({ layout: postLayout, entries: [
     { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 2, resource: shadowSampler },
@@ -921,6 +1006,20 @@ function strike(seed, x, z, top, bottom) {
   return { light: main[5], began: state.time };
 }
 
+/** Hangs a spider's web at the given place, or takes it down. */
+async function hangWeb(x, z, { yaw = 0, height = 1.35, seed = 1, drips = null } = {}) {
+  const ground = state.region.heightAt(x, z);
+  const web = await createWebScene(device, { seed, hub: [x, ground + height, z], yaw, drop: height, format, drips });
+  Object.assign(web, { yaw, face: 0, clock: state.time }); state.web = web; state.lastPick = null;
+  return web;
+}
+/** Puts the eye at the web's hub for one of the six pictures of its surroundings. */
+function lookAround(web, face) {
+  if (!web.away || face === 0) web.away = { x: state.x, y: state.y, z: state.z, above: state.above };
+  [state.x, state.y, state.z] = web.hub; state.lastPick = null;
+  targets(web.faceSize, web.faceSize);
+}
+
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
@@ -928,18 +1027,19 @@ function frame(now) {
   const dpr = Math.min(2, window.devicePixelRatio || 1) * renderScale();
   const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  targets(w, h);
+  const web = state.web, face = web && web.face < 6 ? web.face : -1;
+  if (face >= 0) lookAround(web, face); else targets(w, h);
   if (!params.has('t')) state.time = now / 1000;
-  move(dt);
+  if (face < 0) move(dt);
 
   const cp = Math.cos(state.pitch);
-  const fwd = [Math.sin(state.yaw) * cp, Math.sin(state.pitch), -Math.cos(state.yaw) * cp];
-  const right = normalize(cross(fwd, [0, 1, 0])), up = cross(right, fwd);
+  const fwd = face < 0 ? [Math.sin(state.yaw) * cp, Math.sin(state.pitch), -Math.cos(state.yaw) * cp] : web.faces[face][0];
+  const right = normalize(cross(fwd, face < 0 ? [0, 1, 0] : web.faces[face][1])), up = cross(right, fwd);
   const eye = [state.x, state.y, state.z];
-  const fov = (Number($('lens').value) * Math.PI) / 180, tanHalf = Math.tan(fov / 2), aspect = w / h;
+  const fov = ((state.fov ?? Number($('lens').value)) * Math.PI) / 180, tanHalf = face < 0 ? Math.tan(fov / 2) : 1, aspect = face < 0 ? w / h : 1;
   const nearP = 0.25, farP = 40000, f = 1 / tanHalf;
   const proj = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, farP / (nearP - farP), -1, 0, 0, (nearP * farP) / (nearP - farP), 0];
-  const viewProj = multiply(proj, lookAt(eye, fwd, [0, 1, 0]));
+  const viewProj = multiply(proj, lookAt(eye, fwd, up));
 
   if (state.life?.ready && !offscreen) {
     // Days pass on the clock and months on the calendar only while they are slow enough to watch without flicker.
@@ -952,8 +1052,11 @@ function frame(now) {
   // The sun rises in the east, stands in the south at noon and sets in the west.
   const hour = Number($('hour').value);
   const day = ((hour - 6) / 12) * Math.PI;
-  const el = Math.sin(day) * ((num('noon', 58) * Math.PI) / 180), az = Math.PI / 2 - day;
-  const sun = normalize([Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)]);
+  const sunAt = (turn, lift = 0) => {
+    const el = Math.sin(turn) * ((num('noon', 58) * Math.PI) / 180) + lift, az = Math.PI / 2 - turn;
+    return normalize([Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)]);
+  };
+  const sun = sunAt(day);
   // Weather that changes by itself moves the sliders. It comes from the global simulation.
   const setting = region.info.setting;
   let hoursPast = 0;
@@ -1006,7 +1109,10 @@ function frame(now) {
   // Under water the eye adapts only part of the way, so going deeper looks darker,
   // as it does to a diver. Past about 150 m only the lamp and living lights show much.
   // The eye opens up as twilight fades, then the stars take over.
-  const down = -sun[1], twilight = !hasAir || down < 0 ? 1 : 1 + 60 * Math.min(1, down / 0.16) ** 2 * Math.max(0, Math.min(1, (0.3 - down) / 0.1));
+  // A fire nearby keeps it from opening.
+  let glare = 0;
+  for (const [fx, fz] of wildfire.fronts) glare += 625 / ((fx - state.x) ** 2 + (fz - state.z) ** 2 + 625);
+  const down = -sun[1], twilight = !hasAir || down < 0 ? 1 : 1 + (60 * Math.min(1, down / 0.16) ** 2 * Math.max(0, Math.min(1, (0.3 - down) / 0.1))) / (1 + 9 * Math.min(1, glare));
   const auto = (1 + 1.5 * (1 - Math.max(0, Math.min(1, sun[1] / 0.45))) + overcast0 * (1.0 + 1.6 * Math.max(0, Math.min(1, (rain - 0.25) / 0.6))))
     * (under ? 1 + 0.8 * (1 - Math.min(1, daylight * 4)) : 1);
   const sunCol = sunColour(sun[1], state.y);
@@ -1074,7 +1180,6 @@ function frame(now) {
     const dx = state.x - lava.x, dz = state.z - lava.z, far = Math.hypot(dx, dz) || 1, k = Math.min(1, (lava.radiusM * 0.6) / far);
     spots.unshift({ x: lava.x + dx * k, y: lava.levelM + 25, z: lava.z + dz * k, r: lava.radiusM * 0.9, col: [1, 0.32, 0.07], power: (1.6 + 0.25 * Math.sin(state.time * 1.3)) / twilight ** 0.75 });
   }
-  for (const l of state.life?.lights ?? []) spots.unshift({ ...l, power: l.power / twilight ** 0.75 });
   if (state.bolt && state.flash > 0.01) spots.unshift({ x: light[0], y: light[1], z: light[2], r: 900, col: [0.72, 0.8, 1.0], power: 5 * Math.min(1.5, state.flash) });
   const lit = spots.slice(0, MAX_LIGHTS);
   uniforms.set([lampOn ? 12 : 0, lit.length, 0, 0, ...moon, moonPower], 96);
@@ -1102,6 +1207,13 @@ function frame(now) {
   }
   uniforms.set([streaks.length, (2 * tanHalf) / h, ((hour - 12) * Math.PI) / 12, (place.latDeg * Math.PI) / 180], 192);
   streaks.forEach((m, i) => uniforms.set([...m.from, m.glow, ...m.to, m.green], 196 + i * 8));
+  // The fire on the ground, if one burns here.
+  const lifeDt = offscreen ? Math.max(0, state.time - (state.lifeTime ?? state.time)) : dt;
+  state.lifeTime = state.time;
+  if (state.life && offscreen) state.life.clip = (state.time - num('t', 0)) / 86400;
+  const encoder = device.createCommandEncoder(), burning = state.life?.ready ? state.life.fireNow() : null;
+  if (burning) state.fireBegan = burning.began;
+  wildfire.update(encoder, { f: burning, hours: state.life ? (state.life.today() - (state.fireBegan ?? 0)) * 24 : 0, pace: offscreen ? 0 : state.life?.pace ?? 0, wind: { dir: normalize([...flow.dir, 0]), speed: flow.speed }, wait: lifeDt, time: state.time, eye, still: offscreen });
   // The air for haze in front of things, and the aurora ring as seen from this latitude.
   const poleLat = (Math.max(-90, Math.min(90, num('maglat', place.latDeg + 10 * Math.cos((place.lonDeg * Math.PI) / 180)))) * Math.PI) / 180;
   const magnetic = state.facts.magnetic, [glow, glowHigh] = auroraColours(state.facts);
@@ -1111,7 +1223,9 @@ function frame(now) {
     ...(air ? air.mieExtinct : [0, 0, 0]), state.snow, ...(air ? air.g : [0, 0, 0]), snowShare,
     0, Math.sin(poleLat), -Math.cos(poleLat), magnetic.ovalLat, ...glow, auroraPower, ...glowHigh, 0, twilight, setting?.landform === 8 ? 1 : 0, state.life?.ready ? 1 : 0, autumn,
     ...(lava ? [lava.x, lava.z, lava.radiusM, lava.levelM] : [0, 0, 0, 0]),
+    ...wildfire.uniforms,
   ], 252);
+  uniforms.set(secondDisc(day, sunAt, tanHalf / h), 304);
   device.queue.writeBuffer(uniformBuffer, 0, uniforms);
   if (sound.on) {
     const sea = region.info.numbers?.seaShare > 0.02 || waterTop > -1 ? Math.max(0, 1 - Math.abs(state.y - Math.max(waterTop, 0)) / 60) : 0;
@@ -1126,6 +1240,20 @@ function frame(now) {
     ].join('\n');
   }
 
+  // Close to the web the ground is far out of focus, so the pictures taken from its hub stand in for it.
+  const webFar = web ? Math.hypot(...eye.map((v, i) => v - web.hub[i])) : Infinity, live = Math.max(0, Math.min(1, state.live ?? (webFar - 0.5) / 0.6));
+  if (web && face < 0) web.step(params.has('t') ? Math.max(0, Math.min(0.1, state.time - web.clock)) : dt, [flow.air[0] * 0.05, 0, flow.air[1] * 0.05]), web.clock = state.time;
+  const drawWeb = (encoder, out) => web.draw(encoder, out, {
+    w, h, eye, right, up, fwd, tanHalf, near: nearP, far: farP, sun, sunCol, exposure: (Number($('exposure').value) / 100) * auto * twilight,
+    live, depth: live > 0 ? depthTex : null, focus: state.focus ?? Math.max(0.05, webFar - 0.004), aperture: state.aperture ?? num('aperture', 4) / 1000, samples: state.samples ?? num('samples', 16),
+  });
+  if (web && face < 0 && live === 0) {
+    drawWeb(encoder, (offscreen ? colourTex : context.getCurrentTexture()).createView());
+    device.queue.submit([encoder.finish()]);
+    device.queue.onSubmittedWorkDone().then(() => { window.__frames = (window.__frames || 0) + 1; nextFrame(frame); });
+    return;
+  }
+
   // Choose plants again only after moving or turning a little.
   const lp = state.lastPick;
   if (!lp || Math.hypot(lp.x - state.x, lp.z - state.z, lp.y - state.y) > PICK_STEP || Math.abs(lp.yaw - state.yaw) > 0.06 || Math.abs(lp.pitch - state.pitch) > 0.1) {
@@ -1133,10 +1261,13 @@ function frame(now) {
     state.lastPick = { x: state.x, y: state.y, z: state.z, yaw: state.yaw, pitch: state.pitch };
   }
 
-  const lifeDt = offscreen ? Math.max(0, state.time - (state.lifeTime ?? state.time)) : dt;
-  state.lifeTime = state.time;
-  if (state.life && offscreen) state.life.clip = (state.time - num('t', 0)) / 86400;
-  state.lifeDraws = state.life && !OFF.has('animals') ? state.life.draw(eye, lifeDt, state.time, flow) : [];
+  state.lifeDraws = state.life && !OFF.has('animals') ? state.life.draw(eye, lifeDt, state.time, { fronts: wildfire.fronts, high: sun[1] }) : [];
+  // Whoever walks here parts the grass; whoever dives parts the weed.
+  const movers = [], low = state.y - region.heightAt(state.x, state.z) < 2.6;
+  if (low && (!offscreen || params.has('walk'))) movers.push({ x: state.x, z: state.z, r: 0.75, weight: 0.8 });
+  if (state.life?.herd && !OFF.has('animals')) for (const a of state.life.herd.animals.values()) if (Math.abs(a.x - state.x) < 16 && Math.abs(a.z - state.z) < 16) movers.push({ x: a.x, z: a.z, r: 0.45 + 0.55 * a.size, weight: 1 });
+  if (movers.length || bend.awake || !state.bendSet) { device.queue.writeBuffer(bendBuffer, 0, bend.step(lifeDt || 1e-3, state.x, state.z, movers)); state.bendSet = true; }
+  state.flockDraws = OFF.has('animals') ? [] : state.flocks.draw(eye, lifeDt, state.time, { day: sun[1] > -0.05, air: hasAir, still: offscreen, carcasses: state.life?.herd?.carcasses });
   if (state.life?.error) window.__error = state.life.error;
 
   if (state.water) {
@@ -1145,7 +1276,6 @@ function frame(now) {
     for (let left = steps; left > 0; left -= 50) state.water.step(Math.min(50, left), rain);
     state.soaked = true;
   }
-  const encoder = device.createCommandEncoder();
   if (state.beetles.length) {
     state.beetles.forEach((b, i) => beetlePose(b, state.time, footData, i * POSE_FLOATS));
     footData[3] = state.beetles.length;
@@ -1164,17 +1294,34 @@ function frame(now) {
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: skyTex.createView(), loadOp: 'clear', storeOp: 'store' }] });
     pass.setPipeline(pipes.skyBake); pass.setBindGroup(0, skyBind); pass.draw(3); pass.end();
   }
-  const drawPlants = (pass) => {
+  // Cliffs are sorted again whenever the eye has moved a few metres.
+  const crag = state.crag, eyeNow = [state.x, state.y, state.z];
+  if (crag.cells.length && !(crag.eye && Math.hypot(...eyeNow.map((v, k) => v - crag.eye[k])) < 6 && dot(fwd, crag.fwd) > 0.98)) {
+    const { data, ranges } = pickCrags(crag.cells, eyeNow, fwd);
+    device.queue.writeBuffer(crag.buffer, 0, data); crag.eye = eyeNow; crag.fwd = fwd; crag.ranges = ranges;
+  }
+  // The shadow map is too coarse to show the finest cut, so there each cell takes the next one down.
+  const drawCrags = (pass, pipelines, down = 0) => {
+    crag.ranges.forEach(([first, count], lod) => {
+      if (!count) return;
+      const k = Math.min(lod + down, CRAG_LODS.length - 1);
+      pass.setPipeline(pipelines[k]); pass.setVertexBuffer(0, crag.buffer); pass.setIndexBuffer(cragIndex[k].buffer, 'uint32'); pass.drawIndexed(cragIndex[k].count, count, 0, 0, first);
+    });
+    pass.setIndexBuffer(state.indexBuffer, 'uint32');
+  };
+  const drawPlants = (pass, fur) => {
     pass.setVertexBuffer(1, state.instanceBuffer);
     for (const d of state.draws) { pass.setVertexBuffer(0, d.model.buffer); pass.draw(d.model.vertices, d.count, 0, d.first); }
-    if (!state.lifeDraws.length) return;
-    pass.setVertexBuffer(1, state.life.instances);
-    for (const d of state.lifeDraws) { pass.setVertexBuffer(0, d.model.buffer); pass.draw(d.model.vertices, d.count, 0, d.first); }
+    for (const [draws, instances] of [[state.lifeDraws, state.life?.instances], [state.flockDraws, state.flocks.instances]]) if (draws.length) {
+      pass.setVertexBuffer(1, instances);
+      for (const d of draws) if (fur || !d.fur) { pass.setVertexBuffer(0, d.model.buffer); pass.draw(d.model.vertices, d.count, 0, d.first); }
+    }
   };
   {
     const pass = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: shadowTex.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
     pass.setBindGroup(0, state.lightBind);
     pass.setPipeline(pipes.shadowTerrain); pass.setIndexBuffer(state.indexBuffer, 'uint32'); pass.drawIndexed(state.indexCount);
+    drawCrags(pass, pipes.shadowCrags, 1);
     if (state.draws.length && !OFF.has('shadows')) { pass.setPipeline(pipes.shadowPlant); drawPlants(pass); }
     pass.end();
   }
@@ -1189,29 +1336,43 @@ function frame(now) {
     });
     pass.setBindGroup(0, state.mainBind);
     pass.setPipeline(pipes.terrain); pass.setIndexBuffer(state.indexBuffer, 'uint32'); pass.drawIndexed(state.indexCount);
+    drawCrags(pass, pipes.crags);
     if (state.detailOn) { pass.setPipeline(pipes.detail); pass.setIndexBuffer(detailBuffer, 'uint32'); pass.drawIndexed(detailIndex.length); pass.setIndexBuffer(state.indexBuffer, 'uint32'); }
-    if (state.draws.length) { pass.setPipeline(pipes.plant); drawPlants(pass); }
+    if (state.draws.length) { pass.setPipeline(pipes.plant); drawPlants(pass, true); }
     if (!OFF.has('water')) { pass.setPipeline(pipes.water); pass.drawIndexed(state.indexCount); }
+    if (wildfire.embers && !OFF.has('embers')) { pass.setPipeline(pipes.ember); pass.setVertexBuffer(0, wildfire.emberBuffer); pass.draw(6, wildfire.embers); }
     pass.end();
   }
-  if (state.life?.fireCount || !state.veilClear) {
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [{ view: veilTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
-      depthStencilAttachment: { view: depthTex.createView(), depthReadOnly: true },
-    });
-    if (state.life?.fireCount) { pass.setPipeline(pipes.fire); pass.setBindGroup(0, state.mainBind); pass.setVertexBuffer(0, state.life.fireBuffer); pass.draw(6, state.life.fireCount); }
+  const veiled = !OFF.has('smoke') && wildfire.active && (wildfire.burning > 0 || wildfire.smoky);
+  if (veiled || !state.veilClear) {
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: veilTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
+    if (veiled) {
+      state.veilBind ??= device.createBindGroup({ layout: veilLayout, entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: sampler }, { binding: 3, resource: region.textures.height.createView() }, { binding: 9, resource: skyTex.createView() },
+        { binding: 15, resource: depthTex.createView() }, { binding: 16, resource: vol3(noise.shape) }, { binding: 17, resource: vol3(noise.detail) },
+        { binding: 26, resource: { buffer: wildfire.buffer } }, { binding: 28, resource: wildfire.view }, { binding: 29, resource: wildfire.clamp },
+      ] });
+      pass.setPipeline(pipes.veil); pass.setBindGroup(0, state.veilBind); pass.draw(3);
+    }
     pass.end();
-    state.veilClear = !state.life?.fireCount;
+    state.veilClear = !veiled;
   }
   {
     const finish = (target, pipeline) => {
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
       pass.setPipeline(pipeline); pass.setBindGroup(0, postBind); pass.draw(3); pass.end();
     };
-    finish(offscreen ? colourTex : context.getCurrentTexture(), pipes.post);
+    const out = offscreen ? colourTex : context.getCurrentTexture();
+    if (face >= 0 || (web && webFar < 60)) {
+      pipes.linear ??= postPipeline(HDR, true);
+      const size = face >= 0 ? web.faceSize : null, view = web.sceneTarget(size ?? w, size ?? h);
+      finish({ createView: () => view }, pipes.linear);
+      if (face >= 0) web.keepFace(encoder, view, face); else drawWeb(encoder, out.createView());
+    } else finish(out, pipes.post);
     if (state.copy) finish(state.copy.texture, pipes.copy);
   }
   device.queue.submit([encoder.finish()]);
+  if (face >= 0) { web.face++; Object.assign(state, web.away); state.lastPick = null; device.queue.onSubmittedWorkDone().then(() => nextFrame(frame)); return; }
   state.copy?.done(); state.copy = null;
   // Wait for the graphics card before starting the next frame, so slow machines do not fall behind.
   device.queue.onSubmittedWorkDone().then(() => { if (!offscreen || (state.local !== 'loading' && (!state.life || state.life.ready))) window.__frames = (window.__frames || 0) + 1; nextFrame(frame); });

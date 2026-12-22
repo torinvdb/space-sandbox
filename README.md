@@ -63,7 +63,7 @@ Open the printed address. The studio lists every system, planet and place under 
 | --- | --- |
 | Library | Open anything baked, or start from an example |
 | System | The system on the holo table: orbits, habitable zone and frost line, planets moving on their real orbits. Or the rendered 3D view. The star's numbers. For every body: radius, mass, density, gravity, escape speed, orbit, temperature, its layers drawn as a cross-section, its air by gas, its elements by mass and a periodic table of what it holds. Bake a place on any world |
-| New system | A star or a black hole at the centre, and sliders for its mass, metallicity, planets, moons, comets and belts. The holo table updates as you drag. Pick a body and change its mass, iron, water, orbit and tilt; radius, density, gravity and air are solved again |
+| New system | A star, a pair of stars or a black hole at the centre, and sliders for its mass, metallicity, planets, moons, comets and belts. The holo table updates as you drag. Pick a body and change its mass, iron, water, orbit and tilt; radius, density, gravity and air are solved again |
 | New planet | Start from an example, set size, sea, relief, climate and make-up, and see a quick hologram of the globe before baking |
 | Elements | The periodic table with atomic data and the Sun's abundances |
 
@@ -84,7 +84,7 @@ space-sandbox view
 
 `bake` on a system recipe writes `out/sunlike/system.json` (the star, every planet, moon and ring, with orbits and physical numbers) and bakes a full globe for each rocky planet and large moon into `out/sunlike/worlds/<body>/`. Each world's climate comes from its distance to the star and its air.
 
-Open `system.html` at the printed address.
+Open `system.html` at the printed address. `cosmos.html` carries on outward, from the nearest stars to the galaxy and the galaxies beyond.
 
 | Control | Effect |
 | --- | --- |
@@ -129,11 +129,15 @@ Wind blows from the panel's speed and the rain, wanders in direction and strengt
 
 Waves come from the wind: a long swell is always running at sea, chop and whitecaps build above about 5 m/s, foam streaks along the wind in a gale, and waves break as surf where the water gets shallow. Lakes get only the short waves their width allows, and fast rivers only ripples.
 
-Within about 35 m, trees and shrubs carry real leaves: each one a blade folded along its midrib and curling toward the tip, cut to its outline with veins and a toothed edge in the shader, set in pairs or spirals along short shoots and turned to the light. Conifers carry flat sprays of needles, ferns, acacias and palms carry fronds of leaflets. Leaves are paler underneath, catch the sun on their waxy top side, and glow with the veins dark when the sun is behind them. Further off they become leaf cards, and far away solid leaf masses. Grass, reeds and tussock blades are folded along the midrib and curve over. Close to the eye the ground is a fine mesh of its own, a vertex every 25 cm, raised into real relief by what it is made of: hummocks under grass, roots and leaf drifts on the forest floor, ripples in sand, pebbles in bare earth, blocks of rock, loose stones in scree. Pebbles, fallen sticks and dead leaves lie about within about 20 m. `&off=relief` and `&off=clutter` turn these off.
+Within about 35 m, trees and shrubs carry real leaves: each one a blade folded along its midrib and curling toward the tip, cut to its outline with veins and a toothed edge in the shader, set in pairs or spirals along short shoots and turned to the light. Conifers carry flat sprays of needles, ferns, acacias and palms carry fronds of leaflets. Leaves are paler underneath, catch the sun on their waxy top side, and glow with the veins dark when the sun is behind them. Further off they become leaf cards, and far away solid leaf masses. Grass, reeds and tussock blades are folded along the midrib and curve over. Close to the eye the ground is a fine mesh of its own, a vertex every 25 cm, raised into real relief by what it is made of: hummocks under grass, roots and leaf drifts on the forest floor, ripples in sand, pebbles in bare earth, blocks of rock, loose stones in scree. Moss spreads over damp ground and up trunks, clay cracks as it dries, and rain cuts rills into bare slopes. Pebbles, fallen sticks and dead leaves lie about within about 20 m. Grass and low plants part around you and around animals, and trodden grass takes about a minute to stand up again. `&off=relief` and `&off=clutter` turn these off.
 
 Water meets the land where its surface runs into the ground, so shores follow the ground exactly. Sand and soil stay dark and wet just above the waterline, and on the sea shore each wave runs up the beach and drains back.
 
-Animals are placed around the eye from the biome and the time of day: birds overhead, butterflies over grass by day, dragonflies at the water's edge, beetles on the forest floor, crabs on sandy shores and fireflies after dusk. At night the moon and stars light the ground, and lightning lights it for a moment. `&off=animals` leaves the animals out; `&moon=0` takes the moon away.
+Cliffs near the eye have real depth: beds of rock stand out as ledges or lie back in hollows, joints cut them into blocks, clefts run from top to bottom, and fallen blocks lie at the foot.
+
+Grazers and hunters are built bone by bone, with limb proportions measured on living species, muscles over the bones, and fur, hooves, paws and horns. They walk, trot and gallop with planted feet. Grazers feed, watch, lie down to chew and walk to water together. Light ones leap and dodge when chased, heavy ones stand and face the hunter, and newborns lie hidden. Cats stalk and sprint; wolves run in packs. A kill feeds the pack, and birds come down to what is left.
+
+Animals are placed around the eye from the biome and the time of day. Birds flock, land to feed and take off together. There are butterflies over grass by day, dragonflies at the water's edge, beetles on the forest floor, crabs on sandy shores and fireflies after dusk. At night the moon and stars light the ground, and lightning lights it for a moment. `&off=animals` leaves the animals out; `&moon=0` takes the moon away.
 
 ### Landforms
 
@@ -159,7 +163,7 @@ Every land cell of a globe is one of 14 landforms, set by its height, relief, cl
 
 ### Life and time
 
-A patch on land is alive. Trees sprout, shade each other, grow old and burn. Grazers follow the grass and predators follow the grazers. Pick a speed under "Speed of time", from real time to 100 years a second. The panel shows the year, how many of each kind there are, a chart of their numbers and a list of what happened. "Climate change" makes the place colder or warmer, and "Start a fire ahead" lights the grass in front of you.
+A patch on land is alive. Trees sprout, shade each other, grow old and burn. Dead ones stand for some years, then fall and leave a log and a stump, which gather moss and rot at the pace the climate allows. Grazers follow the grass and predators follow the grazers. Many herds travel through the year after the wave of new grass. Pick a speed under "Speed of time", from real time to 100 years a second. The panel shows the year, how many of each kind there are, a chart of their numbers and a list of what happened. Near you the animals graze, rest, keep to their herd, hunt, and run from hunters, from flames and from you. "Climate change" makes the place colder or warmer, and "Start a fire ahead" lights the grass in front of you.
 
 ```
 space-sandbox life temperate --region savanna --years 200
@@ -194,7 +198,7 @@ Kelp, seagrass and sea fans lean with the current and sway to and fro with the s
 
 | Sea floor | What lives there |
 |---|---|
-| coral reef | Branching, table, plate and pillar coral, soft coral, sea fans, sponges, anemones with clownfish, reef fish, turtles, crabs, sea stars. Coral heads rise from the sand in 1 to 6 m of water. |
+| coral reef | Branching, table, plate and pillar coral, soft coral, sea fans, sponges, anemones with clownfish, reef fish, turtles, rays, sharks, octopuses, giant clams, crabs, sea stars. Coral heads rise from the sand in 1 to 6 m of water. |
 | kelp forest | Giant kelp from a holdfast to a canopy at the surface, with a gas float under every blade, all moving with the swell. Fish, jellyfish, urchins and crabs. |
 | seagrass meadow | Dense seagrass, turtles, crabs and sea stars. |
 | vent field | Sulphide chimneys with glowing mouths and rising smoke, giant tube worms, white crabs, bacterial mats on black basalt. |
@@ -233,7 +237,7 @@ space-sandbox bake my-system.json
 | `view [dir] [--port n] [--host addr]` | Serves the studio and viewers for everything under `dir` (default `out`) |
 | `shot <target> --out file.png` | Renders a viewer picture with no window |
 
-`<recipe>` is a file path or an example name. Systems: `sunlike`, `red-dwarf`, `black-hole`. Planets: `airless`, `desert`, `ice`, `lava`, `ocean`, `temperate`, `volcanic`.
+`<recipe>` is a file path or an example name. Systems: `sunlike`, `red-dwarf`, `black-hole`, `two-suns`. Planets: `airless`, `desert`, `ice`, `lava`, `ocean`, `temperate`, `volcanic`.
 `<planet>` is a baked planet folder, a planet id under `out/`, or `<system>/<body>`.
 
 `space-sandbox help` lists every option.
@@ -269,6 +273,7 @@ space-sandbox shot temperate --region coral-reef --out reef.png --h -1.2 --pitch
 space-sandbox shot temperate --region vent-field --out vents.png
 space-sandbox shot temperate --region grassland --out night.png --hour 21.5
 space-sandbox shot temperate --region grassland --out wind.png --wind 70 --frames 48 --fps 12
+space-sandbox shot deep-space --out galaxy.png --ly 120000
 ffmpeg -framerate 12 -i wind-%03d.png -pix_fmt yuv420p wind.mp4
 ```
 
@@ -284,6 +289,9 @@ A system or planet picture takes a few seconds. A ground picture takes one to tw
 | `description` | | any text | The brief. Not used by the generator |
 | `centre` | `star` | `star`, `black hole` | What the planets go round |
 | `starMass` | 0 | 0, or 0.08 to 8 for a star, 3 to 40 for a black hole | Mass of the centre in Suns. 0 picks one from the seed |
+| `companion` | `none` | `none`, `close`, `wide` | A second star. In a `close` pair the planets go round both. A `wide` one circles outside the planets |
+| `companionMass` | 0 | 0, or 0.08 to `starMass` | Mass of the second star in Suns. 0 picks one from the seed |
+| `companionAu` | 0 | 0 to 10000 | Mean distance between the two stars. 0 leaves room for every planet. Planets that a pair would throw out are left out |
 | `planets` | 0 | 0 to 12 | Number of planets. 0 picks 5 to 9 from the seed |
 | `moons` | 1 | 0 to 2 | Moon count scale. 0 gives none, 2 twice the usual |
 | `habitable` | true | true, false | Place one rocky world with liquid water in the habitable zone |

@@ -81,3 +81,13 @@ ffmpeg -framerate 12 -i wind-%03d.png -pix_fmt yuv420p wind.mp4
 
 - Look at every picture before you describe it. If you cannot see images, report the file paths and say you did not check them.
 - Pictures are written only where `--out` says. Do not overwrite files the person made.
+
+## Deep space
+
+`space-sandbox shot deep-space --out galaxy.png --ly 120000`
+
+`--ly` is the distance from the Sun in light years: 10 for the nearest stars, 120000 for the whole galaxy, 4000000 for its neighbours, 300000000 for the web of galaxies. No bake is needed.
+
+## A spider's web
+
+Add `--web 1 --webx <m> --webz <m>` to a ground picture to hang a web with dew at that spot. Put the eye 0.1 to 0.5 m in front of it.

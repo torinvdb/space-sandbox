@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { makeEcosystem, YEAR } from '../viewer/sim/ecosystem.js';
-import { lightAnswer, makeForest, seedOf, type Land, type Plants } from '../viewer/sim/forest.js';
-import { forageNeed, miami } from '../viewer/sim/wildlife.js';
+import { lightAnswer, LOG, makeForest, rotRate, rotStage, seedOf, STUMP, type Land, type Plants } from '../viewer/sim/forest.js';
+import { forageNeed, makeWildlife, miami } from '../viewer/sim/wildlife.js';
 
 /** Level ground of one cover, with no plants on it yet or with a stand of one kind. */
 function level(sizeM: number, cover: number, celsius: number, moist = 150): Land {
@@ -55,6 +55,26 @@ describe('living world', () => {
     for (let p = 0; p < f.count; p++) if (f.T.age[p] > 60 && f.T.kind[p] === 1) grown++;
     expect(grown).toBeLessThan(2400 * 0.75);
   }, 30000);
+  it('rots dead wood at the pace measured in forests', () => {
+    // Half-lives: about 20 to 25 years at 10 C (Mackensen and others 2003), a few years in the wet tropics, a century or more in the cold.
+    const half = (celsius: number, damp: number) => Math.LN2 / rotRate(celsius, damp);
+    expect(half(10, 0.7)).toBeGreaterThan(15); expect(half(10, 0.7)).toBeLessThan(30);
+    expect(half(26, 0.7)).toBeLessThan(10);
+    expect(half(-10, 0.7)).toBeGreaterThan(100);
+    expect(half(10, 0.1)).toBeGreaterThan(half(10, 0.7));
+    expect([1, 0.5, 0.1].map(rotStage)).toEqual([0, 1, 2]);
+  });
+  it('leaves logs and stumps where trees fall, and lets them rot away', () => {
+    const f = makeForest(level(320, FOREST, 9), { rainMm: 1100, swingC: 9 }, stand(320, 700, 5, 0.9), 3);
+    for (let y = 0; y < 120; y += 2) f.step(2);
+    expect(f.logs.some((l) => l.kind === LOG)).toBe(true);
+    expect(f.logs.some((l) => l.kind === STUMP)).toBe(true);
+    const drawn = f.plants(), kinds = Array.from({ length: drawn.count }, (_, p) => drawn.look[p * 4]);
+    expect(kinds.filter((k) => k === LOG).length).toBe(f.measure().logs);
+    const left = f.logs[0].left;
+    f.step(1);
+    expect(f.logs[0].left).toBeLessThan(left);
+  }, 30000);
   const savanna = () => makeEcosystem({ land: level(1600, GRASS, 25, 110), setting: { rainMm: 740, tempC: 25, swingC: 3, seabed: 0 }, plants: stand(1600, 500, 4, 0.7), latDeg: 10, seed: seedOf('savanna') });
   it('keeps grazers in a savanna within the range seen in Africa, and burns it every few years', () => {
     const w = savanna();
@@ -66,6 +86,19 @@ describe('living world', () => {
     const share = w.burntHa / 256 / w.year;
     expect(1 / share).toBeGreaterThan(2); expect(1 / share).toBeLessThan(40);
   }, 60000);
+  it('leads the herds that travel along the wave of new grass (Merkle and others 2016)', () => {
+    const w = makeWildlife({ sizeM: 1600, pasture: () => ({ kg: 0.03, pale: 0.5 }), seed: 4 }); let sum = 0, n = 0;
+    for (let d = 0; d < 3 * YEAR; d += 1) {
+      w.step(1, { phase: (d / YEAR) % 1, warm: 0, celsius: 22, growing: 0.8, snow: 0, yearDay: d % YEAR, birthDay: 200 });
+      if (d > YEAR && d % 10 === 0) for (let p = 0; p < w.count; p++) if (w.A.kind[p] === 0) { sum += w.wave(w.A.z[p], d % YEAR); n++; }
+    }
+    // Animals that stayed put would see 0.5 on average.
+    expect(sum / n).toBeGreaterThan(0.6);
+  }, 30000);
+  it('takes an animal killed in the view out of the world and feeds its hunters', () => {
+    const w = savanna().wildlife!, before = w.count, id = w.A.id[0];
+    expect(w.take(id, 1)).toBe(true); expect(w.count).toBe(before - 1); expect(w.take(id, 1)).toBe(false);
+  });
   it('lives through the same years from the same seed', () => {
     const run = () => { const w = savanna(); w.advance(6 * YEAR, 5); return JSON.stringify([w.measure(), w.years, w.log]); };
     expect(run()).toBe(run());
