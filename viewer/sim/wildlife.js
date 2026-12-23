@@ -41,14 +41,15 @@ export const TRAITS = ['coat', 'bulk', 'legs'];
 /**
  * pasture(u, v) gives the grass capacity in kg per m2 and colour of the ground (0 dark to 1 pale) at a
  * place in the patch, u east and v south from -0.5 to 0.5. The country round the patch mirrors it.
+ * species: the light grazer, the heavy grazer and the predator.
  */
-export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 }) {
+export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600, species: kinds = SPECIES }) {
   const rnd = stream(seed ^ 0xa11ce);
   const normal = () => { let s = 0; for (let i = 0; i < 6; i++) s += rnd(); return (s - 3) * 1.414; };
   // Rich country feeds more animals, so less of it is needed for a fair number of them.
   let rich = 0;
   for (let k = 0; k < 400; k++) rich += pasture(rnd() - 0.5, rnd() - 0.5).kg / 400;
-  const each = (rich * 0.9) / (forageNeed(SPECIES[0].mass) * 365), reach = Math.min(reachM, Math.sqrt(most / Math.max(each, 1e-9)));
+  const each = (rich * 0.9) / (forageNeed(kinds[0].mass) * 365), reach = Math.min(reachM, Math.sqrt(most / Math.max(each, 1e-9)));
   const side = Math.ceil(Math.max(reach, sizeM, 3000) / CELL), span = side * CELL, bins = Math.max(1, Math.round(span / BIN));
   // Short sweet grass for the light grazers, and coarse stems and twigs only the heavy ones can live on.
   const cap = new Float32Array(side * side), grass = new Float32Array(side * side), stems = new Float32Array(side * side), pale = new Float32Array(side * side);
@@ -108,14 +109,14 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
     for (let i = 0; i < size; i++) add(kind, wrap(x + normal() * 60), wrap(z + normal() * 60), 1 + rnd() * 5, traits.map((t, k) => t + normal() * [0.1, 0.05, 0.1][k]), pack);
   }
   // Start near what the grass can feed, a third of it as large grazers.
-  const feeds = (kind) => (total * 1.1) / (forageNeed(SPECIES[kind].mass) * 365);
+  const feeds = (kind) => (total * 1.1) / (forageNeed(kinds[kind].mass) * 365);
   if (total > 0) {
     const herds = (kind, share) => { for (let left = Math.min(2600, feeds(kind) * share); left >= 1; left -= 14) arrive(kind, Math.min(14, Math.ceil(left))); };
     herds(0, 0.4); herds(1, 0.4);
     const prey = weigh();
-    for (let left = Math.round((prey * 0.004) / SPECIES[2].mass); left > 0; left -= 5) arrive(2, Math.min(5, left));
+    for (let left = Math.round((prey * 0.004) / kinds[2].mass); left > 0; left -= 5) arrive(2, Math.min(5, left));
   }
-  function weigh() { let m = 0; for (let p = 0; p < count; p++) if (!SPECIES[A.kind[p]].predator) m += SPECIES[A.kind[p]].mass * Math.exp(A.bulk[p]); return m; }
+  function weigh() { let m = 0; for (let p = 0; p < count; p++) if (!kinds[A.kind[p]].predator) m += kinds[A.kind[p]].mass * Math.exp(A.bulk[p]); return m; }
 
   const lists = Array.from({ length: bins * bins }, () => []);
   const by = [0, 0, 0];
@@ -139,11 +140,11 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
     for (const l of lists) l.length = 0;
     const hunters = [], camps = new Map(), hunger = new Map();
     packs.fill(0);
-    for (let p = 0; p < count; p++) { const b = binOf(A.x[p], A.z[p]); if (SPECIES[A.kind[p]].predator) { packs[b]++; hunters.push(p); hunger.set(A.pack[p], Math.min(hunger.get(A.pack[p]) ?? 1, A.store[p])); } else lists[b].push(p); }
+    for (let p = 0; p < count; p++) { const b = binOf(A.x[p], A.z[p]); if (kinds[A.kind[p]].predator) { packs[b]++; hunters.push(p); hunger.set(A.pack[p], Math.min(hunger.get(A.pack[p]) ?? 1, A.store[p])); } else lists[b].push(p); }
 
     // The middle of each herd, reckoned round the edge of the country from its first member.
     const herds = new Map();
-    for (let p = 0; p < count; p++) if (!SPECIES[A.kind[p]].predator) {
+    for (let p = 0; p < count; p++) if (!kinds[A.kind[p]].predator) {
       let h = herds.get(A.pack[p]); if (!h) herds.set(A.pack[p], h = { x: A.x[p], z: A.z[p], dx: 0, dz: 0, n: 0 });
       h.dx += wrap(A.x[p] - h.x); h.dz += wrap(A.z[p] - h.z); h.n++;
     }
@@ -155,7 +156,7 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
     const dead = [];
     const young = [];
     for (let p = 0; p < count; p++) {
-      const s = SPECIES[A.kind[p]], mass = s.mass * Math.exp(A.bulk[p]);
+      const s = kinds[A.kind[p]], mass = s.mass * Math.exp(A.bulk[p]);
       A.age[p] += dt / 365;
       const grown = Math.min(1, 0.25 + 0.75 * (A.age[p] / (0.55 * mass ** 0.25)));
       // A winter coat and a slower pace save food when nothing grows.
@@ -218,13 +219,13 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
             for (let k = 0; k < 4; k++) {
               const q = near[Math.floor(rnd() * near.length)];
               if (q === undefined || A.store[q] < -5) continue;
-              const m = SPECIES[A.kind[q]].mass * Math.exp(A.bulk[q]), old = A.age[q] / (6.5 * m ** 0.2);
+              const m = kinds[A.kind[q]].mass * Math.exp(A.bulk[q]), old = A.age[q] / (6.5 * m ** 0.2);
               const see = Math.abs(A.coat[q] - pale[cellOf(A.x[q], A.z[q])]);
               const e = (A.age[q] < 1 ? 1.8 : old > 0.75 ? 1.6 : 1) * (1 + 1.2 * (1 - Math.max(0, A.store[q]))) * (0.55 + 1.9 * see) * Math.exp(-1.1 * (A.legs[q] - 0.4)) * (by[A.kind[q]] / (by[A.kind[q]] + 5 * km2)) * (m * Math.min(1, 0.3 + A.age[q] / 2) > 6 * mass ? 0.45 : 1);
               if (e > ease) { ease = e; prey = q; }
             }
             if (prey >= 0 && rnd() < ease) {
-              const q = prey, m = SPECIES[A.kind[q]].mass * Math.exp(A.bulk[q]) * Math.min(1, 0.25 + A.age[q] / 2);
+              const q = prey, m = kinds[A.kind[q]].mass * Math.exp(A.bulk[q]) * Math.min(1, 0.25 + A.age[q] / 2);
               let meat = m * 0.6, least = 1;
               A.store[q] = -9; dead.push(q); tally.killed++;
               // The pack shares it.
@@ -257,7 +258,7 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
     const years = dt / 365;
     by.fill(0);
     for (let p = 0; p < count; p++) by[A.kind[p]]++;
-    for (let k = 0; k < 3; k++) if (by[k] < (k === 2 ? 4 : 8) && rnd() < years * 0.5 && (k === 2 ? weigh() > 6000 : total > 40 * forageNeed(SPECIES[k].mass) * 365)) arrive(k, k === 2 ? 5 : 10);
+    for (let k = 0; k < 3; k++) if (by[k] < (k === 2 ? 4 : 8) && rnd() < years * 0.5 && (k === 2 ? weigh() > 6000 : total > 40 * forageNeed(kinds[k].mass) * 365)) arrive(k, k === 2 ? 5 : 10);
   }
 
   return {
@@ -265,8 +266,8 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
     /** An animal killed in the view. Its hunters eat what they can hold. */
     take(id, pack) {
       for (let p = 0; p < count; p++) if (A.id[p] === id) {
-        const mass = SPECIES[A.kind[p]].mass * Math.exp(A.bulk[p]) * Math.min(1, 0.25 + A.age[p] / 2); let meat = mass * 0.6;
-        for (let k = 0; k < count; k++) if (meat > 0 && SPECIES[A.kind[k]].predator && A.pack[k] === pack) { const own = SPECIES[2].mass * Math.exp(A.bulk[k]), full = meatNeed(own) * 14 * own ** 0.25 * 1.6, bite = Math.min(meat, full * Math.max(0, 1 - A.store[k])); meat -= bite; A.store[k] = Math.min(1, A.store[k] + bite / full); }
+        const mass = kinds[A.kind[p]].mass * Math.exp(A.bulk[p]) * Math.min(1, 0.25 + A.age[p] / 2); let meat = mass * 0.6;
+        for (let k = 0; k < count; k++) if (meat > 0 && kinds[A.kind[k]].predator && A.pack[k] === pack) { const own = kinds[2].mass * Math.exp(A.bulk[k]), full = meatNeed(own) * 14 * own ** 0.25 * 1.6, bite = Math.min(meat, full * Math.max(0, 1 - A.store[k])); meat -= bite; A.store[k] = Math.min(1, A.store[k] + bite / full); }
         count--; tally.killed++;
         if (p !== count) for (const k of Object.keys(A)) A[k][p] = A[k][count];
         return true;
@@ -277,10 +278,10 @@ export function makeWildlife({ sizeM, pasture, seed, reachM = 9000, most = 2600 
     /** Share of the grass standing at a place in the patch. */
     grazed(x, z) { const c = cellOf(x, z); return cap[c] ? (grass[c] + stems[c]) / (2 * cap[c]) : 1; },
     measure() {
-      const by = SPECIES.map(() => ({ count: 0, coat: 0, bulk: 0, legs: 0 }));
+      const by = kinds.map(() => ({ count: 0, coat: 0, bulk: 0, legs: 0 }));
       for (let p = 0; p < count; p++) { const b = by[A.kind[p]]; b.count++; b.coat += A.coat[p]; b.bulk += A.bulk[p]; b.legs += A.legs[p]; }
       let g = 0; for (let c = 0; c < grass.length; c++) g += (grass[c] + stems[c]) / 2;
-      return { species: by.map((b, k) => ({ name: SPECIES[k].name, count: b.count, perKm2: b.count / km2, massKg: b.count ? SPECIES[k].mass * Math.exp(b.bulk / b.count) : 0, coat: b.count ? b.coat / b.count : 0, legs: b.count ? b.legs / b.count : 0 })), grass: total ? g / total : 0 };
+      return { species: by.map((b, k) => ({ name: kinds[k].name, count: b.count, perKm2: b.count / km2, massKg: b.count ? kinds[k].mass * Math.exp(b.bulk / b.count) : 0, coat: b.count ? b.coat / b.count : 0, legs: b.count ? b.legs / b.count : 0 })), grass: total ? g / total : 0 };
     },
   };
 }

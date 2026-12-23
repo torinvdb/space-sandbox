@@ -21,14 +21,16 @@
 
 import { cellOfDirection } from './cubesphere.ts';
 import { DUNE_CELL_M, DUNE_SIDE, duneField } from './dunes.ts';
+import { shapeCoast } from './coast.ts';
 import { flood } from './erosion.ts';
 import { grindTroughs } from './glacier.ts';
 import { growIce } from './ice.ts';
 import type { Globe } from './globe.ts';
 import { makeGrid, type Grid } from './grid.ts';
 import { hash3 } from './hash.ts';
-import { volcanoCrater, volcanoOf, volcanoSlope, type Volcano } from './landforms.ts';
+import { mesaHeight, volcanoCrater, volcanoOf, volcanoSlope, type Volcano } from './landforms.ts';
 import { meander, type Course } from './meander.ts';
+import { growRanges, growsRanges, upland } from './ranges.ts';
 import { fbm, ridged, smoothstep } from './noise.ts';
 import { scatterPlants, type Plants } from './plants.ts';
 import { cutRills, washiness } from './rills.ts';
@@ -47,6 +49,28 @@ export interface RegionOptions {
   hasAir: boolean;
   wetness: number;
   seed: number;
+  /** Set to lay the patch across a shoreline: the globe cell on the land side, which gives it its country and climate. */
+  coast?: Coast;
+}
+
+/** inland: unit vector from the sea to the land, metres east and north. */
+export interface Coast { cell: number; inland: [number, number] }
+
+/** Height of the land and the sea floor across a coast, along metres inland of the shoreline. */
+export function coastLean(along: number): number {
+  return along > 0 ? 130 * (along / (along + 2400)) : -60 * (along / (along - 2600));
+}
+
+/** What the globe says about height here, turned into a shoreline near the patch where one was asked for. */
+export function coastBase(base: number, coast: Coast | undefined, px: number, py: number): number {
+  if (!coast) return base;
+  const near = 1 - smoothstep(8000, 40000, Math.sqrt(px * px + py * py));
+  return near <= 0 ? base : base + (coastLean(px * coast.inland[0] + py * coast.inland[1]) - base) * near;
+}
+
+/** Share of the relief that is left near the sea, where the land flattens into a coastal plain. Off a coast patch the sea floor is smooth. */
+export function coastalRelief(base: number, coast: Coast | undefined): number {
+  return coast ? 0.06 + 0.94 * smoothstep(-4, 80, base) : 0.25 + 0.75 * smoothstep(-40, 90, base);
 }
 
 export interface Region {
@@ -67,7 +91,7 @@ export interface Region {
   temp: Int16Array;
   plants: Plants;
   /** Facts the globe handed down. */
-  setting: { baseHeightM: number; reliefM: number; rainMm: number; tempC: number; swingC: number; biome: number; riverKm2: number; seabed: number; landform: number; lava?: { x: number; z: number; radiusM: number; levelM: number } };
+  setting: { baseHeightM: number; reliefM: number; rainMm: number; tempC: number; swingC: number; biome: number; riverKm2: number; seabed: number; landform: number; coast?: Coast; lava?: { x: number; z: number; radiusM: number; levelM: number } };
 }
 
 export const DRY = -2147483648;
@@ -91,15 +115,26 @@ export function makePlaneGrid(n: number, cellM: number): Grid {
 }
 
 /** Smooth, seam-free reading of a globe map at any direction. */
-function makeSampler(globe: Globe) {
+export function makeSampler(globe: Globe) {
   const grid = makeGrid(globe.n);
   const reach = (2 / globe.n) * 1.6;
   const r2 = reach * reach;
+  // Every cell that can lie within reach, two steps out. With fewer the reading would jump where the nearest cell changes.
+  const kept = new Map<number, number[]>();
+  const around = (c0: number): number[] => {
+    let list = kept.get(c0);
+    if (!list) {
+      const set = new Set([c0]);
+      for (let k = 0; k < 8; k++) set.add(grid.nb[c0 * 8 + k]);
+      for (const c of [...set]) for (let k = 0; k < 8; k++) set.add(grid.nb[c * 8 + k]);
+      kept.set(c0, (list = [...set]));
+    }
+    return list;
+  };
   return (map: ArrayLike<number>, x: number, y: number, z: number, fix?: (v: number, cell: number) => number): number => {
-    const c0 = cellOfDirection(globe.n, x, y, z);
+    const c0 = cellOfDirection(globe.n, x, y, z), near = around(c0);
     let sum = 0, wsum = 0;
-    for (let k = -1; k < 8; k++) {
-      const c = k < 0 ? c0 : grid.nb[c0 * 8 + k];
+    for (const c of near) {
       const dx = grid.dir[c * 3] - x, dy = grid.dir[c * 3 + 1] - y, dz = grid.dir[c * 3 + 2] - z;
       const q = 1 - (dx * dx + dy * dy + dz * dz) / r2;
       if (q <= 0) continue;
@@ -147,7 +182,7 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
   const nx = cy * ez, ny = cz * ex - cx * ez, nz = -cy * ex;
 
   // What the globe says about this spot.
-  const gc = cellOfDirection(globe.n, cx, cy, cz);
+  const gc = o.coast?.cell ?? cellOfDirection(globe.n, cx, cy, cz);
   const ggrid = makeGrid(globe.n);
   let lo = Infinity, hi = -Infinity;
   for (let k = -1; k < 8; k++) {
@@ -158,7 +193,8 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
   const range = hi - lo;
   const rugged = smoothstep(250, 1400, range);
   const amp = Math.min(1300, 90 + 0.55 * range);
-  const riverKm2 = globe.flow[gc] * globe.flow[gc];
+  // A shoreline patch has no big river. Its bed would run on under the sea.
+  const riverKm2 = o.coast ? 0 : globe.flow[gc] * globe.flow[gc];
   const seaFloor = (v: number, c: number) => (globe.biome[c] === 0 || globe.biome[c] === 1 && v <= 0 ? Math.min(v, -30) : Math.max(v, 3));
 
   const landform = globe.landform[gc];
@@ -174,6 +210,10 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
   }
   const coneAt = new Float64Array(cones.length ? cells : 0);
 
+  // Hills and mountains are grown by rising and cutting. The rest starts from noise.
+  const grown = o.hasAir && !cones.length && growsRanges(landform, globe.biome[gc], sizeM);
+  const rise = new Float64Array(grown ? cells : 0);
+
   // 1. Relief: the globe's slope plus fractal country.
   const h = new Float64Array(cells);
   const baseAt = new Float64Array(cells);
@@ -184,7 +224,7 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     let dx = cx + (px * ex + py * nx) / R, dy = cy + (py * ny) / R, dz = cz + (px * ez + py * nz) / R;
     const inv = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz);
     dx *= inv; dy *= inv; dz *= inv;
-    const base = o.hasSea ? sample(globe.height, dx, dy, dz, seaFloor) : sample(globe.height, dx, dy, dz);
+    const base = coastBase(o.hasSea ? sample(globe.height, dx, dy, dz, seaFloor) : sample(globe.height, dx, dy, dz), o.coast, px, py);
     baseAt[c] = base;
     // Noise is read in planet space, so neighbouring patches would line up.
     const X = dx * R * L, Y = dy * R * L, Z = dz * R * L;
@@ -193,10 +233,10 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     const crest = ridged(seed + 14, X * 0.8 + wx, Y * 0.8, Z * 0.8 + wz, 9) - 0.45;
     const broad = fbm(seed + 15, X * 0.22, Y * 0.22, Z * 0.22, 2);
     let shape = hills * (1 - rugged) * 1.5 + crest * rugged * 2.2 + broad * 0.4;
-    // Near the sea the land flattens into a coastal plain.
     const shore = o.hasSea ? smoothstep(-40, 90, base) : 1;
-    shape *= 0.25 + 0.75 * shore;
+    if (o.hasSea) shape *= coastalRelief(base, o.coast);
     h[c] = base + amp * shape;
+    if (grown) rise[c] = upland(seed, X, Y, Z) * (0.2 + 0.8 * shore);
     if (cones.length) {
       // A young cone is smoother than the old country it stands on. It is not quite round, and its flanks are lumpy.
       let rise = 0, calmed = 1;
@@ -219,6 +259,10 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
   const canyon = landform === 8;
   const calm = marsh ? 0.3 : saltPan ? 0.06 : erg ? 0.12 : canyon ? 0.13 : 1;
   if (calm < 1) for (let c = 0; c < cells; c++) h[c] = baseAt[c] + (h[c] - baseAt[c]) * calm;
+  if (canyon) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const px = ((i + 0.5) / n - 0.5) * sizeM, py = ((j + 0.5) / n - 0.5) * sizeM;
+    h[j * n + i] += mesaHeight(seed, (cx * R + px * ex + py * nx) * L, (cy * R + py * ny) * L, (cz * R + px * ez + py * nz) * L);
+  }
   // What lives on the sea floor here: the centre cell's, or its nearest sea neighbour's.
   let bedKind = globe.seabed[gc];
   for (let k = 0; k < 8 && !bedKind; k++) bedKind = globe.seabed[ggrid.nb[gc * 8 + k]];
@@ -233,7 +277,8 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     const c = j * n + i;
     if (h[c] >= 0) continue;
     const px = ((i + 0.5) / n - 0.5) * sizeM, py = ((j + 0.5) / n - 0.5) * sizeM;
-    const knob = smoothstep(0.08, 0.45, fbm(seed + 31, px / 22, py / 22, 0, 3)) * 2.2 + 0.3 * fbm(seed + 32, px / 5, py / 5, 0, 2);
+    // Heads gather in patches, with bare sand of the same size between the patches.
+    const patch = smoothstep(-0.12, 0.22, fbm(seed + 34, px / 95, py / 95, 0, 3)), knob = smoothstep(0.02, 0.3, fbm(seed + 31, px / 24, py / 24, 0, 3)) * 2.6 * patch + 0.25 * fbm(seed + 32, px / 9, py / 9, 0, 2);
     h[c] = Math.min(-0.6, h[c] + knob - 0.3);
   }
   // A trench: a deep cleft across the patch with steep, stepped walls and a narrow floor.
@@ -262,6 +307,9 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
   // the uphill side, out on the downhill side, wandering in between. Its valley
   // is cut before erosion so side streams grow toward it.
   const level = new Float64Array(cells).fill(NaN);
+  // Levels that the river, its flood plain and the sea hold while the land around them grows.
+  const held = new Float64Array(grown ? cells : 0).fill(NaN);
+  if (grown) for (let c = 0; c < cells; c++) { if (coastal[c] && h[c] < 0) held[c] = h[c]; else h[c] = baseAt[c]; }
   const before0 = h.slice();
   let inflow = -1, inflowM2 = 0, outlet = -1;
   // Water runs off a volcano on all sides and sinks into a sand sea, so neither has a river across it.
@@ -282,6 +330,8 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     let total = 0;
     for (let q = 0; q < legs; q++) total += gapOf(path, q);
     const points = Math.ceil(total * 2);
+    // The bed is read as it was before this cut. Reading it while cutting would wear the river down a little at every point.
+    const bed = final ? h.slice() : h;
     let run = Infinity, leg = 0, legStart = 0, legLen = gapOf(path, 0);
     for (let p = 0; p <= points; p++) {
       const s = p / points, along = s * total;
@@ -292,7 +342,7 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
       // Erosion may have cut the valley below the planned course since it was laid out.
       // The finished river follows the ground as it now is, and never runs uphill.
       let lv = l0 + (l1 - l0) * s;
-      if (final) { lv = Math.min(lv, h[cellOf(x, y)] + depth, run); run = lv; }
+      if (final) { lv = Math.min(lv, bed[cellOf(x, y)] + depth, run); run = lv; }
       if (main && p === 0) inflow = cellOf(x, y);
       if (main && p === points) outlet = cellOf(x, y);
       // Stamp only every few points away from the channel itself, to save time.
@@ -313,6 +363,7 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
         // Old banks and bars leave the plain slightly uneven, so rain does not run off it in ruled lines.
         else if (dist <= flat) ground = lv + 0.5 + (dist - half) * 0.006 + (final ? 0 : 1.1 * (0.5 + fbm(seed + 94, i * cellM * 0.011, j * cellM * 0.011, 0, 4)));
         else ground = lv + 0.5 + (flat - half) * 0.006 + (dist - flat) * (canyon ? 2.4 : 0.1 + 0.3 * rugged) * wob;
+        if (grown && !final && dist <= half + (flat - half) * 0.3) { const v = Math.max(ground, lv); if (!(held[t] <= v)) held[t] = v; }
         // Smooth minimum, so the valley side meets the hills without a crease.
         const soft = final ? 0.6 : 14;
         const gap = Math.max(0, soft - Math.abs(h[t] - ground)) / soft;
@@ -393,7 +444,14 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     }
   };
   if (river) cutValley(false);
-  if (river && !canyon) {
+  if (grown) {
+    const at = (map: Float64Array) => (x: number, y: number) => {
+      const i = Math.min(n - 1, Math.max(0, Math.floor(x / cellM + n / 2))), j = Math.min(n - 1, Math.max(0, Math.floor(y / cellM + n / 2)));
+      return map[j * n + i];
+    };
+    h.set(growRanges({ n, cellM, seed, reliefM: amp * 1.25 * Math.min(1.4, Math.sqrt(sizeM / 5000)), rugged, rise: at(rise), base: at(baseAt), held, makeGrid: makePlaneGrid }));
+  }
+  if (river && !canyon && !grown) {
     // The country around a river drains toward it: raise the land gently with distance from the valley.
     const steps = new Uint16Array(cells).fill(65535);
     const ceiling = new Float64Array(cells);
@@ -462,7 +520,7 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
   const plainRock = canyon ? 0 : 1;
   const tiltAt = new Float64Array(canyon ? cells : 0);
   if (canyon) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) tiltAt[j * n + i] = 14 * fbm(seed + 72, (i * cellM) / 3000, (j * cellM) / 3000, 0, 2);
-  if (o.hasAir) {
+  if (o.hasAir && !grown) {
     const kdt = 0.0016 * (0.3 + 1.4 * o.wetness) * (canyon ? 3.2 : 1);
     const steps = canyon ? 44 : 26;
     // Canyon country is a stack of level beds. Hard ones stand as cliffs, soft ones wear back to
@@ -525,6 +583,8 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     const pairs = [[s, s + n], [(n - 1) * n + s, (n - 2) * n + s], [s * n, s * n + 1], [s * n + n - 1, s * n + n - 2]];
     for (const [edge, inner] of pairs) if (h[inner] < h[edge]) h[edge] = h[inner];
   }
+
+  if (o.hasSea && landform !== 10 && bedKind !== 7) shapeCoast(h, { n, cellM, seed, coastal, keepFloor: bedKind === 3 || bedKind === 4 || bedKind === 5, ...(bedKind === 3 && o.coast ? { wallTo: baseAt } : {}), bold: marsh || landform === 14 ? 0 : 0.35 + 0.65 * Math.min(1, range / 300) });
 
   // Craters are cut last: rain has had no time to fill them.
   for (const k of cones) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
@@ -677,7 +737,7 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
     if (wet) cv = 0;
     else if (ice && ice[c] > 0) cv = 13;
     else if (coneAt.length && coneAt[c] > 60 && t + swHere * 0.4 > -1.5 && coneAt[c] / 3000 + 0.5 * fbm(seed + 65, i * cellM * 0.0016, j * cellM * 0.0016, 0, 4) > 0.16 + 0.5 * rainN) cv = sl > 0.8 || fbm(seed + 66, i * cellM * 0.005, j * cellM * 0.005, 0, 4) > 0.05 ? 12 : 11;
-    else if (sl > (canyon ? 0.85 : 1.05)) cv = 5;
+    else if (sl > (canyon ? 0.85 : grown ? 0.92 + 0.35 * fbm(seed + 67, i * cellM * 0.013, j * cellM * 0.013, 0, 4) : 1.05)) cv = 5;
     else if (sl > (canyon ? 0.55 : 0.72)) cv = 6;
     else if (kind === 1 || t + swHere * 0.4 < -1.5 && o.hasAir && o.wetness > 0.1) cv = 7;
     else if (!o.hasAir || kind === 9) cv = sl > 0.3 ? 6 : 9;
@@ -702,9 +762,9 @@ export function bakeRegion(globe: Globe, o: RegionOptions): Region {
   for (let c = 0; c < cells; c++) if (level[c] === level[c]) waterDepth[c] = Math.max(0, level[c] - h[c]);
   // Report the globe's own biome where it names flat country the local rule cannot.
   const biome = marsh || saltPan || erg ? globeKind : classify(tHere, swHere, mmHere, o.hasAir);
-  const plants = scatterPlants({ n, cellM, sizeM, seed: seed ^ 0x7007, h, slope, moist, cover, temp, wdist, swingC: swHere, rainMm: mmHere, hasAir: o.hasAir, bareSand: erg, depth: waterDepth, seabed: bedKind, classify });
+  const plants = scatterPlants({ n, cellM, sizeM, seed: seed ^ 0x7007, h, slope, moist, cover, temp, wdist, swingC: swHere, rainMm: mmHere, hasAir: o.hasAir, bareSand: erg, depth: waterDepth, seabed: bedKind, surf: o.coast !== undefined, classify });
   return {
     n, sizeM, cellM, height, water, moist, cover, flow, temp, plants,
-    setting: { baseHeightM: Math.round(hGlobe), reliefM: Math.round(range), rainMm: Math.round(mmHere), tempC: Math.round(tHere * 10) / 10, swingC: Math.round(swHere * 10) / 10, biome, riverKm2, seabed: bedKind, landform, ...(lava ? { lava } : {}) },
+    setting: { ...(o.coast ? { coast: o.coast } : {}), baseHeightM: Math.round(hGlobe), reliefM: Math.round(range), rainMm: Math.round(mmHere), tempC: Math.round(tHere * 10) / 10, swingC: Math.round(swHere * 10) / 10, biome, riverKm2, seabed: bedKind, landform, ...(lava ? { lava } : {}) },
   };
 }

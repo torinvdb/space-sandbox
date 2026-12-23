@@ -28,33 +28,33 @@ export interface Drainage {
 class Heap {
   keys: Float64Array; ids: Int32Array; size = 0;
   constructor(capacity: number) { this.keys = new Float64Array(capacity); this.ids = new Int32Array(capacity); }
-  private less(a: number, b: number): boolean {
-    return this.keys[a] < this.keys[b] || (this.keys[a] === this.keys[b] && this.ids[a] < this.ids[b]);
-  }
-  private swap(a: number, b: number): void {
-    const k = this.keys[a]; this.keys[a] = this.keys[b]; this.keys[b] = k;
-    const i = this.ids[a]; this.ids[a] = this.ids[b]; this.ids[b] = i;
-  }
+  // Entries shift into the gap as it moves, and the new one is written once, where it stops.
   push(key: number, id: number): void {
+    const { keys, ids } = this;
     let at = this.size++;
-    this.keys[at] = key; this.ids[at] = id;
-    while (at > 0) { const up = (at - 1) >> 1; if (!this.less(at, up)) break; this.swap(at, up); at = up; }
+    while (at > 0) {
+      const up = (at - 1) >> 1, k = keys[up];
+      if (k < key || (k === key && ids[up] < id)) break;
+      keys[at] = k; ids[at] = ids[up]; at = up;
+    }
+    keys[at] = key; ids[at] = id;
   }
   pop(): number {
-    const id = this.ids[0];
-    this.size--;
-    if (this.size > 0) {
-      this.keys[0] = this.keys[this.size]; this.ids[0] = this.ids[this.size];
+    const { keys, ids } = this, top = ids[0], size = --this.size;
+    if (size > 0) {
+      const key = keys[size], id = ids[size];
       let at = 0;
       for (;;) {
-        const l = at * 2 + 1, r = l + 1; let m = at;
-        if (l < this.size && this.less(l, m)) m = l;
-        if (r < this.size && this.less(r, m)) m = r;
-        if (m === at) break;
-        this.swap(at, m); at = m;
+        let m = at * 2 + 1;
+        if (m >= size) break;
+        const r = m + 1;
+        if (r < size && (keys[r] < keys[m] || (keys[r] === keys[m] && ids[r] < ids[m]))) m = r;
+        if (key < keys[m] || (key === keys[m] && id < ids[m])) break;
+        keys[at] = keys[m]; ids[at] = ids[m]; at = m;
       }
+      keys[at] = key; ids[at] = id;
     }
-    return id;
+    return top;
   }
 }
 

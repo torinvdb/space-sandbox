@@ -10,6 +10,8 @@ Runs on your own machine. No account, key, network call or paid service. Every s
 
 ![A coral reef on that world](docs/reef.png)
 
+![The creature maker](docs/creatures.png)
+
 ![A comet with its gas and dust tails](docs/comet.png)
 
 ![A black hole and its gas disc, bending the light behind them](docs/black-hole.png)
@@ -123,11 +125,20 @@ space-sandbox region sunlike/f --biome wetland
 space-sandbox view
 ```
 
+Add `--coast` for an open shore, with beaches in the bays and cliffs on the headlands:
+
+```
+space-sandbox region temperate --coast --biome "tropical forest"
+space-sandbox region temperate --coast --seabed "coral reef"
+```
+
+`region` also bakes the land around the patch, out past the horizon. That takes about 20 seconds more, and up to a minute in mountains; `--no-around` leaves it out, and `--around <name>` adds it to a patch baked earlier.
+
 Open `ground.html` at the printed address. Drag to look, W A S D to move. With walking off, E rises and Q sinks, down through the water surface to the sea floor. L switches the lamp on or off. The panel sets time of day, clouds, rain, wind, haze and mist. Turn walking off to fly up through the clouds. Add `&quality=0.5` to the address on a weak graphics card or `&quality=2` on a strong one. `&flow=0` turns the water simulation off.
 
 Wind blows from the panel's speed and the rain, wanders in direction and strength, and comes in gusts that roll across the ground and water downwind: grass, trees and leaves bend and rock with it, harder in a storm. "Weather runs by itself" takes cloud, rain and wind from the same global simulation the planet view shows, so a front seen from orbit is the one that arrives overhead. "Weather speed" sets how many hours pass each second, and "Time of year" moves the season: cold rain falls as snow and settles. "Sound" plays wind, rain, surf and thunder, with thunder delayed by its distance. `&winddir=90` sets the wind's main heading in degrees.
 
-Waves come from the wind: a long swell is always running at sea, chop and whitecaps build above about 5 m/s, foam streaks along the wind in a gale, and waves break as surf where the water gets shallow. Lakes get only the short waves their width allows, and fast rivers only ripples.
+Waves come from the wind: a long swell is always running at sea, chop and whitecaps build above about 5 m/s, foam streaks along the wind in a gale, and on a coast the swell bends toward the shore, stands up as the water gets shallow, breaks at about 0.8 of the depth, curls over in a falling lip that throws spray, and runs up the sand as foam. Lakes get only the short waves their width allows, and fast rivers only ripples.
 
 Within about 35 m, trees and shrubs carry real leaves: each one a blade folded along its midrib and curling toward the tip, cut to its outline with veins and a toothed edge in the shader, set in pairs or spirals along short shoots and turned to the light. Conifers carry flat sprays of needles, ferns, acacias and palms carry fronds of leaflets. Leaves are paler underneath, catch the sun on their waxy top side, and glow with the veins dark when the sun is behind them. Further off they become leaf cards, and far away solid leaf masses. Grass, reeds and tussock blades are folded along the midrib and curve over. Close to the eye the ground is a fine mesh of its own, a vertex every 25 cm, raised into real relief by what it is made of: hummocks under grass, roots and leaf drifts on the forest floor, ripples in sand, pebbles in bare earth, blocks of rock, loose stones in scree. Moss spreads over damp ground and up trunks, clay cracks as it dries, and rain cuts rills into bare slopes. Pebbles, fallen sticks and dead leaves lie about within about 20 m. Grass and low plants part around you and around animals, and trodden grass takes about a minute to stand up again. `&off=relief` and `&off=clutter` turn these off.
 
@@ -136,6 +147,23 @@ Water meets the land where its surface runs into the ground, so shores follow th
 Cliffs near the eye have real depth: beds of rock stand out as ledges or lie back in hollows, joints cut them into blocks, clefts run from top to bottom, and fallen blocks lie at the foot.
 
 Grazers and hunters are built bone by bone, with limb proportions measured on living species, muscles over the bones, and fur, hooves, paws and horns. They walk, trot and gallop with planted feet. Grazers feed, watch, lie down to chew and walk to water together. Light ones leap and dodge when chased, heavy ones stand and face the hunter, and newborns lie hidden. Cats stalk and sprint; wolves run in packs. A kill feeds the pack, and birds come down to what is left.
+
+### Creatures
+
+Open Creatures in the studio, or use the command. Start from one of 16 animals, or draw one nobody has seen. Every part has its own control: trunk, legs, neck, head, eyes, horns, wings, fins, tail and coat. The body is built again on its bones with each change, and its weight, top speed and fitness follow from it.
+
+```
+space-sandbox creature --list
+space-sandbox creature --like wolf --set leg=1.4 --set coat=#5a5048 --out wolf.json
+space-sandbox creature --random 7 --wild 0.8 --out alien.json
+space-sandbox creature alien.json --on sunlike/f --evolve 60 --out adapted.json
+space-sandbox creature adapted.json --on sunlike/f --place
+space-sandbox shot adapted.json --act run --out alien.png
+```
+
+`--evolve` breeds 48 at a time and keeps the ones that suit the planet: legs that carry the weight in its gravity, a coat for its cold, eyes for its light, a colour that hides, and a neck that reaches the food. `--place` puts a creature on every patch of a planet as its grazer, heavy grazer, hunter, flyer or swimmer. All of them then live, feed, breed and die there with their own weight and speed. `--remove grazer` brings the planet's own animals back.
+
+### Animals and small life
 
 Animals are placed around the eye from the biome and the time of day. Birds flock, land to feed and take off together. There are butterflies over grass by day, dragonflies at the water's edge, beetles on the forest floor, crabs on sandy shores and fireflies after dusk. At night the moon and stars light the ground, and lightning lights it for a moment. `&off=animals` leaves the animals out; `&moon=0` takes the moon away.
 
@@ -171,6 +199,8 @@ space-sandbox life temperate --region savanna --years 200 --warming 4
 space-sandbox shot temperate --region savanna --years 200 --out later.png
 ```
 
+Flyers and swimmers you place live here too, one by one, in parties that range over the country round the patch. They follow the food, starve where it runs out, raise young once a year and grow old. Near you, flyers dive for food, rest on open ground and carry their catch to a nest. Swimmers chase the fish round them. Those that breathe air come up for it, sometimes leap, and keep their calves beside them. A stretch of sea floor runs through the years with these alone.
+
 `life` writes `life.json` next to the patch, with one row for each year. The same seed gives the same history. Growth, food, hunting and fire use published rates, listed in [REFERENCES.md](REFERENCES.md).
 
 ### Ice ages
@@ -198,7 +228,7 @@ Kelp, seagrass and sea fans lean with the current and sway to and fro with the s
 
 | Sea floor | What lives there |
 |---|---|
-| coral reef | Branching, table, plate and pillar coral, soft coral, sea fans, sponges, anemones with clownfish, reef fish, turtles, rays, sharks, octopuses, giant clams, crabs, sea stars. Coral heads rise from the sand in 1 to 6 m of water. |
+| coral reef | Branching, table, plate and pillar coral, soft coral, sea fans, sponges, anemones with clownfish, reef fish, turtles, rays, sharks, octopuses, giant clams, crabs, sea stars. Coral stands in patches in the lagoon. With `--coast`, the reef ends in a slope cut into ridges with sand channels between them. |
 | kelp forest | Giant kelp from a holdfast to a canopy at the surface, with a gas float under every blade, all moving with the swell. Fish, jellyfish, urchins and crabs. |
 | seagrass meadow | Dense seagrass, turtles, crabs and sea stars. |
 | vent field | Sulphide chimneys with glowing mouths and rising smoke, giant tube worms, white crabs, bacterial mats on black basalt. |
@@ -233,6 +263,8 @@ space-sandbox bake my-system.json
 | `region <planet> --lat <deg> --lon <deg>` | Bakes a patch of ground at an exact spot |
 | `life <planet> --region <name>` | Lets the plants and animals of a patch live on for `--years`, with `--warming` in C, and writes `life.json` |
 | `history <planet>` | Works out the ice ages of the last 400,000 years and writes `history.json` |
+| `region <planet> --coast` | Bakes a stretch of open shore. Add `--biome` or `--seabed` to choose which |
+| `creature [file] [--like animal] [--random seed]` | Makes, changes, evolves or places a creature |
 | `events <system> [--from y] [--to y]` | Lists comets at their closest and meteor showers, by date |
 | `view [dir] [--port n] [--host addr]` | Serves the studio and viewers for everything under `dir` (default `out`) |
 | `shot <target> --out file.png` | Renders a viewer picture with no window |
@@ -381,6 +413,7 @@ out/<planet>/
   sheet.png          the check sheet
   globe/*.i16|u16|u8 raw maps: height, temp, swing, rain, biome, plate, flow, region, seabed
   regions/<name>/    baked ground patches: region.json, height, water, moisture, cover, plants, sheet.png
+  creatures/<role>.json   creatures placed on the planet: grazer, heavy, hunter, flyer, swimmer
 
 out/<system>/
   system.json        star, bodies, orbits, rings, habitable zone
@@ -404,6 +437,7 @@ Point the agent at this repository, or at `AGENTS.md`. The `skills/` folder has 
 | `build-star-system` | Write and bake a star system, change single bodies |
 | `review-planet` | Check a baked planet against its brief |
 | `review-ground` | Bake and check a patch of ground or sea floor |
+| `make-creature` | Make a creature, fit it to a planet and place it there |
 | `take-pictures` | Save pictures and clips with no browser window |
 | `explain-physics` | Explain a body's gravity, density, air and make-up from its numbers |
 

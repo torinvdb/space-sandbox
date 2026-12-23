@@ -7,6 +7,7 @@
 
 import type { Grid } from './grid.ts';
 import { hash3 } from './hash.ts';
+import { fbm, smoothstep } from './noise.ts';
 
 export const LANDFORMS = [
   'sea', 'plain', 'hills', 'mountains', 'plateau', 'volcano', 'shield volcano', 'rift valley',
@@ -111,4 +112,11 @@ export function volcanoCrater(v: Volcano, dist: number, slopeAt: number): number
   // Steep inner walls down to a flat floor.
   const wall = Math.min(1, Math.max(0, (1 - u) / 0.38));
   return rimLevel - v.depth * wall * (2 - wall);
+}
+
+/** Height of the mesas and buttes left standing on canyon country, in metres. X, Y and Z are planet space, one unit to 2600 m. */
+export function mesaHeight(seed: number, X: number, Y: number, Z: number): number {
+  // Each hard bed ends in a cliff, so what is left of it stands in steps above the plain worn out below.
+  const n = fbm(seed + 17, X * 0.9, Y * 0.9, Z * 0.9, 5);
+  return 65 * smoothstep(0.13, 0.155, n) + 95 * smoothstep(0.23, 0.25, n) + 70 * smoothstep(0.33, 0.35, n) + 28 * n;
 }

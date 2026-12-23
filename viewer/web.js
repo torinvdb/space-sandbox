@@ -17,7 +17,7 @@ struct U {
   eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f, // w: tan of half the view, aspect, near, far
   sun: vec4f, sunCol: vec4f,
   lens: vec4f,    // focus distance, lens radius, samples, height in pixels
-  basis: vec4f,   // cos and sin of the web's turn, live background share, exposure
+  basis: vec4f,   // cos and sin of the web's turn, live background share, 0
   a0: vec4f, a1: vec4f, a2: vec4f, a3: vec4f, // the abdomen's centre and axes over their half lengths
   c0: vec4f, c1: vec4f, c2: vec4f, c3: vec4f, // the same for the carapace
 };
@@ -307,7 +307,6 @@ fn depthOf(px: vec2f) -> f32 {
 }
 // Radius of the soft disc a point at this depth spreads to, as a share of the picture's height.
 fn spread(z: f32) -> f32 { return u.lens.y * abs(1.0 / u.lens.x - 1.0 / z) / (2.0 * u.right.w); }
-fn tonemap(c: vec3f) -> vec3f { let x = c * u.basis.w * 0.2; let m = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14); return pow(clamp(m, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)); }
 @fragment fn fs(in: FOut) -> @location(0) vec4f {
   let jit = dither(in.pos.xy); let q = in.uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0); let live = u.basis.z;
   var back = vec3f(0.0); let taps = 72;
@@ -335,7 +334,7 @@ fn tonemap(c: vec3f) -> vec3f { let x = c * u.basis.w * 0.2; let m = (x * (2.51 
     back = mix(back, sum / total, live);
   }
   let front = textureLoad(layer, vec2i(in.pos.xy), 0);
-  return vec4f(tonemap(back * (1.0 - clamp(front.a, 0.0, 1.0)) + front.rgb) + (jit - 0.5) / 255.0, 1.0);
+  return vec4f(min(back * (1.0 - clamp(front.a, 0.0, 1.0)) + front.rgb, vec3f(2e4)), 1.0);
 }
 `;
 
@@ -381,7 +380,7 @@ function buildTwigs(seed, drop) {
 }
 
 /** Builds the web at `hub` (world metres), turned by `yaw`, `drop` metres above the ground. */
-export async function createWebScene(device, { seed = 1, hub, yaw = 0, drop = 1.35, format, drips = null }) {
+export async function createWebScene(device, { seed = 1, hub, yaw = 0, drop = 1.35, drips = null }) {
   const compile = async (code, label) => {
     const module = device.createShaderModule({ code, label });
     const bad = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error');
@@ -429,7 +428,7 @@ export async function createWebScene(device, { seed = 1, hub, yaw = 0, drop = 1.
   };
   const flat = (entryPoint, target, blend, constants) => device.createRenderPipeline({ layout: 'auto', vertex: { module: copy, entryPoint: 'vsFull' }, fragment: { module: copy, entryPoint, constants, targets: [{ format: target, ...(blend ? { blend } : {}) }] } });
   const halve = flat('fs', HDR), take = flat('fs', HDR, null, { most: 60, turned: 1 }), gather = flat('fsAdd', HDR, add);
-  const lensPipe = device.createRenderPipeline({ layout: 'auto', vertex: { module: lens, entryPoint: 'vsFull' }, fragment: { module: lens, entryPoint: 'fs', targets: [{ format }] } });
+  const lensPipe = device.createRenderPipeline({ layout: 'auto', vertex: { module: lens, entryPoint: 'vsFull' }, fragment: { module: lens, entryPoint: 'fs', targets: [{ format: HDR }] } });
   const blank = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
   { const e = device.createCommandEncoder(); e.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: blank.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end(); device.queue.submit([e.finish()]); }
 
@@ -543,13 +542,13 @@ export async function createWebScene(device, { seed = 1, hub, yaw = 0, drop = 1.
     p.draw(3); p.end(); shrink(encoder, env, face);
   };
   /** Draws the web over the ground view. All directions and places are in the world's axes. */
-  scene_.draw = (encoder, out, { w, h, eye, right, up, fwd, tanHalf, near, far, sun, sunCol, exposure, live = 1, focus, aperture, samples = 24, depth = null }) => {
+  scene_.draw = (encoder, out, { w, h, eye, right, up, fwd, tanHalf, near, far, sun, sunCol, live = 1, focus, aperture, samples = 24, depth = null }) => {
     const t = targets(w, h), n = Math.min(MAX_SAMPLES, samples), e = toLocal(eye);
     const axis = (bone, half, off) => { // the ellipsoid of a body part: its centre, then each axis over its half length
       const b = bone * 12, col = (c) => [boneData[b + c], boneData[b + 4 + c], boneData[b + 8 + c]], x = col(0), y = col(1), z = col(2), o = col(3);
       return [...o.map((v, i) => v + z[i] * off), 0, ...x.map((v) => v / half[0]), 0, ...y.map((v) => v / half[1]), 0, ...z.map((v) => v / half[2]), 0];
     };
-    uniforms.set([...e, far, ...turnIn(right), tanHalf, ...turnIn(up), w / h, ...turnIn(fwd), near, ...turnIn(sun), 0, ...sunCol, 0, focus, aperture, n, h, cos, sin, depth ? live : 0, exposure,
+    uniforms.set([...e, far, ...turnIn(right), tanHalf, ...turnIn(up), w / h, ...turnIn(fwd), near, ...turnIn(sun), 0, ...sunCol, 0, focus, aperture, n, h, cos, sin, depth ? live : 0, 0,
       ...axis(2, [0.0038, 0.0049, 0.003], 0.0002), ...axis(1, [0.0021, 0.0029, 0.0011], 0.0003)], 0);
     device.queue.writeBuffer(uniformBuffer, 0, uniforms);
     for (let i = 0; i < n; i++) {

@@ -373,7 +373,7 @@ function commands() {
     go(id.includes('/') ? `${name}, surface` : name, 'World', `#/planet/${encodeURIComponent(id)}`, 'planet globe');
     for (const r of w.regions) go(`${r.name.replace(/-/g, ' ')}, ${name}`, 'Place', `#/region/${encodeURIComponent(id)}/${encodeURIComponent(r.name)}`, `${r.setting?.biomeName ?? ''} ${r.setting?.landformName ?? ''} ground walk`);
   }
-  go('Library', 'Page', '#/'); go('New star system', 'Page', '#/new/system', 'create make'); go('New planet', 'Page', '#/new/planet', 'create make'); go('Periodic table', 'Page', '#/elements', 'elements');
+  go('Library', 'Page', '#/'); go('New star system', 'Page', '#/new/system', 'create make'); go('New planet', 'Page', '#/new/planet', 'create make'); go('Periodic table', 'Page', '#/elements', 'elements'); go('Creature maker', 'Page', 'creature.html', 'animal alien evolve breed');
   act('Open or save a project', () => $('#fileButton').click(), '', 'file import'); if (activeProject) act('Export a picture, map or turntable', () => $('#exportButton').click(), '', 'png video');
   for (const o of theme.options) act(`Theme: ${o.textContent}`, () => { theme.value = o.value; theme.onchange(); }, '', 'colour light dark contrast');
   for (const e of store.elements) go(`${e.name} (${e.symbol})`, 'Element', `#/elements/${e.symbol}`, `${e.category} ${e.z}`);

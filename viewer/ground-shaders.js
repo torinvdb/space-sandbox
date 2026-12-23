@@ -1,9 +1,10 @@
 import { BARK_MEAN, SURFACES, TILE_M } from './materials.js';
 import { CRAG_WGSL } from './crag.js';
 import { CELL, SIDE } from './sim/bend.js';
+import { LIP } from './sim/shore.js';
 import { MAX_BEETLES } from './beetle.js';
-import { BARE, FURRED, SHELLS } from './sim/gait.js';
-import { TREE_FADE } from './flora.js';
+import { HIDE_WGSL } from './hide-shaders.js';
+import { LEAF_FADE, TREE_FADE } from './flora.js';
 import { STARS } from './system-shaders.js';
 import { AIR_WGSL } from './air-gpu.js';
 import { AURORA_WGSL } from './aurora-gpu.js';
@@ -19,12 +20,12 @@ import { FIRE_READ, SMOKE_READ } from './wildfire.js';
 // Water: Fresnel reflection after Schlick (1994), colour lost with depth after
 // the Beer-Lambert law. Written from the papers; see REFERENCES.md.
 
-export const UNIFORM_FLOATS = 312;
+export const UNIFORM_FLOATS = 328;
 export const MAX_METEORS = 7;
 export const MAX_LIGHTS = 8;
 export const SHADOW_EXTENT = 24000;
 
-const COMMON = /* wgsl */ `
+export const COMMON = /* wgsl */ `
 struct G {
   viewProj: mat4x4f,
   shadowVP: mat4x4f,
@@ -42,13 +43,13 @@ struct G {
   cloud: vec4f,    // cloud base height, layer thickness, storm strength, height of the ground here
   bolt: vec4f,     // where lightning is striking, and how bright
   post: vec4f,     // cloud steps, air steps, near and far planes
-  land: vec4f,     // colour of the country beyond the patch, and its height
-  sea: vec4f,      // water surface over the eye (below -900 for none), 1 when the eye is under it, seabed kind
+  land: vec4f,     // colour of plain ground past the end of the land that is drawn, and its height
+  sea: vec4f,      // water surface over the eye (below -900 for none), 1 when the eye is under it, seabed kind, near plane of the far country (0 when there is none)
   lamp: vec4f,     // strength of the lamp the eye carries, number of lights below
   moon: vec4f,     // direction to the moon, how much it lights the night
   lights: array<vec4f, 16>, // pairs: position and reach in metres, colour times strength
   airflow: vec4f,  // how far the air has moved (x, z) in metres, wind speed in m/s, gustiness 0 to 1
-  swell: vec4f,    // sea wave height (significant, m), length of the longest waves (m), their phase, 0
+  swell: vec4f,    // sea wave height (significant, m), length of the longest waves (m), their phase, how far out the finer models are used (1 is normal)
   current: vec4f,  // tidal stream (x, z) and wind drift at the surface (x, z), m/s
   travel: vec4f,   // how far the surface water has moved (x, z), the way the waves run (x, z)
   aloft: vec4f,    // how far the clouds have moved (x, z), lake wave height and length
@@ -69,6 +70,10 @@ struct G {
   smokeY: vec4f,   // lowest and highest ground under it, 1 while there is smoke, 0
   sun2: vec4f,     // direction to a second sun, its angular radius (0 for none)
   sun2Col: vec4f,  // colour and brightness of its disc
+  bank: vec4f,     // low cloud in the valleys: its foot, its depth in metres, how much of it, 0
+  high: vec4f,     // ice cloud far up: height in metres, how much of it; level the haze lies on, 0
+  shore: vec4f,    // the swell as sim/shore.js maps it: phase of both trains, height offshore, length in deep water (0 without a map)
+  sheet: vec4f,    // the sea mesh in front of the eye: middle and half its spread in radians, nearest and farthest ring
 };
 @group(0) @binding(0) var<uniform> u: G;
 @group(0) @binding(1) var smp: sampler;
@@ -138,9 +143,9 @@ fn waveTrain(i: i32, level: f32, depth: f32) -> Wave {
   return w;
 }
 // Sideways and upward movement of the surface at xz.
-fn waveShift(xz: vec2f, level: f32, depth: f32, smallest: f32) -> vec3f {
+fn waveShift(xz: vec2f, level: f32, depth: f32, smallest: f32, first: i32) -> vec3f {
   var o = vec3f(0.0);
-  for (var i = 0; i < WAVES; i++) {
+  for (var i = first; i < WAVES; i++) {
     let w = waveTrain(i, level, depth);
     let len = 6.2831853 / w.k;
     let keep = smoothstep(smallest, smallest * 2.0, len);
@@ -153,10 +158,10 @@ fn waveShift(xz: vec2f, level: f32, depth: f32, smallest: f32) -> vec3f {
   return o;
 }
 // Surface normal at xz, and how bunched the surface is (below about 0.4 a crest is about to break).
-fn waveNormal(xz: vec2f, level: f32, depth: f32, smallest: f32) -> vec4f {
+fn waveNormal(xz: vec2f, level: f32, depth: f32, smallest: f32, first: i32) -> vec4f {
   var n = vec3f(0.0, 1.0, 0.0);
   var bunch = 1.0;
-  for (var i = 0; i < WAVES; i++) {
+  for (var i = first; i < WAVES; i++) {
     let w = waveTrain(i, level, depth);
     let len = 6.2831853 / w.k;
     let keep = smoothstep(smallest, smallest * 2.0, len);
@@ -209,6 +214,16 @@ fn causticAt(world: vec3f, depth: f32) -> f32 {
 }
 // Light lost per metre of clear sea water: red goes first, blue last.
 const SEA_K = vec3f(0.14, 0.045, 0.03);
+// Clear water over a sandy shore, seen from the air.
+// The colour light takes on as the water scatters it: clear blue over a reef, green with plankton where kelp grows.
+fn seaTint() -> vec3f { return select(select(vec3f(0.03, 0.21, 0.35), vec3f(0.05, 0.29, 0.25), u.sea.z == 4.0), vec3f(0.018, 0.155, 0.33), u.sea.z == 3.0); }
+const COAST_K = vec3f(0.24, 0.07, 0.052);
+// Light lost on the way from a point under the sea up to an eye in the air. The surface bends the ray, so it is never longer than 1.5 times the depth.
+fn wayUp(world: vec3f, deep: f32, k: vec3f) -> vec3f {
+  if (u.sea.y > 0.5) { return vec3f(1.0); }
+  let v = normalize(u.eye.xyz - world);
+  return exp(-k * deep / sqrt(1.0 - (1.0 - v.y * v.y) / 1.777));
+}
 // Light from glowing things nearby (vent mouths, living lights, a lightning
 // stroke) and from the lamp the eye carries, falling on a surface at p facing n.
 // Under water every path loses light to the sea on the way.
@@ -257,11 +272,6 @@ fn cellAt(p: vec2f) -> Cell {
   c.d = sqrt(best); c.edge = sqrt(second) - sqrt(best); c.id = id; c.off = off;
   return c;
 }
-fn tonemap(c: vec3f) -> vec3f {
-  let x = c * u.fwd.w * 0.2;
-  let m = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-  return pow(clamp(m, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
-}
 
 `;
 
@@ -291,8 +301,8 @@ fn reachHeight(ro: vec3f, rd: vec3f, h: f32) -> vec2f {
   return vec2f((-rd.y - q) / k, (-rd.y + q) / k);
 }
 // The stretch of a ray that lies inside the cloud layer.
-fn cloudSpan(ro: vec3f, rd: vec3f) -> vec2f {
-  let base = u.cloud.x; let top = u.cloud.x + u.cloud.y;
+fn cloudSpan(ro: vec3f, rd: vec3f) -> vec2f { return layerSpan(ro, rd, u.cloud.x, u.cloud.x + u.cloud.y); }
+fn layerSpan(ro: vec3f, rd: vec3f, base: f32, top: f32) -> vec2f {
   let b = reachHeight(ro, rd, base); let t = reachHeight(ro, rd, top);
   if (ro.y < base) {
     if (b.y <= 0.0) { return vec2f(-1.0); }
@@ -345,6 +355,26 @@ fn cloudField(p: vec3f, h: f32, fine: bool) -> f32 {
   d = clamp(d * 2.6, 0.0, 1.0) * mix(0.6, 1.0, cover);
   return d;
 }
+// Low cloud that fills valleys and leaves the peaks standing out of it. Its top is heaped by the
+// same noise as the clouds above, and it drifts with a quarter of their speed.
+fn bankField(p: vec3f, h: f32, fine: bool) -> f32 {
+  let hf = (h - u.bank.x) / u.bank.y;
+  if (hf <= 0.0 || hf >= 1.0) { return 0.0; }
+  let q = p - vec3f(u.aloft.x, 0.0, u.aloft.y) * 0.25;
+  let wide = textureSampleLevel(shapeTex, smp, vec3f(q.x / 7400.0, 0.21, q.z / 7400.0), 0.0);
+  let lump = textureSampleLevel(shapeTex, smp, q / vec3f(2600.0, 1500.0, 2600.0) + vec3f(0.13, 0.4, 0.29), 0.0);
+  let top = clamp(0.35 + 0.9 * (wide.r - 0.45) + 0.45 * (lump.g - 0.5), 0.12, 0.98);
+  let profile = 1.0 - smoothstep(top * 0.55, top, hf);
+  var d = profile * (0.75 + 0.6 * lump.r) - (1.0 - u.bank.z) * 1.15;
+  if (d <= 0.0) { return 0.0; }
+  if (fine) {
+    let a = textureSampleLevel(detailTex, smp, q / 520.0 + vec3f(0.0, u.eye.w * 0.003, 0.0), 0.0).r;
+    let b = textureSampleLevel(detailTex, smp, q / 170.0 + vec3f(0.31, 0.0, 0.77), 0.0).r;
+    d -= ((1.0 - a) * 0.42 + (1.0 - b) * 0.2) * (1.0 - 0.6 * clamp(d, 0.0, 1.0));
+  } else { d -= 0.18; }
+  return clamp(d * 2.2, 0.0, 1.0);
+}
+const BANK_THICK = 0.016;
 fn cloudThickness() -> f32 { return 0.028 * (1.0 + 1.6 * u.cloud.z); }
 fn phaseHG(mu: f32, g: f32) -> f32 {
   return (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
@@ -422,7 +452,7 @@ export const CLOUD_SHADOW = COMMON + CLOUDS + FULLSCREEN + /* wgsl */ `
 }
 `;
 
-const SKY_READ = /* wgsl */ `
+export const SKY_READ = /* wgsl */ `
 @group(0) @binding(9) var skyTex: texture_2d<f32>;
 fn skyLookup(dir: vec3f) -> vec3f {
   let el = asin(clamp(dir.y, -1.0, 1.0));
@@ -446,13 +476,28 @@ fn skyLight(n: vec3f) -> vec3f {
 }
 `;
 
-const MAPS = /* wgsl */ `
+export const MAPS = /* wgsl */ `
+// Rills: small channels that run straight down a slope, wider than a cell can hold. Each square of
+// a grid carries stripes along the fall of the land, and neighbours are blended by phase, so channels
+// join, split and end (in the manner of phasor noise, Tricard and others 2019).
+// Returns the height from 0 to 1 and how it changes across the slope, for channels size metres apart.
+fn rillAt(p: vec2f, fall: vec2f, size: f32) -> vec2f {
+  let across = vec2f(-fall.y, fall.x); let q = p / (size * 1.6); let i = floor(q); let f = fract(q); var wave = vec2f(0.0); var sum = 0.0;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let g = vec2f(f32(x), f32(y)); let o = hash22(i + g + size * 13.0); let d = f - g - o; let w = exp(-dot(d, d) * 2.6);
+    let a = 6.2831853 * (dot(d, across) * 1.6 + o.x); wave += vec2f(cos(a), sin(a)) * w; sum += w;
+  } }
+  // Sharp channels between round ribs.
+  let c = wave.x / max(length(wave), 1e-4); let deep = clamp(length(wave) / sum * 2.2, 0.0, 1.0); let up = 0.5 + 0.5 * c; let h = sqrt(up);
+  return vec2f(mix(0.7, h, deep), -deep * wave.y / max(length(wave), 1e-4) * 0.25 / max(h, 0.18));
+}
 @group(0) @binding(2) var shadowSmp: sampler_comparison;
 @group(0) @binding(3) var heightTex: texture_2d<f32>;
 @group(0) @binding(4) var waterTex: texture_2d<f32>;
 @group(0) @binding(5) var normalTex: texture_2d<f32>;
-@group(0) @binding(6) var splatA: texture_2d<f32>;
-@group(0) @binding(7) var splatB: texture_2d<f32>;
+@group(0) @binding(6) var splats: texture_2d_array<f32>;
+// How far above the ground the shadow of the hills reaches (country.js).
+@group(0) @binding(7) var hillTex: texture_2d<f32>;
 @group(0) @binding(8) var miscTex: texture_2d<f32>;
 @group(0) @binding(10) var shadowTex: texture_depth_2d;
 @group(0) @binding(11) var leafTex: texture_2d<f32>;
@@ -464,7 +509,10 @@ fn cloudShadow(world: vec3f) -> f32 {
   let g = world.xz - u.sun.xz * ((world.y - u.cloud.w) / u.sun.y);
   let uv = vec2f((g.x - u.eye.x) / ${SHADOW_EXTENT}.0 + 0.5, (g.y - u.eye.z) / ${SHADOW_EXTENT}.0 + 0.5);
   let edge = smoothstep(0.42, 0.5, max(abs(uv.x - 0.5), abs(uv.y - 0.5)));
-  return mix(textureSampleLevel(cloudShadowTex, smp, clamp(uv, vec2f(0.002), vec2f(0.998)), 0.0).r, 1.0 - 0.6 * u.weather.x, edge);
+  // Low cloud dims what lies under it, more the deeper it is.
+  let under = max(u.bank.x + u.bank.y * 0.5 - world.y, 0.0);
+  let bank = mix(1.0, max(exp(-under * 0.004 / max(u.sun.y, 0.2)), 0.12), smoothstep(0.2, 0.8, u.bank.z));
+  return bank * mix(textureSampleLevel(cloudShadowTex, smp, clamp(uv, vec2f(0.002), vec2f(0.998)), 0.0).r, 1.0 - 0.6 * u.weather.x, edge);
 }
 
 fn mapUv(world: vec3f) -> vec2f { return vec2f(world.x / u.region.x + 0.5, 0.5 - world.z / u.region.x); }
@@ -535,11 +583,92 @@ fn waterSurface(xz: vec2f) -> f32 {
   else { h = h11 + (1.0 - w.x) * (h01 - h11) + (1.0 - w.y) * (h10 - h11); }
   return select(h, -10000.0, h < -900.0);
 }
+// Light from the sky once the crowns overhead have had their share: dimmer, and green from the leaves it came through.
+// climb: how far above the ground.
+fn underCrowns(sky: vec3f, xz: vec2f, climb: f32) -> vec3f {
+  let closed = clamp((1.0 - textureSampleLevel(miscTex, smp, mapUv(vec3f(xz.x, 0.0, xz.y)), 0.0).a) * 1.7, 0.0, 1.0) * (1.0 - smoothstep(3.0, 11.0, climb)) * (1.0 - 0.35 * u.eyes.w);
+  let green = mix(vec3f(0.68, 0.8, 0.46), vec3f(0.85, 0.7, 0.45), clamp(u.eyes.w, 0.0, 1.0));
+  return mix(sky, dot(sky, vec3f(0.3, 0.45, 0.25)) * green * 1.15 + u.sunCol.rgb * max(u.sun.y, 0.0) * green * 0.035, closed * 0.85);
+}
+// Standing grass seen from afar.
+fn sward(moist: f32, clumps: f32) -> vec3f {
+  return mix(vec3f(0.33, 0.265, 0.105), vec3f(0.10, 0.165, 0.045), smoothstep(0.2, 0.62, moist)) * (0.55 + 0.9 * clumps);
+}
+// How high the ground, or the shadow lying over it, reaches at a place on the map. Only points that are in
+// the shade know how high it goes, so only they are asked.
+fn darkTo(uv: vec2f) -> f32 {
+  let f = clamp(uv * u.region.y - 0.5, vec2f(0.0), vec2f(u.region.y - 1.001)); let i = vec2i(floor(f)); let w = fract(f);
+  var ground = 0.0; var top = 0.0; var parts = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let c = vec2i(k & 1, k >> 1u); let part = mix(1.0 - w.x, w.x, f32(c.x)) * mix(1.0 - w.y, w.y, f32(c.y));
+    let h = textureLoad(heightTex, i + c, 0).r; let m = textureLoad(hillTex, i + c, 0).r;
+    ground += h * part;
+    if (m > 0.0) { top += (h + m) * part; parts += part; }
+  }
+  return max(ground, select(ground, top / max(parts, 1e-3), parts > 0.02));
+}
+// Whether the hills let the sun through to a point some way above the ground. 1 outside the patch.
+fn hillShade(xz: vec2f, above: f32) -> f32 {
+  let uv = mapUv(vec3f(xz.x, 0.0, xz.y));
+  let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+  if (edge > 0.5) { return 1.0; }
+  let half1 = 0.5 / u.region.y; let cell = u.region.x / u.region.y;
+  let soft = 0.8 + 0.3 * cell; let at = clamp(uv, vec2f(half1), vec2f(1.0 - half1));
+  let near = textureGather(0, hillTex, smp, at);
+  let least = min(min(near.x, near.y), min(near.z, near.w)); let most = max(max(near.x, near.y), max(near.z, near.w));
+  // Up a cliff the shadow line falls between two points of the map that say nothing about it, so there
+  // the light is followed over the ground itself.
+  if (most - least > 2.0 * cell && most > above - 12.0 * cell && least < above + soft + 12.0 * cell) {
+    let level = length(u.sun.xz); let way = u.sun.xz / max(level, 1e-4); let climb = max(u.sun.y, 0.01) / max(level, 1e-4);
+    let y = loadBilinear(heightTex, uv) + above; var over = -1e5; var t = cell * 1.5;
+    for (var i = 0; i < 48; i++) {
+      let p = xz + way * t; let q = mapUv(vec3f(p.x, 0.0, p.y));
+      if (max(abs(q.x - 0.5), abs(q.y - 0.5)) > 0.5 - half1) { break; }
+      over = max(over, darkTo(q) - y - climb * t);
+      if (over > soft) { break; }
+      t += cell * 0.6 + t * 0.05;
+    }
+    return 1.0 - smoothstep(0.0, soft, over);
+  }
+  return 1.0 - smoothstep(0.0, soft, textureSampleLevel(hillTex, smp, at, 0.0).r - above);
+}
 // How far the sea runs up the shore and back with each wave, in metres above its level.
 fn runUp(xz: vec2f) -> f32 {
   let w = waveTrain(0, 0.0, 1e4);
   let th = w.k * dot(w.dir, xz) - w.phase;
   return u.swell.x * 0.35 * (0.5 + 0.5 * sin(th));
+}
+// The water's surface seen from below, where the ray rd meets it at sp and the surface faces wn. Light from the sky gets through only
+// where the ray meets it less than 48.6 degrees off its normal (Snell's window); elsewhere it mirrors the dark water underneath.
+fn surfaceFromBelow(rd: vec3f, sp: vec3f, wn: vec3f, depthEye: f32) -> vec3f {
+  let skyTop = skyLookup(vec3f(0.0, 1.0, 0.0));
+  let ripple = caustic(sp.xz - u.travel.xy, u.eye.w * 1.5);
+  let nn = normalize(wn + vec3f(ripple - 0.3, 0.0, ripple - 0.3) * 0.05);
+  let cosI = dot(rd, nn);
+  let inWindow = smoothstep(0.64, 0.68, cosI);
+  var bent = refract(rd, -nn, 1.333);
+  if (dot(bent, bent) < 0.01) { bent = vec3f(rd.x, 0.05, rd.z); }
+  bent = normalize(vec3f(bent.x, max(bent.y, 0.02), bent.z));
+  // Outside the window the surface mirrors what is below it: the sunlit bed where the
+  // reflected ray meets it soon, and the glow of the water where it does not. The glow is
+  // brightest looking across, so the surface joins the water at the horizon without a line.
+  let sunY = max(sunUnder().y, 0.3);
+  let sunHere = u.sunCol.rgb * max(u.sun.y, 0.0);
+  let lightHere = sunHere * exp(-SEA_K * depthEye / sunY) + skyTop * 0.4;
+  let down2 = reflect(rd, nn);
+  let fall = max(-down2.y, 0.02);
+  let deep = clamp(u.sea.x - loadBilinear(heightTex, clamp(mapUv(sp), vec2f(0.0), vec2f(1.0))), 0.3, 80.0);
+  let toBed = deep / fall;
+  let bedAt = sp.xz + down2.xz * toBed;
+  let bed = mix(vec3f(0.42, 0.38, 0.28), vec3f(0.1, 0.12, 0.09), smoothstep(0.35, 0.7, vnoise(bedAt * 0.45) * 0.65 + vnoise(bedAt * 1.7) * 0.35));
+  let bedLight = sunHere * exp(-SEA_K * deep / sunY) * (0.5 + caustic(bedAt - u.travel.xy, u.eye.w)) + skyTop * 0.4;
+  let through = exp(-SEA_K * min(toBed, 400.0));
+  let mirror = seaTint() * lightHere * mix(0.56, 0.35, smoothstep(0.0, 0.8, fall)) * (1.0 - through) + bed * bedLight * through * 0.32;
+  // Ripples too small to draw tilt far enough here and there to let the sky through, as a bright net round the window's edge.
+  let net = pow(clamp(ripple, 0.0, 1.5), 3.0) * smoothstep(0.25, 0.62, cosI) * (1.0 - inWindow);
+  var back = mix(mirror + (skyTop * 0.5 + sunHere * 0.05) * net, skyLookup(bent) * (0.85 + 0.5 * ripple), inWindow);
+  back += u.sunCol.rgb * smoothstep(0.985, 0.998, dot(bent, u.sun.xyz)) * 30.0 * inWindow;
+  return back;
 }
 fn shadowAt(world: vec3f, bias: f32) -> f32 {
   let sp = u.shadowVP * vec4f(world, 1.0);
@@ -621,15 +750,35 @@ fn beastly(m: f32) -> bool { return m < -25.5 && m > -26.5; }
 // u runs -1 to 1 across the blade, v 0 to 1 from stalk to tip.
 //   -20 a broad leaf with a toothed edge, -22 a narrow one,
 //   -21 a spray of needles on a stem, -23 a frond of leaflets on a stem,
-//   -24 a palm frond: many long narrow leaflets.
+//   -24 a palm frond: many long narrow leaflets, -33 a leaf with five lobes.
 // fw is fwidth(uv): far away, needles and leaflets widen to at least a pixel,
 // so a spray fills in instead of shimmering.
-struct Cut { keep: bool, vein: f32, rim: f32 };
-fn bladeTile(t: f32) -> bool { return t <= -19.5 && t >= -24.5; }
+// tilt is how the surface swells between its side veins, along the blade.
+struct Cut { keep: bool, vein: f32, rim: f32, tilt: f32 };
+fn bladeTile(t: f32) -> bool { return (t <= -19.5 && t >= -24.5) || (t <= -32.5 && t >= -33.5); }
+// The shade of a leaf's corners also carries the leaf's length: whole twos, 5 mm each (flora.js, leafBlade).
+fn leafShade(z: f32) -> f32 { return z - 2.0 * floor(z * 0.5); }
+fn leafLength(z: f32) -> f32 { return floor(z * 0.5) * 0.005; }
 fn leafCut(tile: f32, uv: vec2f, fw: vec2f) -> Cut {
   var o: Cut;
   let a = abs(uv.x);
   let v = clamp(uv.y, 0.0, 1.0);
+  if (tile == -33.0) {
+    // Lobes and their veins fan out from where the stalk joins.
+    let q = vec2f(uv.x * 0.5, v - 0.2); let far = length(q); let way = atan2(a * 0.5, q.y);
+    let lobes = array<vec2f, 3>(vec2f(0.0, 0.8), vec2f(1.02, 0.56), vec2f(2.1, 0.32));
+    var edge = 0.2; var line = 1.0;
+    for (var i = 0; i < 3; i++) {
+      let off = way - lobes[i].x;
+      edge = max(edge, lobes[i].y * pow(max(cos(min(abs(off) * 1.75, 1.57)), 0.0), 0.75));
+      if (far < lobes[i].y * 0.92) { line = min(line, far * abs(sin(off)) + select(0.0, 1.0, abs(off) > 1.5)); }
+    }
+    o.keep = far < edge;
+    o.rim = smoothstep(edge * 0.8, edge, far);
+    let twig = abs(fract(far * 11.0 - line * 9.0) - 0.5);
+    o.vein = max(1.0 - smoothstep(0.004, 0.012 + fw.y, line), 0.5 * (1.0 - smoothstep(0.04, 0.09 + fw.y * 12.0, 0.5 - twig))) * (1.0 - smoothstep(0.05, 0.22, fw.y));
+    return o;
+  }
   if (tile == -20.0 || tile == -22.0) {
     let narrow = tile == -22.0;
     var w = pow(sin(PI * pow(v, select(0.62, 0.8, narrow))), select(0.8, 0.55, narrow));
@@ -647,6 +796,7 @@ fn leafCut(tile: f32, uv: vec2f, fw: vec2f) -> Cut {
     let dl = abs(fract(lat + 0.5) - 0.5);
     let side = (1.0 - smoothstep(0.035, 0.07 + fw.y * 10.0, dl)) * smoothstep(0.04, 0.12, a) * (1.0 - smoothstep(0.75, 0.95, a / max(w, 0.01)));
     o.vein = max(mid, side * 0.66) * (1.0 - smoothstep(0.05, 0.22, fw.y));
+    o.tilt = sin(6.2832 * lat) * smoothstep(0.03, 0.12, a) * (1.0 - smoothstep(0.02, 0.07, fw.y));
     return o;
   }
   let needles = tile == -21.0;
@@ -791,16 +941,7 @@ fn beetlePoint(in: PIn) -> vec3f {
 // Grazers, predators, birds and fish (see beasts.js, flocks.js and sim/gait.js). turn.y is its first bone. Sway
 // names the two bones a point follows and the share of the second.
 @group(0) @binding(27) var<storage, read> bones: array<vec4f>;
-// The tile says how long the hair is: ${BARE} is bare skin, horn or hoof, ${FURRED} the longest hair, and lower than bare is feathers or scales.
-fn hairOf(tile: f32) -> f32 { return clamp((tile - (${BARE})) / ${(FURRED - BARE).toFixed(2)}, 0.0, 1.0); }
-fn furLength(tile: f32) -> f32 { return 0.034 * hairOf(tile); }
-// Which way hair lies on a body one unit high at the shoulder: back along the trunk, down the legs.
-fn furLie(y: f32) -> vec3f { return mix(vec3f(-0.15, -1.0, 0.0), vec3f(-1.0, -0.42, 0.0), smoothstep(0.42, 0.6, y)); }
-// turn.w holds the layer of fur, 0 for the skin itself, and as a fraction how far the eye is shut.
-fn shellOf(w: f32) -> f32 { return floor(w) / ${SHELLS}.0; }
-// Below 4096 the number is the shade itself. Above, it holds the third bone, its share in 63rds and the shade in 255ths.
-fn thirdOf(v: f32) -> vec2f { if (v < 4096.0) { return vec2f(0.0); } let low = v - floor(v / 4096.0) * 4096.0; let part = floor(low / 64.0); return vec2f(low - part * 64.0, part / 63.0); }
-fn shadeOf(v: f32) -> f32 { return select(v, floor(v / 4096.0) / 255.0, v >= 4096.0); }
+${HIDE_WGSL}
 struct Beast { p: vec3f, n: vec3f };
 fn beastAt(in: PIn) -> Beast {
   let code = floor(in.misc.y); let share = in.misc.y - code;
@@ -883,13 +1024,21 @@ fn plantPoint(in: PIn) -> vec3f {
   if (in.misc.x >= -0.5 || in.misc.x == -2.0 || bladeTile(in.misc.x)) {
     // Leaves and blades flutter, faster and harder in a gust.
     if (bladeTile(in.misc.x)) {
-      // The leaf base rides the twig. Flex the free end and twist the edges.
-      let tip = in.uv.y;
-      let wave = t * (8.0 + 2.0 * sin(phase)) + dot(in.pos, vec3f(3.1, 1.7, -2.4)) + phase;
-      let flap = sin(wave) + 0.38 * sin(wave * 1.73) * in.uv.x;
-      let lengthScale = select(0.045, 0.15, in.misc.x == -24.0);
-      let lift = vec3f(-across.x * 0.42, 1.0, -across.z * 0.42);
-      return p + in.place.xyz + lift * (flap * tip * tip * lengthScale * min(w*g, 1.4) * tall);
+      // Each leaf is hinged where its stalk meets the twig and moves on its own: it swings up and down,
+      // rolls about its midrib as its edges shed the air in turn, and trails downwind. Long stalks and
+      // thin blades answer the lightest air, and a gust sets off the leaves it reaches one after another.
+      let long = leafLength(in.misc.z) * in.place.w; let own = fract(dot(in.col.rg, vec2f(917.3, 1361.7))) * 6.2832;
+      let tip = in.uv.y * min(1.0, 0.35 + in.uv.y); let blow = min(w * g, 1.5);
+      let n = vec3f(in.nrm.x * c + in.nrm.z * s, in.nrm.y, -in.nrm.x * s + in.nrm.z * c);
+      // Small leaves beat fast. A frond nods.
+      let beat = 2.4 + 7.0 * exp(-long * 9.0) * (0.35 + 0.65 * min(blow, 1.0));
+      let wake = 0.35 + 0.65 * smoothstep(-0.3, 0.8, sin(t * (0.7 + 0.1 * own) + own * 5.0 + dot(p, vec3f(0.9, 0.4, 0.7))));
+      let swing = sin(t * beat + own * 7.0) + 0.45 * sin(t * beat * 1.83 + own * 3.0);
+      let roll = sin(t * beat * 1.31 + own * 4.0) + 0.3 * sin(t * beat * 2.7 + own);
+      let much = (0.03 + 0.42 * blow) * wake * select(1.0, 0.45, in.misc.x == -21.0);
+      let drop = select(0.0, 0.5 * u.air.w * exp(-fract(t * (0.4 + 0.3 * fract(own)) + own) * 12.0), u.air.w > 0.05);
+      return p + in.place.xyz + n * (long * (tip * (swing * much * 0.5 - drop) + in.uv.x * 0.24 * roll * much * smoothstep(0.0, 0.3, in.uv.y)))
+        + along * (long * tip * 0.35 * blow * (0.7 + 0.3 * swing) * wake);
     }
     // Raindrops knock single leaves down, and they spring back.
     if (u.air.w > 0.05) { let drop = fract(t * (0.5 + 0.4 * hash2(in.col.rg * 91.0)) + hash2(in.pos.xz * 17.0 + in.place.xz)); p.y -= 0.05 * u.air.w * exp(-drop * 14.0) * abs(cos(drop * 40.0)) * min(tall, 1.0) * step(-2.5, in.misc.x) * min(1.0, in.misc.y * 6.0); }
@@ -902,8 +1051,12 @@ fn plantPoint(in: PIn) -> vec3f {
 // vent smoke use this component for other purposes.
 fn treeFade(in: PIn) -> vec2f {
   if (in.turn.w == 0.0 || animal(in.misc.x) || in.misc.x == -9.0 || in.misc.x < -25.5) { return vec2f(0); }
-  let d = distance(u.eye.xyz, in.place.xyz);
-  return vec2f(in.turn.w, smoothstep(${TREE_FADE[0]}.0, ${TREE_FADE[1]}.0, d));
+  let d = distance(u.eye.xyz, in.place.xyz) / max(u.swell.w, 0.05);
+  let thin = smoothstep(${LEAF_FADE[0]}.0, ${LEAF_FADE[1]}.0, d); let card = smoothstep(${TREE_FADE[0]}.0, ${TREE_FADE[1]}.0, d);
+  // 1 has every leaf, 2 is thinned and takes over from it, -1 is made of cards and takes over from that.
+  if (in.turn.w == 1.0) { return vec2f(1.0, thin); }
+  if (in.turn.w > 1.5) { return select(vec2f(1.0, card), vec2f(-1.0, thin), d < ${LEAF_FADE[1] + 1}.0); }
+  return vec2f(-1.0, card);
 }
 
 // The two models occupy complementary pixels. Keep the pattern fixed in
@@ -981,13 +1134,14 @@ fn cloudGlimpse(ro: vec3f, rd: vec3f) -> vec4f {
   for (var i = 0; i < 8; i++) {
     let t = span.x + (f32(i) + 0.5) * seg;
     let h = rayHeight(ro, rd, t);
-    let d = cloudField(ro + rd * t, h, false) * cloudThickness();
-    let a = 1.0 - exp(-d * seg);
-    lit += keep * a * (0.35 + 0.65 * clamp((h - u.cloud.x) / u.cloud.y, 0.0, 1.0));
+    // Rippled water spreads what it mirrors, so a cloud's edge comes in with its density and never as a hard line.
+    let field = cloudField(ro + rd * t, h, false);
+    let a = min(1.0 - exp(-field * cloudThickness() * seg), 0.6 * smoothstep(0.0, 0.7, field));
+    lit += keep * a * (0.5 + 0.5 * clamp((h - u.cloud.x) / u.cloud.y, 0.0, 1.0));
     keep *= 1.0 - a;
   }
   let fade = exp(-span.x / 60000.0);
-  let colour = (u.sunCol.rgb * 0.75 + skyLookup(vec3f(0.0, 1.0, 0.0)) * 0.9) * lit * mix(1.0, 0.45, u.cloud.z);
+  let colour = (u.sunCol.rgb * 0.75 + skyLookup(vec3f(0.0, 1.0, 0.0)) * 1.6) * lit * mix(1.0, 0.45, u.cloud.z);
   return vec4f(colour * fade, mix(1.0, keep, fade));
 }
 
@@ -1016,20 +1170,6 @@ override cragSide: u32 = 9;
 // leaves and roots on the forest floor, ripples in sand, clods in bare
 // earth, blocks along the joints of rock, and rills where water has run. Anything smaller
 // than its mesh is in the drawn surfaces (materials.js).
-// Rills: small channels that run straight down a slope, wider than a cell can hold. Each square of
-// a grid carries stripes along the fall of the land, and neighbours are blended by phase, so channels
-// join, split and end (in the manner of phasor noise, Tricard and others 2019).
-// Returns the height from 0 to 1 and how it changes across the slope, for channels size metres apart.
-fn rillAt(p: vec2f, fall: vec2f, size: f32) -> vec2f {
-  let across = vec2f(-fall.y, fall.x); let q = p / (size * 1.6); let i = floor(q); let f = fract(q); var wave = vec2f(0.0); var sum = 0.0;
-  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let g = vec2f(f32(x), f32(y)); let o = hash22(i + g + size * 13.0); let d = f - g - o; let w = exp(-dot(d, d) * 2.6);
-    let a = 6.2831853 * (dot(d, across) * 1.6 + o.x); wave += vec2f(cos(a), sin(a)) * w; sum += w;
-  } }
-  // Sharp channels between round ribs.
-  let c = wave.x / max(length(wave), 1e-4); let deep = clamp(length(wave) / sum * 2.2, 0.0, 1.0); let up = 0.5 + 0.5 * c; let h = sqrt(up);
-  return vec2f(mix(0.7, h, deep), -deep * wave.y / max(length(wave), 1e-4) * 0.25 / max(h, 0.18));
-}
 // How strongly rills mark a spot: bare or thinly covered ground, steep enough for water to run and not so steep that it is rock.
 fn rilled(up: f32, bare: f32, grassy: f32, moist: f32) -> f32 {
   let tilt = sqrt(max(0.0, 1.0 - up * up)) / max(up, 0.1);
@@ -1037,8 +1177,8 @@ fn rilled(up: f32, bare: f32, grassy: f32, moist: f32) -> f32 {
 }
 fn groundRelief(xz: vec2f) -> f32 {
   let uv = mapUv(vec3f(xz.x, 0.0, xz.y));
-  var a = textureSampleLevel(splatA, smp, uv, 0.0);
-  var b = textureSampleLevel(splatB, smp, uv, 0.0);
+  var a = textureSampleLevel(splats, smp, uv, 0, 0.0);
+  var b = textureSampleLevel(splats, smp, uv, 1, 0.0);
   let up = textureSampleLevel(normalTex, smp, uv, 0.0).y * 2.0 - 1.0;
   b.x += smoothstep(0.8, 0.62, up) * 3.0;
   let total = a.x + a.y + a.z + a.w + b.x + b.y + b.z + b.w + 0.0001;
@@ -1221,8 +1361,8 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
     n = normalize(n + vec3f(in.dn.x, 0.0, in.dn.z) * (1.0 - wall) / max(in.dn.y, 0.2));
     hollow = 0.78 + 0.22 * smoothstep(0.0, 0.06, in.dn.w);
   }
-  var a = textureSampleLevel(splatA, smp, uv, 0.0);
-  var b = textureSampleLevel(splatB, smp, uv, 0.0);
+  var a = textureSampleLevel(splats, smp, uv, 0, 0.0);
+  var b = textureSampleLevel(splats, smp, uv, 1, 0.0);
   let misc = textureSampleLevel(miscTex, smp, uv, 0.0);
   let moist = misc.r;
 
@@ -1251,7 +1391,8 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
   // Snow lies on whatever faces up, thinner on slopes and where the wind scours it, and in the hollows first.
   let lying = u.airX.w * smoothstep(0.62, 0.86, n.y);
   let snowed = clamp(lying * 1.6 - 0.6 * (1.0 - smoothstep(0.25, 0.7, u.airX.w + (n1 - 0.5) * 0.7 + (n2 - 0.5) * 0.35 - bend * 0.3)), 0.0, 1.0);
-  let sea = waterSurface(p);
+  // On a beach the waves run up past the last wet cell.
+  let mapped = waterSurface(p); let sea = select(mapped, 0.0, mapped < -900.0 && u.shore.w > 0.0 && in.world.y > 0.0 && in.world.y < 1.8);
   let drifted = snowed * step(sea, in.world.y);
   a *= 1.0 - drifted; b = mix(b, vec4f(0.0, 0.0, 1.0, 0.0), drifted);
 
@@ -1284,10 +1425,13 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
 
   // Each surface takes the lie of the land it is on: straw where it is dry, richer where wet.
   let blown = 1.0 + 0.45 * clamp(u.weather.z * 1.6, 0.0, 1.0) * clamp(gust(p) - 0.9, -0.35, 0.9) * smoothstep(15.0, 60.0, dist);
-  let grass = blown * skins[0].c * mix(vec3f(2.35, 2.15, 1.5), vec3f(1.0, 1.7, 0.85), smoothstep(0.2, 0.62, moist + (n1 - 0.5) * 0.25)) * (0.8 + 0.4 * n2);
+  var grass = blown * skins[0].c * mix(vec3f(2.35, 2.15, 1.5), vec3f(1.0, 1.7, 0.85), smoothstep(0.2, 0.62, moist + (n1 - 0.5) * 0.25)) * (0.8 + 0.4 * n2);
+  // From a distance the blades hide the soil: the sward shows its own colour, straw where it is dry, in clumps.
+  let clumps = mix(0.5, fbm(p * 0.14 + 17.0, 3), 1.0 - smoothstep(250.0, 700.0, dist));
+  grass = mix(grass, sward(moist + (n1 - 0.5) * 0.25, clumps), 0.6 * smoothstep(18.0, 80.0, dist));
   let forestFloor = skins[1].c * (0.72 + 0.6 * n2) * (1.12 - 0.3 * moist); let moss = skins[8].c * (0.5 + 0.55 * n1);
   let litter = mix(forestFloor, moss, cover[8] / max(cover[1] + cover[8], 1e-4));
-  let sand = mix(skins[2].c * (0.9 + 0.2 * n2), skins[9].c * (0.8 + 0.4 * n2), cover[9] / max(cover[2] + cover[9], 1e-4));
+  let sand = mix(skins[2].c * (0.9 + 0.2 * n2) * mix(vec3f(1.0), mix(vec3f(1.02, 0.74, 0.52), vec3f(1.05, 0.9, 0.74), smoothstep(0.35, 0.65, n1)), u.eyes.y), skins[9].c * (0.8 + 0.4 * n2), cover[9] / max(cover[2] + cover[9], 1e-4));
   var earth = skins[3].c * mix(vec3f(0.86, 0.84, 0.82), vec3f(1.14), n2) * mix(1.15, 0.72, moist);
   let strata = 0.8 + 0.4 * vnoise(vec2f(in.world.y * 0.35 + n1 * 3.0, n1 * 2.0));
   var rock = skins[4].c * strata; var scree = skins[5].c * (0.85 + 0.3 * n2) * mix(vec3f(1.0), vec3f(1.38, 0.96, 0.72), u.eyes.y);
@@ -1309,8 +1453,21 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
     let floor1 = smoothstep(0.42, 0.12, big.x); let tone = 1.0 - cut * (0.34 * smoothstep(0.75, 0.3, big.x) + 0.14 * (1.0 - small.x) * nearby);
     earth = mix(earth * tone, skins[3].c * vec3f(1.35, 1.28, 1.15) + 0.03, floor1 * cut * 0.45);
   }
+  // Bare slopes too steep for soil are scored by wide gullies, and the rock comes through between them.
+  let raw = clamp(b.y + a.w + 0.5 * b.x, 0.0, 1.0) * (1.0 - wall) * smoothstep(0.35, 0.65, length(slope.xz) / max(slope.y, 0.1)) * (1.0 - smoothstep(0.0, 0.2, nm.a));
+  if (raw > 0.02) {
+    let fall = normalize(slope.xz + 1e-5); let across = vec2f(-fall.y, fall.x); let seen = 1.0 - smoothstep(1500.0, 5000.0, dist);
+    let g1 = rillAt(p + 5.0, fall, 34.0); let g2 = rillAt(p + 17.0, normalize(fall + across * g1.y), 11.0); let mid = 1.0 - smoothstep(500.0, 1500.0, dist);
+    let along = vec2f(dot(p, across), dot(p, fall));
+    let rib = smoothstep(0.5, 0.62, fbm(vec2f(along.x * 0.05, along.y * 0.017) + 3.0, 4) + 0.18 * (g1.x - 0.6) + 0.1 * (g2.x - 0.6));
+    let chip = vec2f(vnoise(p * 0.9 + 1.0) - vnoise(p * 0.9 + vec2f(1.5, 1.0)), vnoise(p * 0.9 + 1.0) - vnoise(p * 0.9 + vec2f(1.0, 1.5)));
+    lump -= across * raw * seen * (g1.y * 0.9 + g2.y * 0.7 * mid) + chip * raw * rib * 1.3 * mid;
+    scree *= mix(vec3f(1.0), vec3f(0.86, 0.9, 0.96), 0.7) * (0.75 + 0.45 * g1.x);
+    let stone = vec3f(0.30, 0.285, 0.275) * strata * (0.6 + 0.8 * vnoise(p * 0.33)) * (0.7 + 0.5 * g2.x);
+    scree = mix(scree, stone, rib * raw); earth = mix(earth, stone, rib * raw);
+  }
   // Volcanic ground: grey-black ash, and basalt that weathers brown and rusty.
-  let fiery = 1.0 - textureSampleLevel(miscTex, smp, uv, 0.0).a;
+  let fiery = 1.0 - smoothstep(0.0, 0.4, textureSampleLevel(miscTex, smp, uv, 0.0).a);
   if (fiery > 0.01) {
     let rust = smoothstep(0.5, 0.75, fbm(p * 0.02 + 3.0, 4));
     earth = mix(earth, dot(earth, vec3f(0.33)) * mix(vec3f(0.42, 0.4, 0.39), vec3f(0.62, 0.36, 0.26), rust), fiery);
@@ -1360,6 +1517,8 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
   let canopy = vec3f(0.055, 0.105, 0.03) * (0.8 + 0.4 * n1);
   let forest = mix(litter, canopy, smoothstep(150.0, 700.0, dist) * 0.9 * smoothstep(0.0, 0.25, life.b));
   var albedo = (grass * a.x + forest * a.y + sand * a.z + earth * a.w + rock * b.x + scree * b.y + snow * b.z + mud * b.w) * broad;
+  // Far trees are drawn fewer than they stand, so the floor between them takes the shade of a closed wood.
+  albedo = mix(albedo, vec3f(0.042, 0.075, 0.022) * mix(vec3f(1.0), vec3f(2.4, 1.0, 0.8), clamp(u.eyes.w, 0.0, 1.0)), a.y * 0.8 * smoothstep(220.0, 620.0, dist));
 
   // Burnt ground is black with ash in pale flecks, and greens over within a couple of years.
   let sooty = clamp(life.g * 1.5 - 0.5 * n2, 0.0, 1.0) * clamp(a.x + a.y + a.w * 0.6 + b.w * 0.4, 0.0, 1.0);
@@ -1404,7 +1563,10 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
   // Small bumps close to the eye: pebbles, tufts, ripples in sand.
   let e = 0.12;
   let bump = vec2f(fbm(p * 2.2 + vec2f(e, 0.0), 3) - fbm(p * 2.2 - vec2f(e, 0.0), 3), fbm(p * 2.2 + vec2f(0.0, e), 3) - fbm(p * 2.2 - vec2f(0.0, e), 3));
-  n = normalize(n + vec3f(bump.x, 0.0, bump.y) * (0.8 * near * (1.0 - wall) * (1.0 - b.z) * (1.0 - 0.75 * a.z)) + vec3f(lump.x, 0.0, lump.y));
+  // Waves press beach sand smooth and firm; the wind draws ripples only in the dry sand above their reach.
+  let pressed = select(0.0, a.z * (1.0 - smoothstep(1.2, 3.2, in.world.y)), u.shore.w > 0.0 && u.sea.y < 0.5);
+  lump *= 1.0 - 0.85 * pressed;
+  n = normalize(n + vec3f(bump.x, 0.0, bump.y) * ((1.0 - 0.8 * pressed) * 0.8 * near * (1.0 - wall) * (1.0 - b.z) * (1.0 - 0.75 * a.z)) + vec3f(lump.x, 0.0, lump.y));
   // Hollows between stones and leaves get less light from the sky.
   let nook = mix(0.15 + 0.85 * finish.open, 1.0, wall) * hollow;
 
@@ -1413,11 +1575,27 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
   let under = level - in.world.y;
   // Sand and soil stay dark and wet a little way above the water, and on the sea
   // shore as far as the waves run up.
-  let swash = select(0.0, u.swell.x * 0.35, abs(level) < 0.05);
-  let wetBank = smoothstep(0.5 + swash, swash * 0.6, -under) * step(-900.0, level);
+  // The map of water ends a cell from the shore, so the reach of the waves goes by height alone.
+  let onShore = u.shore.w > 0.0 && level < -900.0; let reachUp = select(0.0, max(u.swell.x * 0.35, u.shore.z * 0.42), abs(level) < 0.05 || onShore);
+  let wetBank = smoothstep(0.5 + reachUp, reachUp * 0.6, select(-under, in.world.y, onShore)) * select(step(-900.0, level), 1.0, onShore);
   let rainWet = u.air.w * (1.0 - b.z);
   let wet = max(max(wetBank, rainWet), gloss);
   albedo *= mix(1.0, 0.55, wet);
+  if ((u.sea.z == 3.0 || u.sea.z == 4.0) && level > -900.0 && under > 0.8) {
+    let kelp = u.sea.z == 4.0;
+    // Reef rock: old coral under a skin of turf and pink crust, broken pieces round its foot, and white coral sand in the channels.
+    let live = smoothstep(0.1, 0.8, reefProud(p) + select(0.0, 3.4 * (fbm(p * 0.09, 4) - 0.42) + 0.3, kelp) + 1.4 * smoothstep(0.86, 0.72, slope.y) + 0.5 * (vnoise(p * 0.17) - 0.5) + 0.5 * (n2 - 0.5)) * smoothstep(0.8, 1.6, under);
+    let q3 = select(p, select(in.world.xy, in.world.zy, abs(slope.x) > abs(slope.z)), slope.y < 0.72);
+    let white = select(vec3f(0.62, 0.57, 0.46), vec3f(0.36, 0.33, 0.27), kelp) * (0.86 + 0.22 * fbm(p * 1.9, 3)) * mix(1.0, 0.8, smoothstep(0.55, 0.75, fbm(p * 0.3 + 3.0, 3)));
+    let lumps = cellAt(q3 * 2.3 + 2.4 * vec2f(fbm(q3 * 1.4, 2), fbm(q3 * 1.4 + 9.0, 2))); let bits = cellAt(q3 * 6.3);
+    let turf = mix(vec3f(0.13, 0.12, 0.06), vec3f(0.24, 0.19, 0.11), fbm(q3 * 2.7, 3)); let crust = vec3f(0.34, 0.17, 0.2);
+    var skin = mix(turf, crust, smoothstep(0.52, 0.66, fbm(q3 * 1.3 + 21.0, 3))); skin = mix(skin, coralHue(lumps.id) * 0.7, select(1.0, 0.0, kelp) * smoothstep(0.72, 0.8, fract(lumps.id * 5.7)) * smoothstep(0.5, 0.25, lumps.d + 0.3 * (n2 - 0.5)) * 0.8);
+    skin *= mix(0.5, 1.0, smoothstep(0.0, 0.3, lumps.edge + 0.25 * vnoise(q3 * 5.0))) * (0.72 + 0.4 * smoothstep(0.0, 0.25, bits.edge)) * (0.7 + 0.6 * fbm(q3 * 9.0, 3));
+    let rubble = smoothstep(0.02, 0.3, live) * (1.0 - smoothstep(0.35, 0.8, live)) * smoothstep(0.1, 0.25, bits.edge) * step(0.45, fract(bits.id * 3.3));
+    albedo = mix(mix(white, vec3f(0.4, 0.35, 0.27) * (0.7 + 0.5 * bits.id), rubble * 0.8), skin, smoothstep(0.3, 0.7, live));
+    let close = 1.0 - smoothstep(20.0, 60.0, dist);
+    n = normalize(n + vec3f(lumps.off.x, 0.0, lumps.off.y) * smoothstep(0.3, 0.7, live) * close * 1.1 + vec3f(bits.off.x, 0.0, bits.off.y) * max(rubble, live * 0.5) * close * 0.7);
+  }
   if (level > -900.0 && under > 120.0) {
     // The deep floor: pale ooze on the plains, black basalt on trench walls and at
     // vents, where mats of bacteria spread white and rust-orange over the rock.
@@ -1439,21 +1617,22 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
   var causticGain = 0.0;
   if (under > 0.0 && level > -900.0) {
     // Seen from above, the colour lost on the way back up to the eye is folded in here too.
-    let k = select(vec3f(0.9, 0.3, 0.22), SEA_K, u.sea.y > 0.5);
+    let k = select(select(vec3f(0.9, 0.3, 0.22), COAST_K, u.shore.w > 0.0 && abs(level) < 0.05), SEA_K, u.sea.y > 0.5);
     let down = sunUnder();
     sunDir = down;
     sunKeep = exp(-k * under / max(down.y, 0.3));
     skyKeep = exp(-k * under * 1.2);
     causticGain = causticAt(in.world, under) * 1.6;
+    albedo *= wayUp(in.world, under, k);
   }
 
   let ndl = max(dot(n, sunDir), 0.0);
   // Sample outside the individual grid steps of a near-vertical face.
   // Limit the offset to avoid reaching across a narrow ravine.
   let receiver = in.world + select(n * (0.15 + wall * min(6.0, 1.1 * cell)), in.dn.xyz * min(3.0, 0.6 * cell), crag);
-  let vis = shadowAt(receiver, 0.0012) * cloudShadow(in.world) * q.z * mix(1.0, cut3, wall);
+  let vis = shadowAt(receiver, 0.0012) * hillShade(p, in.world.y - loadBilinear(heightTex, mapUv(in.world)) + 0.5) * cloudShadow(in.world) * q.z * mix(1.0, cut3, wall);
   // Diffuse bounce from the opposite bank softens deep wall shadows.
-  let sky = skyLight(n) * nook * mix(0.35, 1.0, nook3) * (1.0 + 0.42 * wall);
+  let sky = underCrowns(skyLight(n), p, 0.0) * nook * mix(0.35, 1.0, nook3) * (1.0 + 0.42 * wall);
   var col = albedo * (u.sunCol.rgb * ndl * vis * sunKeep * (1.0 + causticGain) + sky * skyKeep);
   col += bare * (localLight(in.world, n) + fireLight(in.world, n)) + ember;
   if (u.lava.z > 0.0 && in.world.y < u.lava.w + 30.0) {
@@ -1517,7 +1696,7 @@ fn riverCalm(speed: f32) -> f32 { return 1.0 - smoothstep(0.05, 0.4, speed); }
     // The surface rises and falls with the waves the mesh is fine enough to show.
     let depth = (level - ground) * riverCalm(textureLoad(flowTex, cell, 0).z);
     let spacing = size / f32(n) * f32(stride);
-    if (depth > 0.0) { o.world += waveShift(o.base.xz, level, depth, spacing * 3.0) * smoothstep(0.0, 1.5, depth); }
+    if (depth > 0.0) { o.world += waveShift(o.base.xz, level, depth, spacing * 3.0, 0) * smoothstep(0.0, 1.5, depth); }
     // On the sea shore each wave runs up the beach and drains back.
     if (abs(level) < 0.05) {
       o.world.y += runUp(o.base.xz) * (1.0 - smoothstep(0.0, 2.5, level - ground));
@@ -1528,6 +1707,192 @@ fn riverCalm(speed: f32) -> f32 { return 1.0 - smoothstep(0.05, 0.4, speed); }
   }
   o.pos = u.viewProj * vec4f(o.world, 1.0);
   return o;
+}
+// ---- The sea ----
+// A swell that comes ashore: it bends round the coast, stands up over shallow ground, breaks and runs in as a bore.
+// sim/shore.js works out where its crests are and explains the rules; waveShape there is the same as here.
+@group(0) @binding(30) var swellTex: texture_2d<f32>;
+@group(0) @binding(31) var swellSlope: texture_2d<f32>;
+const SECOND_LENGTH = 0.58; const SECOND_HEIGHT = 0.5;
+struct Breaker { lift: f32, rate: f32, thrown: f32, thrownRate: f32, broken: f32, height: f32, at: f32, front: f32, back: f32, curl: f32, over: f32 };
+fn waveShape(turn: f32, offshore: f32, depth: f32, length1: f32) -> Breaker {
+  let d = max(depth, 0.05);
+  let grown = offshore * max(0.92, sqrt(sqrt(length1 * 0.055 / d))); let limit = 0.78 * d; let over = grown / limit;
+  var o: Breaker; o.over = over;
+  o.broken = smoothstep(0.85, 1.25, over);
+  o.height = min(grown, limit * (1.0 - 0.35 * smoothstep(1.0, 2.4, over)));
+  let shallow = 1.0 - smoothstep(0.03, 0.3, d / length1); let sharp = 1.0 + 4.5 * shallow; let lean = 0.62 * smoothstep(0.45, 1.05, over);
+  o.front = PI * (1.0 - lean); o.back = 2.0 * PI - o.front;
+  o.at = turn - 2.0 * PI * floor((turn + o.back) / (2.0 * PI));
+  let rate = PI / select(o.back, o.front, o.at > 0.0); let w = o.at * rate;
+  let half1 = max(0.5 + 0.5 * cos(w), 1e-5); let crest = pow(half1, sharp); let fall = -0.5 * sin(w) * sharp * pow(half1, sharp - 1.0) * rate;
+  o.lift = o.height * (crest - 1.0 / sqrt(PI * sharp + 0.86)); o.rate = o.height * fall;
+  o.curl = smoothstep(0.72, 1.0, over) * (1.0 - smoothstep(1.2, 1.7, over));
+  o.thrown = o.height * o.curl * 0.8 * crest * crest * crest; o.thrownRate = o.height * o.curl * 2.4 * crest * crest * fall;
+  return o;
+}
+struct Swell { phase: vec2f, reach: f32, shore: f32, slope: vec4f };
+fn swellMap(xz: vec2f) -> Swell {
+  let n = i32(u.region.y); let uv = clamp(mapUv(vec3f(xz.x, 0.0, xz.y)), vec2f(0.0), vec2f(1.0));
+  let f = clamp(uv * f32(n) - 0.5, vec2f(0.0), vec2f(f32(n) - 1.001)); let i = vec2i(floor(f)); let w = f - floor(f);
+  let m = mix(mix(textureLoad(swellTex, i, 0), textureLoad(swellTex, i + vec2i(1, 0), 0), w.x), mix(textureLoad(swellTex, i + vec2i(0, 1), 0), textureLoad(swellTex, i + vec2i(1, 1), 0), w.x), w.y);
+  return Swell(m.xy, m.z, m.w, textureSampleLevel(swellSlope, smp, clamp(uv, vec2f(0.5 / f32(n)), vec2f(1.0 - 0.5 / f32(n))), 0.0));
+}
+// The lip thrown ahead of a steep crest: lipShape in sim/shore.js.
+struct Lip { reach: f32, lift: f32, reachRate: f32, liftRate: f32, part: f32, out: f32 };
+fn lipShape(ahead: f32, over: f32, height: f32) -> Lip {
+  var o: Lip; o.out = clamp((over - ${LIP.from.toFixed(3)}) / ${LIP.fall.toFixed(3)}, 0.0, 1.0); let life = 1.0 - smoothstep(${LIP.done.toFixed(3)}, ${LIP.gone.toFixed(3)}, over);
+  if (o.out <= 0.0 || life <= 0.0) { return o; }
+  let wide = ${LIP.wide.toFixed(3)} * height; let m = (ahead - ${LIP.root.toFixed(3)} * height) / wide; o.part = exp(-m * m) * life; let rate = -2.0 * m / wide * o.part;
+  let far = ${LIP.far.toFixed(3)} * height * o.out; let up = 0.25 * far; let down = ${LIP.down.toFixed(3)} * height * o.out * o.out;
+  o.reach = far * o.part; o.lift = up * o.part - down * o.part * o.part; o.reachRate = far * rate; o.liftRate = (up - 2.0 * down * o.part) * rate;
+  return o;
+}
+// One train of the swell at a point: which way it goes, radians to the metre, and the shape of its wave there.
+struct Train { way: vec2f, k: f32, b: Breaker };
+fn trainAt(xz: vec2f, m: Swell, depth: f32, j: i32) -> Train {
+  let slope = select(m.slope.xy, m.slope.zw, j == 1); let k = max(length(slope), 1e-4); let long = u.shore.w * select(1.0, SECOND_LENGTH, j == 1);
+  let turn = m.phase[j] - u.shore[j];
+  // Waves come in sets, and no crest is the same height all along, so it breaks in one place first and peels away to the sides.
+  let along = dot(xz, vec2f(-u.travel.w, u.travel.z)) / long;
+  let swells = 0.5 + 0.95 * vnoise(vec2f(turn / (2.0 * PI) * 0.8 + f32(j) * 31.0, along * 0.7));
+  let wobble = (vnoise(vec2f(along * 2.6, turn * 0.16 + f32(j) * 9.0)) - 0.5) * 0.9;
+  return Train(slope / k, k, waveShape(turn + wobble, u.shore.z * m.reach * swells * select(1.0, SECOND_HEIGHT, j == 1), depth, long));
+}
+// Metres between the rings of the sea mesh at a point, and how well it can carry a lip of a wave this high.
+fn seaGap(xz: vec2f) -> f32 { return length(xz - u.eye.xz) * max(log(u.sheet.w / u.sheet.z) / f32(seaRings - 1u), 2.0 * u.sheet.y / f32(seaSpokes - 1u)); }
+fn lipKeep(gap: f32, height: f32) -> f32 { return 1.0 - smoothstep(0.3, 0.6, gap / max(height, 0.05)); }
+struct Surf { shift: vec3f, slope: vec2f, fold: f32, lip: f32, out: f32, foam: f32, crest: f32, height: f32 };
+fn surfAt(xz: vec2f, m: Swell, depth: f32, smallest: f32, gap: f32) -> Surf {
+  var o: Surf;
+  for (var j = 0; j < 2; j++) {
+    let train = trainAt(xz, m, depth, j); let b = train.b; let way = train.way; let k = train.k;
+    let keep = smoothstep(smallest, smallest * 2.0, 2.0 * PI / k);
+    if (keep <= 0.0) { continue; }
+    o.shift += vec3f(way.x * b.thrown, b.lift, way.y * b.thrown) * keep;
+    o.slope += way * k * b.rate * keep; o.fold += k * b.thrownRate * keep;
+    var whole = b.broken; var early = 1.0;
+    if (j == 0) {
+      let hold = lipKeep(gap, b.height) * keep; let l = lipShape(b.at / k, b.over, b.height);
+      o.shift += vec3f(way.x * l.reach, l.lift, way.y * l.reach) * hold; o.slope += way * l.liftRate * hold; o.fold += l.reachRate * hold; o.lip = l.part * hold; o.out = l.out;
+      // The wave stays clear until its lip lands. Until then only the torn edge of the lip is white.
+      whole = mix(whole, smoothstep(1.17, 1.42, b.over), hold); early = 1.0 - hold;
+      let streak = vnoise(vec2f(dot(xz, vec2f(-way.y, way.x)) * 5.0, l.part * 1.5));
+      o.foam = max(o.foam, hold * smoothstep(0.5, 1.0, l.part + 0.35 * (streak - 0.5)) * smoothstep(0.15, 0.8, l.out));
+      // Broken water is rough and tumbles along with the front.
+      let rough = whole * hold * smoothstep(-0.9, 0.05, b.at) * (1.0 - smoothstep(0.7, 1.05, b.at / b.front));
+      if (rough > 0.01) { let q = xz * 0.9 - way * u.shore.x * 0.5; o.shift.y += rough * b.height * 0.34 * (vnoise(q) + 0.55 * vnoise(q * 2.7 + 3.0) + 0.3 * vnoise(q * 6.1 + 8.0) - 0.75); }
+    }
+    let behind = max(-b.at, 0.0) / b.back;
+    let roller = smoothstep(-0.5, 0.05, b.at) * (1.0 - smoothstep(0.55, 0.98, b.at / b.front));
+    o.foam = max(o.foam, max(whole * max(roller, select(0.0, 0.9 * exp(-3.4 * behind), b.at < 0.0)), 0.8 * early * b.curl * smoothstep(-0.35, 0.1, b.at) * (1.0 - smoothstep(0.1, 0.5, b.at / b.front))) * keep);
+    o.crest = max(o.crest, smoothstep(0.0, 0.7, b.lift / max(b.height, 0.05)) * keep * select(1.0, 0.5, j == 1));
+    o.height = max(o.height, b.height);
+  }
+  return o;
+}
+// How high the last wave has run up the beach at this moment, in metres. x: height, y: 0 as it arrives, 1 when the next one does.
+fn swashAt(xz: vec2f, m: Swell) -> vec2f {
+  let turns = (u.shore.x - m.phase.x) / (2.0 * PI); let part = fract(turns);
+  let along = dot(xz, vec2f(-u.travel.w, u.travel.z));
+  let most = 0.42 * u.shore.z * m.reach * (0.45 + 1.0 * vnoise(vec2f(along / 19.0 + xz.x / 60.0, floor(turns) * 3.7)));
+  return vec2f(most * sin(PI * pow(part, 0.62)), part);
+}
+override seaRings: u32 = 2; override seaSpokes: u32 = 2;
+struct SOut { @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1) base: vec3f };
+@vertex fn vsSea(@builtin(vertex_index) i: u32) -> SOut {
+  let ring = f32(i / seaSpokes) / f32(seaRings - 1u); let spoke = f32(i % seaSpokes) / f32(seaSpokes - 1u) * 2.0 - 1.0;
+  let turn = u.sheet.x + u.sheet.y * spoke; let r = u.sheet.z * pow(u.sheet.w / u.sheet.z, ring);
+  let half1 = u.region.x * 0.5; let far = u.eye.xz + vec2f(sin(turn), -cos(turn)) * r; var xz = clamp(far, vec2f(-half1), vec2f(half1)); let gap = seaGap(xz);
+  // A curling lip is thin. The mesh gathers toward the crest that throws it: eight times closer there, a little wider elsewhere.
+  let start = -loadBilinear(heightTex, mapUv(vec3f(xz.x, 0.0, xz.y)));
+  if (start > 0.05) {
+    let train = trainAt(xz, swellMap(xz), start, 0); let b = train.b;
+    let there = smoothstep(${(LIP.from - 0.14).toFixed(3)}, ${LIP.from.toFixed(3)}, b.over) * (1.0 - smoothstep(${LIP.gone.toFixed(3)}, ${(LIP.gone + 0.2).toFixed(3)}, b.over)) * lipKeep(gap, b.height);
+    let off = b.at - ${LIP.root.toFixed(3)} * b.height * train.k; xz -= train.way * 0.88 * there * off * exp(-off * off / 1.44) / train.k;
+  }
+  var o: SOut;
+  o.base = vec3f(xz.x, 0.0, xz.y); o.world = o.base;
+  let m = swellMap(xz); let depth = -loadBilinear(heightTex, mapUv(o.base));
+  if (depth > 0.0) {
+    let s = surfAt(xz, m, depth, gap * 3.0, gap);
+    o.world += s.shift + waveShift(xz, 0.0, depth, gap * 3.0, 2) * smoothstep(0.0, 1.5, depth);
+  }
+  o.world.y += swashAt(xz, m).x * (1.0 - smoothstep(0.15, 1.5, depth));
+  // Beyond the beach the sheet dives under the land.
+  o.world.y = mix(o.world.y, -3.0, smoothstep(60.0, 90.0, -m.shore));
+  o.pos = u.viewProj * vec4f(o.world, 1.0);
+  return o;
+}
+// Foam as a net that opens into holes as it ages. cover is the share of the water it hides, pixel the size of one there.
+fn foamAt(p: vec2f, cover: f32, pixel: f32) -> f32 {
+  if (cover <= 0.004) { return 0.0; }
+  let bend = vec2f(vnoise(p * 0.7), vnoise(p * 0.7 + 17.0)) * 1.3;
+  let big = cellAt(p * 0.62 + bend); let small = cellAt(p * 2.3 + bend * 2.0);
+  // Bubbles gather along the edges of ever smaller cells. Thick foam closes over them, thin foam is a veil with holes.
+  let fine = cellAt(p * 7.5 + bend * 5.0);
+  let net = 0.36 * (1.0 - smoothstep(0.0, 0.5, big.edge)) + 0.3 * (1.0 - smoothstep(0.0, 0.5, small.edge)) + 0.2 * (1.0 - smoothstep(0.0, 0.5, fine.edge)) + 0.22 * vnoise(p * 1.4 + 9.0) + 0.12 * vnoise(p * 19.0);
+  let near = 1.0 - smoothstep(0.1, 0.7, pixel);
+  return mix(cover, smoothstep(0.95 - cover, 1.5 - cover * 0.9, net + 0.2) * 0.85 + 0.15 * cover, near) * smoothstep(0.0, 0.1, cover);
+}
+// Sea water takes the red out of light within a few metres; near a coast a little silt adds green.
+@fragment fn fsSea(in: SOut) -> @location(0) vec4f {
+  let edge0 = u.region.x * 0.5 - 0.01;
+  if (max(abs(in.base.x), abs(in.base.z)) > edge0) { discard; }
+  let ground = meshHeight(in.world.xz); let deep = in.world.y - ground;
+  if (deep <= 0.0) { discard; }
+  let m = swellMap(in.base.xz);
+  if (m.shore < -80.0) { discard; }
+  let p = in.base.xz; let toEye = u.eye.xyz - in.world; let dist = length(toEye); let v = toEye / dist;
+  let still = -loadBilinear(heightTex, mapUv(in.base));
+  // Waves shorter than a few pixels cannot be drawn one by one. Their slopes spread the sun's reflection instead.
+  let pixel = dist * u.meteors[0].y / max(abs(v.y), 0.06); let smallest = max(0.25, pixel * 2.5);
+  let s = surfAt(p, m, max(still, 0.05), smallest, seaGap(p));
+  let chop = waveNormal(p, 0.0, max(still, 0.0), smallest, 2);
+  let e = max(0.12, pixel * 0.7); let fade = 1.0 - smoothstep(0.15, 1.2, pixel);
+  var fine = vec2f(0.0);
+  if (fade > 0.0) { fine = vec2f(waveHeight(p + vec2f(e, 0.0), vec2f(0.0), 0.0) - waveHeight(p - vec2f(e, 0.0), vec2f(0.0), 0.0), waveHeight(p + vec2f(0.0, e), vec2f(0.0), 0.0) - waveHeight(p - vec2f(0.0, e), vec2f(0.0), 0.0)) * (0.2 / e) * fade * smoothstep(0.0, 0.4, deep); }
+  let level = 1.0 + s.fold; var n = normalize(vec3f(chop.x / chop.y - s.slope.x - fine.x * 1.7, select(max(level, 0.15), level, s.lip > 0.02), chop.z / chop.y - s.slope.y - fine.y * 1.7));
+  // Under the lip the sheet is seen from its other side.
+  if (s.lip > 0.02 && dot(n, v) < 0.0) { n = -n; }
+  if (u.sea.y > 0.5) {
+    // From below, foam is a grey ceiling that lets some light through.
+    let roof = foamAt(p - u.travel.xy * 0.5, clamp(s.foam, 0.0, 1.0), pixel);
+    let light = u.sunCol.rgb * max(u.sun.y, 0.0) + skyLight(vec3f(0.0, 1.0, 0.0));
+    return vec4f(mix(surfaceFromBelow(-v, in.world, n, max(u.sea.x - u.eye.y, 0.0)), light * vec3f(0.3, 0.42, 0.42), roof), 1.0);
+  }
+  // Slopes left out of the picture, after Cox and Munk (1954).
+  let whole = 0.003 + 0.0051 * u.airflow.z; let spread = max(0.0025, whole * mix(0.16, 1.0, smoothstep(0.1, 12.0, pixel)));
+  let facing = dot(n, v); let turned = sqrt(facing * facing + 0.4 * (1.0 - n.y * n.y) + spread * 1.5);
+  let fres = 0.02 + 0.98 * pow(1.0 - min(turned, 1.0), 5.0);
+  var r = reflect(-v, normalize(n + v * (turned - facing))); r.y = max(r.y, 0.02); r = normalize(r);
+  let seen = cloudGlimpse(in.world, r); let refl = skyLookup(r) * seen.a + seen.rgb;
+  let vis = shadowAt(in.world, 0.002) * hillShade(p, in.world.y - ground) * cloudShadow(in.world);
+  let sunIn = u.sunCol.rgb * vis; let skyIn = skyLight(vec3f(0.0, 1.0, 0.0));
+  let half2 = normalize(v + u.sun.xyz); let c = max(dot(n, half2), 1e-3); let tan2 = (1.0 - c * c) / (c * c);
+  let glitter = min(exp(-tan2 / spread) / (PI * spread * c * c * c * c) * (0.02 + 0.98 * pow(1.0 - max(dot(v, half2), 0.0), 5.0)) / (4.0 * max(turned, 0.12)), 14.0) * step(0.0, u.sun.y);
+  // Light scattered back by the water itself, and light that comes through a crest from behind.
+  let lost = 1.0 - exp(-deep * COAST_K * 2.4);
+  var body = vec3f(0.007, 0.056, 0.066) * lost * (sunIn * max(u.sun.y, 0.0) * 0.9 + skyIn);
+  let through = pow(max(dot(-v, normalize(vec3f(u.sun.x, 0.12, u.sun.z))), 0.0), 3.0);
+  body += vec3f(0.012, 0.16, 0.135) * s.crest * clamp(s.height * 0.8, 0.0, 1.0) * (sunIn * (0.03 + 0.3 * through) + skyIn * 0.14) * smoothstep(0.25, 1.0, length(s.slope) * 2.2 + through * 0.4);
+  // A wave that stands over the level of the sea is a body of water seen edge on, clear but not empty.
+  let steep = max(length(s.slope), s.lip); let stand = max(in.world.y + 0.3 * s.height, 0.0) * smoothstep(0.06, 0.4, steep) * smoothstep(0.25, 0.8, s.height); let solid = 1.0 - exp(-stand * mix(1.6, 4.2, smoothstep(0.15, 0.8, steep)));
+  let glass = mix(vec3f(0.008, 0.085, 0.082), vec3f(0.03, 0.27, 0.215), clamp(s.crest * 0.75 + s.lip * 0.6, 0.0, 1.0)) * (sunIn * (0.16 + 0.5 * through + 0.22 * max(u.sun.y, 0.0)) + skyIn * 0.75);
+  // Foam: from the breakers, the edge of the run-up, and whitecaps in a wind.
+  let swash = swashAt(p, m); let shallows = 1.0 - smoothstep(0.1, 0.9, still);
+  let rim = shallows * (smoothstep(0.075, 0.0, deep) * (1.0 - smoothstep(0.45, 0.8, swash.y)) + 0.42 * (1.0 - swash.y) * smoothstep(0.35, 0.05, deep));
+  let gusty = u.airflow.z * gust(p); let caps = smoothstep(0.62, 0.2, chop.w - 0.25 * s.crest) * smoothstep(5.0, 13.0, gusty) * 0.8;
+  let foam = foamAt(p - u.travel.xy * 0.5, clamp(max(max(s.foam, rim), caps), 0.0, 1.0), pixel) * smoothstep(0.0, 0.02, deep);
+  // Heaps of bubbles catch the light on one side.
+  var heap = vec2f(0.0); let hp = p - u.travel.xy * 0.5 - vec2f(u.shore.x * 0.3, 0.0); let hn = 1.0 - smoothstep(0.05, 0.6, pixel);
+  if (foam > 0.03 && hn > 0.0) { for (var o = 0; o < 3; o++) { let f = 1.7 * pow(2.6, f32(o)); let q = hp * f; let h0 = vnoise(q); heap += vec2f(vnoise(q + vec2f(0.25, 0.0)) - h0, vnoise(q + vec2f(0.0, 0.25)) - h0) * vec2f(2.6, 2.6); } }
+  let hills = normalize(n + vec3f(-heap.x, 0.5, -heap.y) * hn);
+  let bubbles = 0.72 + 0.28 * vnoise(p * 5.0) + 0.2 * (vnoise(p * 13.0) - 0.5) * (1.0 - smoothstep(0.02, 0.1, pixel));
+  let white = 0.82 * bubbles * (sunIn * (0.16 + 0.95 * max(dot(hills, u.sun.xyz), 0.0)) + skyIn * (0.72 + 0.28 * hills.y));
+  let hold1 = solid * (1.0 - fres); let cover = clamp(fres + hold1 + foam * (1.0 - fres - hold1), 0.0, 1.0); let thin = smoothstep(0.0, 0.05, deep);
+  let col = (refl * fres + mix(body, glass, solid) * (1.0 - fres) + u.sunCol.rgb * vis * glitter) * (1.0 - foam) * thin + white * foam;
+  return vec4f(col, mix(foam, cover, thin));
 }
 // Fine ripples raised by the wind and by rain, on top of the waves.
 fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
@@ -1549,7 +1914,8 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
 }
 @fragment fn fsWater(in: WOut) -> @location(0) vec4f {
   let uv = mapUv(in.base);
-  if (in.base.y < -900.0) { discard; }
+  // With a map of the swell the sea has a mesh of its own (vsSea).
+  if (in.base.y < -900.0 || (u.shore.w > 0.0 && abs(in.base.y) < 0.03)) { discard; }
   // Depth over the ground as the ground mesh draws it, so the shore fades out exactly
   // where the surface meets the land; under the land the depth test hides it.
   let ground = meshHeight(in.world.xz);
@@ -1565,17 +1931,21 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
   let fade = 1.0 / (1.0 + dist * 0.012);
   // The waves' own slope, down to chop a few pixels across, then the ripples on it.
   let waveD = depth * riverCalm(speed);
-  let wn = waveNormal(p, in.base.y, waveD, max(0.25, dist * 0.004));
-  let n = normalize(wn.xyz + vec3f(-hx * 2.2 * fade, 0.0, -hz * 2.2 * fade));
+  // Seen along the surface a pixel covers more of it, and waves shorter than that would only flicker.
   let v = normalize(u.eye.xyz - in.world);
-  let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
-  var r = reflect(-v, n);
+  let wn = waveNormal(p, in.base.y, waveD, max(0.25, dist * max(0.004, 0.0022 / max(abs(v.y), 0.03))), 0);
+  let n = normalize(wn.xyz + vec3f(-hx * 2.2 * fade, 0.0, -hz * 2.2 * fade));
+  // The far side of a ripple is hidden by its near side. A slope that turns away is bent back toward the eye by as
+  // much as the water tilts there, so it does not mirror the horizon in full. Flat water is left alone.
+  let facing = dot(n, v); let turned = sqrt(facing * facing + 0.64 * (1.0 - n.y * n.y));
+  let fres = 0.02 + 0.98 * pow(1.0 - min(turned, 1.0), 5.0);
+  var r = reflect(-v, normalize(n + v * (turned - facing)));
   r.y = max(r.y, 0.02);
   var refl = skyLookup(normalize(r));
   // Clouds show in the water too.
   let seen = cloudGlimpse(in.world, normalize(r));
   refl = refl * seen.a + seen.rgb;
-  let vis = shadowAt(in.world, 0.002) * cloudShadow(in.world);
+  let vis = shadowAt(in.world, 0.002) * hillShade(p, in.world.y - ground) * cloudShadow(in.world);
   let h = normalize(v + u.sun.xyz);
   let glint = min(pow(max(dot(n, h), 0.0), 700.0) * 90.0, 6.0) * vis * fade * 3.0;
   // What the water itself sends back, and how much of the bed still shows.
@@ -1606,21 +1976,18 @@ fn waveHeight(p: vec2f, flow: vec2f, speed: f32) -> f32 {
   return vec4f(col * alpha * edge, alpha * edge);
 }
 
-// ---- Plants and rocks -------------------------------------------------------
-struct Fur { cover: f32, strand: f32, lock: f32, tip: f32 };
-// Hair at the rest point q. layer is 0 on the skin and 1 at the tips, foot the size of a pixel there.
-fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
-  // Across the hairs the pattern is fine and along them it is long. Round the body, z takes over from y.
-  let leg = smoothstep(0.42, 0.6, q.y);
-  let body = select(vec2f(q.y * 0.92 - q.x * 0.38, q.x + q.y * 0.4), vec2f(q.y * 0.62 - q.x * 0.78, q.x * 0.62 + q.y * 0.78), q.x > 0.42 && q.y > 0.7) - vec2f(abs(q.z), 0.0); let limb = vec2f(q.x + abs(q.z) * 0.9, q.y);
-  let p = select(limb, body, leg > 0.5);
-  let strand = 0.65 * vnoise(p * vec2f(420.0, 26.0)) + 0.35 * vnoise(p * vec2f(900.0, 44.0) + 9.0);
-  let lock = vnoise(p * vec2f(95.0, 15.0) + vec2f(0.0, 3.0 * vnoise(p * 21.0)));
-  var o = Fur(1.0, strand, lock, 0.0);
-  // Hairs thin out toward their tips, and each lock ends at its own height. From afar the layers thin to nothing.
-  if (layer > 0.0) { let reach = 0.55 + 0.6 * lock; o.cover = select(0.0, 1.0, hair > 0.04 && strand > 0.3 + 0.42 * layer / reach + 40.0 * max(foot - 0.004, 0.0)); }
-  return o;
+// How far the sea floor stands above the floor round it, 17 m away. Coral grows on what stands clear of the sand (reefLife in ground.js).
+fn reefProud(xz: vec2f) -> f32 {
+  let r = 17.0; let d = 12.0;
+  return mapUnder(heightTex, xz) - 0.125 * (mapUnder(heightTex, xz + vec2f(r, 0.0)) + mapUnder(heightTex, xz - vec2f(r, 0.0)) + mapUnder(heightTex, xz + vec2f(0.0, r)) + mapUnder(heightTex, xz - vec2f(0.0, r))
+    + mapUnder(heightTex, xz + vec2f(d, d)) + mapUnder(heightTex, xz - vec2f(d, d)) + mapUnder(heightTex, xz + vec2f(d, -d)) + mapUnder(heightTex, xz + vec2f(-d, d)));
 }
+// Colours of living coral. Most of it is tan, olive or mustard from the algae in its skin; blue, pink and violet are the exceptions.
+fn coralHue(own: f32) -> vec3f {
+  var hues = array<vec3f, 10>(vec3f(0.5, 0.36, 0.19), vec3f(0.42, 0.35, 0.16), vec3f(0.62, 0.47, 0.2), vec3f(0.36, 0.4, 0.2), vec3f(0.55, 0.42, 0.3), vec3f(0.28, 0.42, 0.3), vec3f(0.46, 0.27, 0.16), vec3f(0.3, 0.38, 0.52), vec3f(0.62, 0.34, 0.34), vec3f(0.42, 0.3, 0.46));
+  return hues[min(u32(sqrt(own) * own * 10.0), 9u)];
+}
+// ---- Plants and rocks -------------------------------------------------------
 @vertex fn vsPlant(in: PIn) -> POut {
   var o: POut;
   o.world = plantPoint(in);
@@ -1637,6 +2004,12 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
     let straw = 1.0 - smoothstep(0.2, 0.62, textureSampleLevel(miscTex, smp, mapUv(in.place.xyz), 0.0).r + (tint - 0.5) * 0.3);
     o.col = mix(o.col, vec3f(0.35, 0.305, 0.175) * (0.5 + 3.4 * dot(in.col, vec3f(0.3, 0.5, 0.2))), straw * 0.8);
   }
+  // Stony corals: each thicket has its hue, and each colony its shade of it.
+  if ((in.misc.x == -7.0 || in.misc.x == -27.0 || in.misc.x == -34.0) && in.misc.y < 0.01) {
+    let bed = floor((in.place.xz + 3.0 * vnoise(in.place.xz * 0.2)) / 6.0); let own = hash2(in.place.xz * 7.3);
+    let hue = coralHue(mix(hash2(bed + 31.0), own, step(0.7, fract(own * 7.0)))); let light = clamp(dot(in.col, vec3f(0.3, 0.55, 0.15)) / 0.42, 0.5, 1.9);
+    o.col = mix(in.col, hue * light, 0.86) * (0.75 + 0.5 * fract(own * 13.0));
+  }
   // Bent blades turn their pale undersides to the sky, so gusts show as light running over a meadow.
   if (in.misc.x == -2.0 && in.misc.y < 2.0) { o.col *= 1.0 + 0.6 * clamp(u.weather.z * 1.6, 0.0, 1.0) * clamp(gust(in.place.xz) - 0.9, -0.35, 0.9) * smoothstep(0.02, 0.3, in.pos.y); let winter = clamp(u.eyes.w * 0.5, 0.0, 1.0); o.col = mix(o.col, vec3f(0.33, 0.265, 0.14) * (0.4 + 2.6 * dot(in.col, vec3f(0.3, 0.5, 0.2))), winter * 0.75); }
   let turned = autumnOf(in);
@@ -1649,8 +2022,8 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
     o.col = mix(o.col, gold * clamp(bright, 0.4, 1.7), turned.x * 0.92);
   }
   // Haze, sky light and cloud shadow change slowly, so they are worked out per corner, not per pixel.
-  o.sky = skyLight(o.nrm);
-  o.misc = vec3f(in.misc.x, cloudShadow(in.place.xyz), select(shadeOf(in.misc.z), puffLife(in), in.misc.x == -9.0));
+  o.sky = underCrowns(skyLight(o.nrm), o.world.xz, o.world.y - loadBilinear(heightTex, mapUv(o.world)));
+  o.misc = vec3f(in.misc.x, cloudShadow(in.place.xyz) * hillShade(in.place.xz, 4.0), select(select(shadeOf(in.misc.z), leafShade(in.misc.z), bladeTile(in.misc.x)), puffLife(in), in.misc.x == -9.0));
   return o;
 }
 @fragment fn fsPlant(in: POut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
@@ -1694,7 +2067,7 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
     let dither = fract(52.9829189 * fract(dot(in.pos.xy, vec2f(0.06711056, 0.00583715))));
     if (density < dither) { discard; }
   }
-  var n = normalize(in.nrm);
+  var n = normalize(in.nrm + vec3f(0.0, 1e-5, 0.0));
   var albedo = in.col;
   // Fallen blocks are of the same sandstone as the canyon they came from.
   if (round(in.misc.x) == -3.0) { albedo *= mix(vec3f(1.0), vec3f(1.55, 0.95, 0.66), u.eyes.y); }
@@ -1707,7 +2080,42 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
     let blot = vnoise(pigment) + (vnoise(pigment * 4.7) - 0.5) * 0.45 * (1.0 - smoothstep(0.01, 0.06, fw.y));
     albedo *= (0.82 + 0.36 * blot) * (1.0 - 0.28 * cut.rim);
     albedo = mix(albedo, albedo * vec3f(1.5, 1.55, 1.05) + vec3f(0.01, 0.012, 0.0), cut.vein * 0.55);
-    if (!front) { albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.3, 0.5, 0.2))), 0.3) * 1.35; }
+    // The smallest veins make a net, and the skin swells between them. Old leaves are nibbled and spotted.
+    let close = 1.0 - smoothstep(0.004, 0.022, fw.y);
+    if (close > 0.0 && tile != -21.0 && tile != -23.0 && tile != -24.0) {
+      let net = cellAt(in.uv * vec2f(9.0, 21.0) + in.col.rg * 53.0);
+      albedo *= 1.0 + close * (0.20 * (1.0 - smoothstep(0.02, 0.10, net.edge)) - 0.10 * net.d);
+      let spot = cellAt(in.uv * vec2f(2.3, 4.1) + in.col.rg * 171.0);
+      albedo = mix(albedo, vec3f(0.12, 0.075, 0.03), 0.8 * close * smoothstep(0.16 * fract(spot.id * 7.0), 0.0, spot.d) * step(0.72, spot.id));
+    }
+    // The blade as it is bent now, not as it grew, so light plays over it as it moves.
+    let bent1 = normalize(cross(dpx, dpy)); n = normalize(mix(n, bent1 * sign(dot(bent1, n) + 1e-5), 0.55));
+    let det = ux.x * uy.y - ux.y * uy.x; let up1 = (dpy * ux.x - dpx * uy.x) * sign(det); let across1 = (dpx * uy.y - dpy * ux.y) * sign(det);
+    let alongLeaf = up1 / max(length(up1), 1e-9); let sideLeaf = across1 / max(length(across1), 1e-9);
+    n = normalize(n + alongLeaf * cut.tilt * 0.32 - sideLeaf * sign(in.uv.x) * cut.vein * 0.25 * close);
+    // Pale with hairs and air spaces while green. A turned leaf is nearly the same colour on both sides.
+    if (!front) { let turned = clamp(u.eyes.w, 0.0, 1.0); albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.3, 0.5, 0.2))), 0.3 - 0.2 * turned) * mix(1.35, 1.0, turned); }
+  }
+  else if (tile == -2.0 && in.uv.y >= 2.0) {
+    // Seaweed: a wrinkled, leathery blade, thin enough to glow, with pale crusts of small animals on the old parts.
+    let near = 1.0 - smoothstep(0.004, 0.02, pixel); let q1 = vec2f(in.uv.x, in.uv.y * 14.0);
+    let fold = vnoise(q1 * vec2f(5.0, 0.8)) + 0.5 * vnoise(q1 * vec2f(13.0, 2.0)); let lace = cellAt(q1 * vec2f(16.0, 11.0));
+    albedo *= 0.62 + 0.5 * fold; n = normalize(n + normalize(cross(n, vec3f(0.0, 1.0, 0.01))) * (vnoise(q1 * vec2f(5.0, 0.8) + vec2f(0.4, 0.0)) - vnoise(q1 * vec2f(5.0, 0.8))) * 2.2);
+    let crust = smoothstep(0.7, 0.78, fbm(q1 * vec2f(0.9, 0.35) + in.col.rg * 57.0, 3)); albedo = mix(albedo, vec3f(0.42, 0.4, 0.33) * mix(1.0, 0.55 + 0.7 * smoothstep(0.05, 0.25, lace.edge), near), crust * 0.7);
+  }
+  else if (tile == -2.0 && in.uv.y <= 1.01) {
+    // Grass has straight veins side by side, a pale midrib, and tips that dry first.
+    let near = 1.0 - smoothstep(0.03, 0.14, fw.x);
+    albedo *= 1.0 + near * (0.16 * cos(in.uv.x * 34.0) + 0.35 * (1.0 - smoothstep(0.02, 0.1, abs(in.uv.x))) - 0.12);
+    let id = hash2(in.col.rg * 91.0 + floor(in.world.xz * 3.0));
+    albedo = mix(albedo, vec3f(0.3, 0.235, 0.11) * (0.6 + 0.6 * id), 0.75 * smoothstep(0.72 + 0.3 * id, 1.05, in.uv.y));
+    n = normalize(n + normalize(cross(n, vec3f(0.0, 1.0, 0.01))) * in.uv.x * 0.35 * near);
+  }
+  else if (tile == -32.0) {
+    // Moss between its shoots: a deep pile of fine points, darker toward the ground.
+    let tuft = cellAt(in.world.xz * 230.0 + in.world.y * 90.0); let near = 1.0 - smoothstep(0.0012, 0.005, pixel);
+    albedo *= mix(1.0, 0.35 + 1.1 * smoothstep(0.75, 0.05, tuft.d) * (0.7 + 0.6 * tuft.id), near) * (0.75 + 0.5 * vnoise(in.world.xz * 23.0));
+    n = normalize(n + vec3f(tuft.off.x, 0.0, tuft.off.y) * near * 0.9);
   }
   else if (tile == -15.0) {
     // A mass of leaves. Single leaves are cells of a pattern laid on from three sides
@@ -1741,10 +2149,34 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
   }
   else if (tile == -1.0) {
     // Bark, drawn once round the trunk (materials.js), with moss climbing from the foot on the shaded side.
-    let at = vec2f(in.uv.x * 0.5, in.uv.y / ${TILE_M}.0);
-    let s = vec4f(textureSampleGrad(materials, smp, at, 10, ux * vec2f(0.5, 0.5), uy * vec2f(0.5, 0.5))); let t = textureSampleGrad(materials, smp, at, 10 + SKINS, ux * 0.5, uy * 0.5);
+    var at = vec2f(in.uv.x * 0.5, in.uv.y / ${TILE_M}.0); let gx = ux * vec2f(0.5, 1.0 / ${TILE_M}.0); let gy = uy * vec2f(0.5, 1.0 / ${TILE_M}.0);
+    // Near the eye the ridges stand out from the furrows: walk the line of sight down through the bark
+    // to where it meets the height drawn on it, then look toward the sun from there.
+    let near = 1.0 - smoothstep(0.004, 0.014, pixel); var sunny = 1.0;
+    if (near > 0.0) {
+      let det = gx.x * gy.y - gx.y * gy.x; let T = (dpx * gy.y - dpy * gx.y) / det; let B = (dpy * gx.x - dpx * gy.x) / det;
+      let per = vec2f(1.0 / max(dot(T, T), 1e-6), 1.0 / max(dot(B, B), 1e-6)); let deepest = min(0.045, length(T) * 0.035) * near;
+      let look = normalize(u.eye.xyz - in.world); let slide = vec2f(dot(look, T), dot(look, B)) * per * deepest / max(dot(look, n), 0.25);
+      var depth = 0.0; var last = 0.0; var under = 0.0; var before = 0.0;
+      for (var i = 0; i < 12; i++) {
+        under = 1.0 - textureSampleGrad(materials, smp, at - slide * depth, 10 + SKINS, gx, gy).a;
+        if (depth >= under) { break; }
+        last = depth; before = under - depth; depth += 1.0 / 12.0;
+      }
+      depth = mix(last, depth, clamp(before / max(before + depth - under, 1e-4), 0.0, 1.0)); at -= slide * depth;
+      let beam = vec2f(dot(u.sun.xyz, T), dot(u.sun.xyz, B)) * per * deepest / max(dot(u.sun.xyz, n), 0.2);
+      for (var i = 1; i < 6; i++) { let k = f32(i) / 6.0 * depth; sunny = min(sunny, 1.0 - 4.0 * ((depth - k) - (1.0 - textureSampleGrad(materials, smp, at + beam * k, 10 + SKINS, gx, gy).a)) ); }
+      sunny = clamp(sunny, 0.0, 1.0);
+    }
+    let s = vec4f(textureSampleGrad(materials, smp, at, 10, gx, gy)); let t = textureSampleGrad(materials, smp, at, 10 + SKINS, gx, gy);
     let round = normalize(cross(vec3f(0.0, 1.0, 0.001), n)); let axis = cross(n, round); let tilt = t.xy * 2.0 - 1.0;
-    albedo *= s.rgb * s.rgb / ${BARK_MEAN} * (0.35 + 0.65 * t.z); n = normalize(n + (round * tilt.x + axis * tilt.y) * 1.1);
+    let smoothN = n; albedo *= s.rgb * s.rgb / ${BARK_MEAN} * (0.35 + 0.65 * t.z) * mix(0.45, 1.0, sunny); n = normalize(n + (round * tilt.x + axis * tilt.y) * 1.1);
+    // Lichen: pale crusts that grow outward in rounds, on the side the rain comes from and where light gets in.
+    let grain = vnoise(at * vec2f(420.0, 700.0)); let rim1 = 0.5 * vnoise(at * vec2f(70.0, 120.0)) + 0.25 * grain;
+    let crust = cellAt(at * vec2f(7.0, 12.0)); let spread1 = 0.1 + 0.3 * fract(crust.id * 9.1);
+    let lichen = step(0.66, crust.id) * smoothstep(spread1 + 0.05, spread1 - 0.05, length(crust.off) + 0.35 * (rim1 - 0.37)) * (0.45 + 0.55 * smoothstep(0.2, 0.5, t.a)) * step(u.sea.y, 0.5);
+    albedo = mix(albedo, mix(vec3f(0.22, 0.25, 0.19), vec3f(0.29, 0.26, 0.08), step(0.93, crust.id)) * (0.55 + 0.7 * grain), lichen * 0.7);
+    n = normalize(mix(n, smoothN + (grain - 0.5) * 0.7 * round, lichen * 0.35));
     let climb = in.world.y - loadBilinear(heightTex, mapUv(in.world)); let wetland = textureSampleLevel(miscTex, smp, mapUv(in.world), 0.0).r;
     let green = smoothstep(0.42, 0.72, fbm(vec2f(in.world.x + in.world.z, in.world.y) * 2.1, 3) + 0.35 * exp(-climb * 1.3) + 0.25 * (n.z * 0.7 - n.x * 0.5) - 0.12) * smoothstep(0.4, 0.75, wetland) * exp(-climb * 0.16) * step(u.sea.y, 0.5);
     if (green > 0.01) { let m = skinAt(select(in.world.xy, in.world.zy, abs(n.x) > abs(n.z)), 8, ux, uy); albedo = mix(albedo, m.c * 0.9, green * smoothstep(0.2, 0.6, m.h + green * 0.6)); }
@@ -1765,14 +2197,21 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
   else if (tile == -4.0) {
     // Birch: papery white rolls with dark breathing pores across them, peeling to pink, and black and cracked at the foot.
     let climb = in.world.y - loadBilinear(heightTex, mapUv(in.world)); let q = vec2f(in.uv.x * 2.0, in.world.y * 1.4);
-    let pores = smoothstep(0.66, 0.74, fbm(q * vec2f(1.6, 16.0), 2)); let peel = smoothstep(0.56, 0.64, fbm(q * vec2f(1.1, 3.7) + 7.0, 3)); let lines = vnoise(q * vec2f(3.0, 70.0));
+    let pores = smoothstep(0.7, 0.76, fbm(q * vec2f(1.6, 16.0), 2)); let sheet = fbm(q * vec2f(1.1, 3.7) + 7.0, 4); let peel = smoothstep(0.56, 0.6, sheet); let lines = vnoise(q * vec2f(3.0, 70.0));
+    // Rows of breathing pores: thin dark dashes across the bark, some short, some a hand wide. Rolls of loose paper cast a line of shade.
+    let near = 1.0 - smoothstep(0.002, 0.01, pixel); let row = q.y * 46.0; let lane = floor(row); let own = hash2(vec2f(lane, 3.0)); let dash = cellAt(vec2f(q.x * mix(3.0, 8.0, own) + own * 17.0, lane + 0.5)); 
+    let wide1 = 0.12 + 0.34 * fract(dash.id * 13.1); let lens = 1.0 - (dash.off.x * dash.off.x) / (wide1 * wide1);
+    let breath = smoothstep(0.0, 0.5, lens - pow(abs(fract(row) - 0.5) * (4.2 + 3.0 * vnoise(q * vec2f(50.0, 9.0))), 2.0)) * step(0.66, fract(dash.id * 7.3)) * near;
+    let curl = smoothstep(0.535, 0.558, sheet) * (1.0 - peel); albedo *= 1.0 - 0.55 * curl; albedo = mix(albedo, vec3f(0.12, 0.085, 0.06), breath * 0.75);
+    albedo *= 1.0 + near * 0.16 * (vnoise(q * vec2f(9.0, 420.0)) - 0.5); n = normalize(n + vec3f(0.0, 0.8 * curl - 0.5 * breath * (fract(row) - 0.5), 0.0));
     albedo *= mix(vec3f(1.0), vec3f(1.0, 0.76, 0.6), peel * 0.7) * (0.84 + 0.2 * lines) * (0.9 + 0.2 * fbm(q * 5.0, 3)); albedo = mix(albedo, vec3f(0.05, 0.043, 0.038), pores * 0.92);
     let foot = smoothstep(0.9, 0.1, climb + 0.8 * (vnoise(q * 3.0) - 0.5)); let at = vec2f(in.uv.x * 0.5, in.world.y / ${TILE_M}.0); let s = textureSampleGrad(materials, smp, at, 10, dpx.xy * 0.5, dpy.xy * 0.5);
     albedo = mix(albedo, s.rgb * s.rgb * 0.45, foot); n = normalize(n + vec3f(0.0, (lines - 0.5) * 0.35, 0.0));
   }
-  else if (tile == -5.0) { albedo *= 0.75 + 0.25 * sin(in.uv.y * 34.0) + 0.2 * (vnoise(in.uv * 30.0) - 0.5); }
+  else if (tile == -5.0) { // Rings of old leaf scars, uneven and cracked down their length.
+    let ring = fract(in.uv.y * 5.4 + 0.25 * vnoise(vec2f(in.uv.x * 9.0, in.uv.y * 3.0))); albedo *= (0.84 + 0.2 * smoothstep(0.0, 0.16, ring) * smoothstep(1.0, 0.5, ring)) * (0.82 + 0.36 * vnoise(vec2f(in.uv.x * 60.0, in.uv.y * 5.0))) * (0.9 + 0.2 * vnoise(in.uv * vec2f(3.0, 1.1))); }
   else if (tile == -6.0) { albedo *= 0.62 + 0.45 * abs(sin(in.uv.x * PI * 5.0)); }
-  else if (tile == -7.0 || tile == -27.0 || tile == -28.0) {
+  else if (tile == -7.0 || tile == -27.0 || tile == -28.0 || tile == -34.0) {
     // Living skin of the reef, laid on from three sides so it runs unbroken round every form.
     var w = pow(abs(n), vec3f(4.0)); w /= (w.x + w.y + w.z);
     let brain = tile == -27.0; let porous = tile == -28.0;
@@ -1789,6 +2228,12 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
       let slope = cos(a + 1.6 * sin(b * 0.7)) * near;
       albedo *= mix(vec3f(0.45, 0.62, 0.42), vec3f(1.35, 1.2, 1.0), smoothstep(-0.7, 0.6, ridge));
       n = normalize(n - slope * 0.5 * normalize(vec3f(5.1, 1.0, 2.3)));
+    } else if (tile == -34.0) {
+      // A thicket of short upright branches seen from above: pale tips, and dark gaps between them.
+      let seen = 1.0 - smoothstep(0.012, 0.05, pixel); let b1 = cellAt(in.uv * 21.0); let b2 = cellAt(in.uv * 47.0 + 5.0);
+      let tip = smoothstep(0.5, 0.12, b1.d); let gap = smoothstep(0.02, 0.24, b1.edge) * (0.7 + 0.3 * smoothstep(0.0, 0.25, b2.edge));
+      albedo *= mix(0.82, (0.22 + 0.78 * gap) * (0.8 + 0.75 * tip * tip), seen);
+      n = normalize(n - vec3f(b1.off.x, 0.0, b1.off.y) * seen * 1.5 - vec3f(b2.off.x, 0.0, b2.off.y) * seen * 0.4);
     } else {
       let cx = cellAt(q.zy); let cy = cellAt(q.xz); let cz = cellAt(q.xy);
       let d = cx.d * w.x + cy.d * w.y + cz.d * w.z;
@@ -1797,6 +2242,14 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
       let cup = 1.0 - smoothstep(0.1, 0.26, d);
       albedo *= 1.0 + near * (select(0.55, 0.15, porous) * rim - select(0.35, 0.7, porous) * cup - 0.1);
       n = normalize(n + off * near * select(0.9, 0.6, porous) * (cup + 0.6 * rim));
+      // By a coral cup's rim the polyp holds out a ring of clear arms with pale tips, some spread and some drawn in.
+      let close = (1.0 - smoothstep(0.02, 0.09, pixel * scale)) * select(1.0, 0.0, porous);
+      if (close > 0.01) {
+        var c1 = cy; if (w.x > w.y && w.x > w.z) { c1 = cx; } else if (w.z > w.y) { c1 = cz; }
+        let turn1 = atan2(c1.off.y, c1.off.x) + c1.id * 6.0 + 0.25 * sin(u.eye.w * 0.9 + c1.id * 40.0); let out1 = 0.2 + 0.34 * smoothstep(0.1, 0.7, fract(c1.id * 7.7 + 0.03 * sin(u.eye.w * 0.3 + c1.id * 60.0)));
+        let arm = smoothstep(0.55, 0.85, cos(turn1 * 12.0) * 0.5 + 0.5) * smoothstep(0.1, 0.16, c1.d) * smoothstep(out1, out1 - 0.05, c1.d); let bead1 = arm * smoothstep(out1 - 0.12, out1 - 0.05, c1.d); let mouth = smoothstep(0.1, 0.05, c1.d);
+        albedo = mix(albedo, in.col * 0.7 + vec3f(0.16, 0.15, 0.1), arm * close * 0.8); albedo = mix(albedo, vec3f(0.6, 0.62, 0.5), bead1 * close * 0.7); albedo *= 1.0 - 0.6 * mouth * close;
+      }
     }
     // Growing tips and rims are pale. Older faces carry algae, and pink crust where they have died back.
     let patchA = fbm(in.world.xz * 3.1 + in.world.y * 2.3, 3); let patchB = fbm(in.world.zy * 2.7 + in.world.x * 1.9 + 5.0, 3);
@@ -1817,27 +2270,20 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
     albedo *= stone / 0.2; n = normalize(n + tilt * 1.1);
     albedo = mix(albedo, vec3f(0.2, 0.24, 0.1), smoothstep(0.55, 0.7, fbm(in.world.xz * 0.6 + 9.0, 3)) * smoothstep(0.3, 0.9, n.y) * 0.6);
   }
-  if (tile == -8.0) { albedo *= 0.84 + 0.2 * vnoise(in.uv * 60.0) + 0.14 * vnoise(in.uv * 17.0 + 5.0); }
+  if (tile == -8.0 && in.uv.x > 25.0) {
+    // A fin: clear skin stretched between bony rays that fork toward the edge.
+    let ray = abs(fract(in.uv.x) - 0.5) * 2.0; let forked = mix(ray, abs(fract(in.uv.x * 2.0) - 0.5) * 2.0, smoothstep(30.45, 30.6, in.uv.y));
+    let near = 1.0 - smoothstep(0.15, 0.6, fw.x); albedo *= 1.0 + near * (0.6 * smoothstep(0.7, 0.95, forked) - 0.28);
+  } else if (tile == -8.0 && in.uv.x > 5.0) {
+    // Scales in lapped rows, each with a pale rim and its own tilt, so the flank glitters as it turns.
+    let s = in.uv * vec2f(17.0, 15.0); let lane = floor(s.x); let q1 = vec2f(fract(s.x), fract(s.y + 0.5 * (lane % 2.0)) - 0.5); let bow = q1.x + 1.5 * q1.y * q1.y;
+    let id = hash2(vec2f(lane - step(1.0, bow) * -1.0, floor(s.y + 0.5 * (lane % 2.0)))); let near = 1.0 - smoothstep(0.2, 0.7, max(fw.x * 17.0, fw.y * 15.0));
+    albedo *= 1.0 + near * (0.3 * (id - 0.5) + 0.35 * smoothstep(0.75, 0.97, fract(bow)) - 0.35 * smoothstep(0.16, 0.0, fract(bow)));
+    n = normalize(n + near * (vec3f(fract(bow) - 0.5, (id - 0.5) * 0.5, 0.0) * 0.5)); let sheen = pow(max(dot(n, normalize(normalize(u.eye.xyz - in.world) + vec3f(0.0, 1.0, 0.0))), 0.0), 24.0);
+    albedo += sheen * (0.35 + 0.65 * id) * mix(vec3f(0.3, 0.42, 0.5), in.col, 0.4) * 0.8;
+  } else if (tile == -8.0) { albedo *= 0.84 + 0.2 * vnoise(in.uv * 60.0) + 0.14 * vnoise(in.uv * 17.0 + 5.0); }
   if (hide && in.misc.z < 1.5) {
-    let q = vec3f(in.uv, in.own.x); let hair = hairOf(in.misc.x); let near = 1.0 - smoothstep(0.004, 0.02, max(fw.x, fw.y));
-    let across = normalize(cross(n, vec3f(0.3, 1.0, 0.2)));
-    if (in.misc.x < ${BARE} - 0.03) {
-      // Feathers and scales overlap in rows.
-      let row = q.xy * vec2f(46.0, 60.0); let cell = fract(row + vec2f(0.0, 0.5 * floor(row.x))) - 0.5;
-      albedo *= 1.0 - near * 0.35 * smoothstep(0.25, 0.5, length(cell * vec2f(1.0, 0.8)));
-    } else if (hair < 0.02) {
-      // Skin of the nose is pebbled. Hoof and horn are grained along their length.
-      let pebble = vnoise(q.xy * 260.0 + q.z * 190.0);
-      albedo *= 0.8 + 0.4 * pebble; n = normalize(n + across * near * (pebble - 0.5) * 0.6);
-    } else {
-      // Locks stand together, with darker hair between and at the roots. Old coats wear, fade and pick up dust low down.
-      let lock = fur.lock; let rooted = select(0.86, mix(0.55, 1.12, shellOf(in.down)), in.down >= 1.0);
-      albedo *= rooted * (1.0 + near * (0.55 * (lock - 0.5) + 0.35 * (fur.strand - 0.5)));
-      albedo *= 0.86 + 0.28 * vnoise(q.xy * 9.0 + q.z * 5.0);
-      let dust = smoothstep(0.42, 0.02, q.y) * vnoise(q.xy * 31.0 + q.z * 40.0) * (1.0 - u.air.w);
-      albedo = mix(albedo, vec3f(0.23, 0.18, 0.12), dust * 0.45);
-      n = normalize(n + across * near * ((lock - 0.5) * 0.5 + (fur.strand - 0.5) * 0.35));
-    }
+    let own = hideAt(skinOf(albedo), n, vec3f(in.uv, in.own.x), in.misc.x, fur, select(0.0, shellOf(in.down), in.down >= 1.0), max(fw.x, fw.y), 1.0 - u.air.w); albedo = own.albedo; n = own.n;
   }
   if (u.airX.w > 0.0 && !animal(in.misc.x) && tile != -26.0 && in.world.y > loadBilinear(waterTex, mapUv(in.world))) {
     // Snow settles on branches, stones and whatever leaves face up.
@@ -1868,6 +2314,25 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
       }
     }
   }
+  // Dew and rain stand on leaves in round drops: each a small lens that lights its far side and carries a point of sun.
+  var bead = 0.0;
+  let wetLeaf = blade || tile == -2.0;
+  if (wetLeaf && pixel < 0.0022 && u.sea.y < 0.5) {
+    let clock = u.meteors[0].z * 3.8197; // hours from noon
+    let dawn = smoothstep(-8.0, -6.8, clock) * (1.0 - smoothstep(-3.6, -2.0, clock)) * smoothstep(0.35, 0.6, textureSampleLevel(miscTex, smp, mapUv(in.world), 0.0).r) * (1.0 - smoothstep(0.35, 0.7, u.weather.z));
+    let much = max(dawn, u.air.w);
+    if (much > 0.02) {
+      let q = in.uv * select(vec2f(4.5, 11.0), vec2f(1.6, 26.0), tile == -2.0) + in.col.rg * 311.0; let c = cellAt(q); let size = (0.10 + 0.24 * fract(c.id * 13.7)) * step(fract(c.id * 5.3), 0.75 * much);
+      let inside = 1.0 - smoothstep(size * 0.86, size, c.d);
+      if (size > 0.0 && inside > 0.0) {
+        let det = ux.x * uy.y - ux.y * uy.x; let up1 = normalize((dpy * ux.x - dpx * uy.x) * sign(det) + 1e-9); let side1 = normalize((dpx * uy.y - dpy * ux.y) * sign(det) + 1e-9);
+        let off = c.off / size; n = normalize(n - (side1 * off.x + up1 * off.y) * 1.5 * inside);
+        // Light gathers opposite to where it comes in.
+        let lit = clamp(0.5 + 0.9 * dot(normalize(side1 * off.x + up1 * off.y + n * 0.2), u.sun.xyz), 0.0, 1.5);
+        albedo *= mix(1.0, 0.55 + 1.1 * lit, inside); bead = inside * (1.0 - smoothstep(0.001, 0.0022, pixel));
+      }
+    }
+  }
   let thin = tile == -2.0 || tile == -13.0 || tile == -14.0 || tile == -15.0 || blade;
   if (thin && !front) { n = -n; }
   let shade = select(min(in.misc.z, 1.0), 1.0, tile == -9.0);
@@ -1879,7 +2344,7 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
   // speckle it, and light scattered in the water softens real shadows there anyway.
   let wet = loadBilinear(waterTex, mapUv(in.world)) - in.world.y > 0.3;
   // A bias of 0.004 spans nearly 12 metres in the sun's depth range.
-  let foliage = blade || leaf || tile == -1.0 || tile == -4.0 || tile < -28.5;
+  let foliage = blade || leaf || tile == -1.0 || tile == -4.0 || (tile < -28.5 && tile != -34.0);
   let bias = select(select(0.0015, 0.004, soft), 0.00012, foliage);
   let vis = select(shadowAt(in.world + n * select(0.1, 0.35, soft), bias), 1.0, wet) * in.misc.y;
   var col = albedo * (u.sunCol.rgb * ndl * vis * mix(0.5, 1.0, shade) + in.sky * (0.35 + 0.65 * shade));
@@ -1910,6 +2375,7 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
     let wax = select(0.45, 1.0, blade) * (0.55 + 0.6 * u.air.w);
     let bright = pow(max(dot(n, normalize(v + u.sun.xyz)), 0.0), mix(26.0, 90.0, u.air.w));
     col += (in.sky * mirror * 0.55 + u.sunCol.rgb * vis * bright * 0.075 * (1.0 + 2.0 * u.air.w)) * wax * shade;
+    if (bead > 0.0) { col += bead * (u.sunCol.rgb * vis * 2.2 * pow(max(dot(n, normalize(v + u.sun.xyz)), 0.0), 700.0) + in.sky * (0.05 + 0.6 * pow(1.0 - abs(dot(n, v)), 4.0))); }
   }
   if (soft) {
     // Light through a leaf from behind: the veins hold it back and show dark.
@@ -1917,24 +2383,13 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
     col += albedo * vec3f(1.25, 1.3, 0.55) * u.sunCol.rgb * through * vis * shade;
   }
   if (hide) {
-    let edge = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-    let half = normalize(v + u.sun.xyz); let light = u.sunCol.rgb * vis; let hair = hairOf(in.misc.x);
+    let light = u.sunCol.rgb * vis;
     if (in.misc.z > 1.5) {
-      // The lid comes down over a wet eye, which mirrors the sky.
-      if (in.own.x > 1.0 - 2.05 * fract(in.down)) { col = vec3f(0.05, 0.04, 0.034) * (in.sky + light * ndl); }
-      else { col = albedo * (in.sky + light * ndl) + in.sky * (0.04 + 0.5 * edge) + light * 2.5 * pow(max(dot(n, half), 0.0), 260.0); }
-    } else if (in.misc.x < ${BARE} - 0.03) {
-      col += (albedo * 0.5 + 0.02) * edge * shade * in.sky + light * ndl * 0.04 * pow(max(dot(n, half), 0.0), 26.0);
-    } else if (hair < 0.02) {
-      // Wet skin, polished horn.
-      col += in.sky * (0.03 + 0.25 * edge) * shade + light * ndl * 0.16 * pow(max(dot(n, half), 0.0), 42.0);
+      if (in.own.x > 1.0 - 2.05 * fract(in.down)) { col = vec3f(0.05, 0.04, 0.034) * (in.sky + light * ndl); } else { col = eyeAt(albedo, n, v, u.sun.xyz, light, in.sky); }
     } else {
-      // A hair is a thin cylinder: it shines in a cone about its own length, and lets light through at the outline (Kajiya and Kay 1989).
+      // The way the hair lies, carried from the body at rest to the picture.
       let lie = furLie(in.uv.y).xy; let det = ux.x * uy.y - ux.y * uy.x; let way = (dpx * (lie.x * uy.y - lie.y * uy.x) + dpy * (lie.y * ux.x - lie.x * ux.y)) * sign(det);
-      let along = way / max(length(way), 1e-9); let th = dot(along, half);
-      let shine = pow(sqrt(max(1.0 - th * th, 0.0)), 60.0);
-      col += (albedo * 0.5 + 0.012) * shine * ndl * light * 0.28 * (1.0 - 0.5 * hair) * (1.0 + 2.0 * u.air.w);
-      col += (albedo * 0.7 + 0.015) * edge * shade * (in.sky * 0.9 + light * (0.25 + 1.3 * pow(max(dot(-v, u.sun.xyz), 0.0), 4.0)));
+      col += hideShine(albedo, n, v, u.sun.xyz, light, in.sky, in.misc.x, way / max(length(way), 1e-9), shade, u.air.w) + max(in.col - 1.4, vec3f(0.0)) * 0.6;
     }
   }
   col *= mix(1.0, 0.75, u.air.w);
@@ -1942,12 +2397,68 @@ fn furAt(q: vec3f, hair: f32, layer: f32, foot: f32) -> Fur {
   let surface = loadBilinear(waterTex, mapUv(in.world));
   let deep = surface - in.world.y;
   if (surface > -900.0 && deep > 0.0) {
-    let k = select(vec3f(0.9, 0.3, 0.22), SEA_K, u.sea.y > 0.5);
-    col *= exp(-k * deep * mix(1.2, 1.0 / max(sunUnder().y, 0.3), 0.6)) * (1.0 + causticAt(in.world, deep) * 1.2);
+    let k = select(select(vec3f(0.9, 0.3, 0.22), COAST_K, u.shore.w > 0.0), SEA_K, u.sea.y > 0.5);
+    col *= exp(-k * deep * mix(1.2, 1.0 / max(sunUnder().y, 0.3), 0.6)) * (1.0 + causticAt(in.world, deep) * 1.2) * wayUp(in.world, deep, k);
   }
   col += albedo * (localLight(in.world, n) + fireLight(in.world, n)) + ember;
   if (tile == -9.0) { col += vec3f(1.0, 0.4, 0.1) * 0.8 * pow(max(1.0 - in.misc.z * 8.0, 0.0), 2.0); }
   return vec4f(col, 1.0);
+}
+
+// ---- Spray -------------------------------------------------------------------
+// Drops and mist thrown up where a lip lands. Each cell of the surf zone (see surf.js) throws its own
+// share, and where a drop is follows from how long ago the crest passed, so nothing has to be kept.
+const SPRAY_MIST = 5;
+struct YOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) thick: vec2f, @location(2) @interpolate(flat) at: vec3f };
+@vertex fn vsSpray(@builtin(vertex_index) i: u32, @location(0) site: vec4f) -> YOut {
+  var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
+  let c = corners[i % 6u]; let j = i32(i / 6u); let own = vec2f(site.z, f32(j) * 1.7);
+  let h1 = hash2(own); let h2 = hash2(own + 31.0); let h3 = hash2(own + 67.0); let h4 = hash2(own + 103.0);
+  var o: YOut; o.uv = c; o.pos = vec4f(0.0, 0.0, -2.0, 1.0);
+  if (site.w < 0.0) { return splashAt(site, c, j, vec4f(h1, h2, h3, h4)); }
+  let xz = site.xy + (vec2f(h1, h2) - 0.5) * site.w; let m = swellMap(xz); let depth = -loadBilinear(heightTex, mapUv(vec3f(xz.x, 0.0, xz.y)));
+  if (depth < 0.2) { return o; }
+  let train = trainAt(xz, m, depth, 0); let b = train.b; let turning = sqrt(2.0 * PI * 9.81 / u.shore.w); let since = -b.at / turning;
+  let live = smoothstep(1.0, 1.12, b.over) * (1.0 - smoothstep(1.3, 1.6, b.over)) * smoothstep(0.25, 0.7, b.height);
+  let mist = j < SPRAY_MIST; let start = h3 * select(0.35, 0.6, mist) - 0.12; let age = since - start; let last = select(0.55 + 0.5 * h4, 1.6 + 1.4 * h4, mist);
+  if (live < 0.02 || h4 > live || age < 0.0 || age > last) { return o; }
+  let tall = sqrt(b.height); let speed = turning / train.k; let aside = vec3f(-train.way.y, 0.0, train.way.x) * (h2 - 0.5);
+  var at = vec3f(xz.x, b.height * 0.25, xz.y); var wide = 0.0; var thick = 0.0;
+  if (mist) {
+    at += (vec3f(train.way.x, 0.0, train.way.y) * speed * 0.7 + aside * 1.6 + vec3f(u.windDir.x, 0.0, u.windDir.y) * u.airflow.z * 0.12) * age * exp(-age * 0.35); at.y += tall * (1.3 * h1 + 0.3) * (1.0 - exp(-age * 2.6)) - 0.25 * age;
+    wide = b.height * (0.22 + 0.5 * age / last) * (0.7 + 0.6 * h2); thick = 0.2 * (1.0 - age / last) * smoothstep(0.0, 0.12, age);
+  } else {
+    // Thrown up and on, held back a little by the air, and down again.
+    let up = tall * (1.6 + 3.6 * h1 * h1); let on = speed * (0.75 + 0.7 * h2);
+    at += (vec3f(train.way.x, 0.0, train.way.y) * on + aside * 3.0) * age * (1.0 - 0.2 * age) + vec3f(0.0, up * age - 4.9 * age * age, 0.0); wide = 0.008 + 0.022 * h3 * h3; thick = 0.9 * (1.0 - smoothstep(0.7, 1.0, age / last));
+  }
+  let far = distance(at, u.eye.xyz); let shown = max(wide, far * u.right.w * 0.0012);
+  o.thick = vec2f(thick * pow(wide / shown, 1.5) * smoothstep(0.3, 1.5, far) * (1.0 - smoothstep(140.0, 200.0, far)), select(0.0, 1.0, mist)); o.at = at;
+  o.pos = u.viewProj * vec4f(at + (u.right.xyz * c.x + u.up.xyz * c.y) * shown, 1.0);
+  return o;
+}
+// An animal breaks the surface: a crown of drops thrown out and up round the spot, and a puff of mist. site: x, z, seconds ago, and how hard it hit, negative.
+fn splashAt(site: vec4f, c: vec2f, j: i32, h: vec4f) -> YOut {
+  var o: YOut; o.uv = c; o.pos = vec4f(0.0, 0.0, -2.0, 1.0);
+  let hard = -1.8 * site.w; let mist = j < SPRAY_MIST; let age = site.z - 0.12 * h.w; let last = select(0.7 + 0.6 * h.w, 0.9 + 0.7 * h.w, mist) * sqrt(max(hard, 0.4)) * 1.2;
+  if (age < 0.0 || age > last) { return o; }
+  let turn = 6.2832 * h.x; let out = vec2f(cos(turn), sin(turn)) * (0.35 + h.y) * hard; var at = vec3f(site.x + out.x * 0.35, 0.2, site.y + out.y * 0.35); var wide = 0.0; var thick = 0.0;
+  if (mist) { at += vec3f(out.x, 0.7 * hard * (0.4 + h.z), out.y) * (1.0 - exp(-age * 3.0)); wide = hard * (0.25 + 0.5 * age / last); thick = 0.5 * (1.0 - age / last); }
+  else { at += vec3f(out.x * 1.6 * age, (2.2 + 3.6 * h.z * h.z) * sqrt(hard) * age - 4.9 * age * age, out.y * 1.6 * age); wide = 0.012 + 0.034 * h.w * h.w; thick = 0.95 * (1.0 - smoothstep(0.7, 1.0, age / last)); }
+  let far = distance(at, u.eye.xyz); let shown = max(wide, far * u.right.w * 0.0012);
+  o.thick = vec2f(thick * pow(wide / shown, 1.5) * smoothstep(0.3, 1.5, far), select(0.0, 1.0, mist)); o.at = at;
+  o.pos = u.viewProj * vec4f(at + (u.right.xyz * c.x + u.up.xyz * c.y) * shown, 1.0);
+  return o;
+}
+@fragment fn fsSpray(in: YOut) -> @location(0) vec4f {
+  let r2 = dot(in.uv, in.uv); if (r2 > 1.0) { discard; }
+  var a = 1.0 - r2;
+  if (in.thick.y > 0.5) { let p = in.uv * 2.2 + in.at.xz; a = a * smoothstep(0.25, 0.85, 0.6 * vnoise(p * 1.3 + 7.0) + 0.4 * vnoise(p * 4.1) + 0.35 * a); }
+  a *= in.thick.x;
+  // Droplets send light on mostly forward, so spray is brightest with the sun behind it.
+  let v = normalize(in.at - u.eye.xyz); let on = pow(max(dot(v, u.sun.xyz), 0.0), 6.0);
+  let light = u.sunCol.rgb * max(u.sun.y * 0.6 + 0.35, 0.0) * step(0.0, u.sun.y) * hillShade(in.at.xz, 1.0) * (0.55 + 1.6 * on) + skyLight(vec3f(0.0, 1.0, 0.0));
+  return vec4f(light * 0.8 * a, a);
 }
 
 // ---- Embers ------------------------------------------------------------------
@@ -2122,10 +2633,13 @@ fn flameAt(p: vec3f, ground: f32) -> Flame {
 // Air in front of things: single scattering marched from the eye, shaded by the cloud
 // shadow map and the sun's shadow map, which is what makes sun shafts.
 export const POST = COMMON + STARS + SKY_READ + MAPS + CLOUDS + AURORA_WGSL + FULLSCREEN + /* wgsl */ `
-override linear: bool = false;
 @group(0) @binding(14) var hdrTex: texture_2d<f32>;
 @group(0) @binding(15) var depthTex: texture_depth_2d;
 @group(0) @binding(19) var veilTex: texture_2d<f32>;
+const COUNTRY_FAR = 2.0e6;
+@group(0) @binding(20) var countryDepth: texture_depth_2d;
+@group(0) @binding(21) var farTex: texture_2d<f32>;
+@group(0) @binding(22) var beamTex: texture_2d<f32>;
 struct Bolts { head: vec4f, pts: array<vec4f, 64> };
 @group(0) @binding(18) var<uniform> bolts: Bolts;
 
@@ -2141,7 +2655,7 @@ const MIST_DEEP = 45.0;
 fn airDepth(ro: vec3f, rd: vec3f, t: f32) -> vec3f {
   let h0 = max(ro.y, 0.0); let h1 = max(rayHeight(ro, rd, t), 0.0);
   let floor0 = u.cloud.w;
-  return vec3f(slab(h0, h1, u.airR.w), slab(h0, h1, u.airM.w), slab(max(h0 - floor0, 0.0), max(h1 - floor0, 0.0), MIST_DEEP) * u.tint.w) * t;
+  return vec3f(slab(h0, h1, u.airR.w), slab(max(h0 - u.high.z, 0.0), max(h1 - u.high.z, 0.0), u.airM.w), slab(max(h0 - floor0, 0.0), max(h1 - floor0, 0.0), MIST_DEEP) * u.tint.w) * t;
 }
 fn airKeep(depth: vec3f) -> vec3f {
   return exp(-(u.airR.rgb * depth.x + u.airX.rgb * depth.y + vec3f(MIST * depth.z)));
@@ -2152,36 +2666,121 @@ fn shadowOne(world: vec3f) -> f32 {
   if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || sp.z >= 1.0) { return 1.0; }
   return textureSampleCompareLevel(shadowTex, shadowSmp, uv, sp.z - 0.002);
 }
-struct Air { lit: vec3f, full: vec3f, amb: vec3f };
-fn marchAir(ro: vec3f, rd: vec3f, tEnd: f32, jitter: f32) -> Air {
-  var o: Air;
-  o.lit = vec3f(0.0); o.full = vec3f(0.0); o.amb = vec3f(0.0);
-  if (u.air.x <= 0.0 || tEnd <= 0.0) { return o; }
-  let n = i32(u.post.y);
-  let mu = dot(rd, u.sun.xyz);
-  let phaseR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+struct Air { full: vec3f, amb: vec3f };
+struct Scatter { sun: vec3f, sky: vec3f };
+// How strongly a spot of air sends sunlight along a ray, and light from the whole sky.
+fn scatterAt(h: f32, mu: f32) -> Scatter {
   let g = u.airG.rgb;
+  let phaseR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
   let phaseM = 3.0 / (8.0 * PI) * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, vec3f(1.5)));
-  for (var i = 0; i < n; i++) {
-    let a = f32(i) / f32(n); let b = f32(i + 1) / f32(n);
-    let ta = tEnd * a * a; let seg = tEnd * b * b - ta;
-    let t = ta + seg * jitter;
-    let p = ro + rd * t;
-    let h = max(rayHeight(ro, rd, t), 0.0);
-    let keep = airKeep(airDepth(ro, rd, t));
-    let sR = u.airR.rgb * exp(-h / u.airR.w);
-    let sM = u.airM.rgb * exp(-h / u.airM.w) + vec3f(1.0) * MIST * u.tint.w * exp(-max(h - u.cloud.w, 0.0) / MIST_DEEP);
-    var vis = mix(cloudShadow(vec3f(p.x, h, p.z)), 1.0, smoothstep(u.cloud.x, u.cloud.x + u.cloud.y * 0.6, h));
-    if (t < 700.0) { vis *= shadowOne(p); }
-    let s = keep * (sR * phaseR + sM * phaseM) * seg;
-    o.full += s; o.lit += s * vis;
-    o.amb += keep * (sR + sM) * seg;
+  let sR = u.airR.rgb * exp(-h / u.airR.w);
+  let sM = u.airM.rgb * exp(-max(h - u.high.z, 0.0) / u.airM.w) + vec3f(1.0) * MIST * u.tint.w * exp(-max(h - u.cloud.w, 0.0) / MIST_DEEP);
+  return Scatter(sR * phaseR + sM * phaseM, sR + sM);
+}
+// Light that the air between the eye and a point adds, as if nothing shaded it.
+fn openAir(ro: vec3f, rd: vec3f, tEnd: f32) -> Air {
+  var o: Air;
+  o.full = vec3f(0.0); o.amb = vec3f(0.0);
+  if (u.air.x <= 0.0 || tEnd <= 0.0) { return o; }
+  let mu = dot(rd, u.sun.xyz);
+  for (var i = 0; i < 12; i++) {
+    let a = f32(i) / 12.0; let b = f32(i + 1) / 12.0;
+    let ta = tEnd * a * a; let seg = tEnd * b * b - ta; let t = ta + seg * 0.5;
+    let s = scatterAt(max(rayHeight(ro, rd, t), 0.0), mu); let keep = airKeep(airDepth(ro, rd, t)) * seg;
+    o.full += keep * s.sun; o.amb += keep * s.sky;
   }
-  let sunE = u.sunCol.rgb * PI;
-  o.lit *= sunE; o.full *= sunE;
+  o.full *= u.sunCol.rgb * PI;
   return o;
 }
+// The share of that light which the shadows of hills, trees and clouds leave.
+fn beamShare(ro: vec3f, rd: vec3f, tEnd: f32, jitter: f32) -> f32 {
+  if (u.air.x <= 0.0 || tEnd <= 0.0) { return 1.0; }
+  let n = i32(u.post.y); let mu = dot(rd, u.sun.xyz);
+  var lit = 1e-7; var full = 1e-7;
+  for (var i = 0; i < n; i++) {
+    let a = f32(i) / f32(n); let b = f32(i + 1) / f32(n);
+    let ta = tEnd * a * a; let seg = tEnd * b * b - ta; let t = ta + seg * jitter;
+    let p = ro + rd * t; let h = max(rayHeight(ro, rd, t), 0.0);
+    var vis = mix(cloudShadow(vec3f(p.x, h, p.z)), 1.0, smoothstep(u.cloud.x, u.cloud.x + u.cloud.y * 0.6, h));
+    if (t < 700.0) { vis *= shadowOne(p); }
+    // Beams show between the hills as well as between the trees.
+    vis *= hillShade(p.xz, p.y - loadBilinear(heightTex, clamp(mapUv(p), vec2f(0.0), vec2f(1.0))));
+    let w = lum(airKeep(airDepth(ro, rd, t)) * scatterAt(h, mu).sun) * seg;
+    full += w; lit += w * vis;
+  }
+  return lit / full;
+}
 fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.3, 0.5, 0.2)); }
+
+struct Puff { lit: vec3f, keep: f32, dist: f32 };
+fn fieldOf(p: vec3f, h: f32, low: bool, fine: bool) -> f32 {
+  if (low) { return bankField(p, h, fine); }
+  return cloudField(p, h, fine);
+}
+// Light that one layer of cloud sends toward the eye, what it lets through, and how far off it is.
+fn marchCloud(ro: vec3f, rd: vec3f, low: bool, tScene: f32, jit: f32, mu: f32, skyTop: vec3f, front: vec3f) -> Puff {
+  var o = Puff(vec3f(0.0), 1.0, 0.0);
+  let base = select(u.cloud.x, u.bank.x, low); let deep = select(u.cloud.y, u.bank.y, low);
+  let span = layerSpan(ro, rd, base, base + deep);
+  if (span.x < 0.0 || span.x >= min(tScene, 260000.0)) { return o; }
+  let end = min(min(span.y, tScene), span.x + 60000.0);
+  let sig = select(cloudThickness(), BANK_THICK, low);
+  let least = select(u.cloud.y / 48.0, u.bank.y / 22.0, low);
+  let sunE = u.sunCol.rgb;
+  let ahead = min(4.0 * PI * phaseHG(mu, 0.82), 16.0) * 0.3 + 4.0 * PI * phaseHG(mu, -0.2) * 0.1;
+  var weight = 0.0; var reach = 0.0;
+  var t = span.x + max(least, span.x * 0.009) * jit;
+  for (var i = 0; i < i32(u.post.x); i++) {
+    if (t >= end || o.keep < 0.02) { break; }
+    let seg = max(least, t * 0.009);
+    let p = ro + rd * t;
+    let h = rayHeight(ro, rd, t);
+    // Far off, single clouds are smaller than a pixel. There the layer runs together into an even band.
+    let even = smoothstep(30000.0, 90000.0, t); let hf = clamp((h - base) / deep, 0.0, 1.0);
+    var dn = 0.0;
+    if (even < 1.0) { dn = fieldOf(p, h, low, t < 30000.0); }
+    let much = select(u.weather.x, u.bank.z, low);
+    dn = mix(dn, much * much * 0.3 * smoothstep(0.0, 0.1, hf) * smoothstep(0.7, 0.25, hf), even);
+    if (dn <= 0.002) { t += seg * 1.6; continue; }
+    // How much cloud lies between this spot and the sun.
+    var tau = 0.0; var gone = 0.0; var len = select(70.0, 45.0, low);
+    for (var j = 0; j < 5; j++) {
+      let at = gone + len * 0.5;
+      tau += fieldOf(p + u.sun.xyz * at, h + u.sun.y * at, low, j < 2) * len;
+      gone += len; len *= 1.9;
+    }
+    tau *= sig;
+    // Light that has bounced many times inside the cloud dies off far more slowly than direct light.
+    let sun = sunE * (ahead * exp(-tau) + 0.92 * exp(-tau * 0.35) + 0.28 * exp(-tau * 0.08)) * mix(0.5, 1.0, 1.0 - exp(-dn * 5.0));
+    let fromSky = (skyTop * 1.7 + front * 0.4) * mix(0.25, 0.75, hf) * (1.0 - 0.4 * dn) * mix(1.0, 0.45, u.cloud.z);
+    let fromGround = sunE * 0.05 * (1.0 - hf) * (1.0 - u.windDir.w);
+    var glow = vec3f(0.0);
+    if (u.bolt.w > 0.001) {
+      let away = p - u.bolt.xyz;
+      glow = vec3f(0.72, 0.8, 1.0) * (u.bolt.w * 1.6e7 / (dot(away, away) + 1.2e6));
+    }
+    // The ground swallows what runs into it softly.
+    let a = 1.0 - exp(-dn * sig * seg * smoothstep(0.0, 60.0, tScene - t));
+    o.lit += (sun + fromSky + fromGround + glow) * (o.keep * a);
+    reach += t * o.keep * a; weight += o.keep * a;
+    o.keep *= 1.0 - a;
+    t += seg;
+  }
+  o.dist = reach / max(weight, 1e-5);
+  return o;
+}
+// Ice cloud nine kilometres up is combed into long hooked streaks by the wind there. It is thin enough for one sheet.
+fn iceCloud(p: vec3f) -> f32 {
+  let way = u.windDir.xy; let q0 = p.xz - u.aloft.xy * 1.6;
+  let q = vec2f(dot(q0, way), dot(q0, vec2f(-way.y, way.x)));
+  // The wind there turns slowly from place to place, so the streaks do too.
+  let bend = fbm(q * 0.00003 + 7.0, 3) - 0.5; let c = cos(bend * 1.6); let n = sin(bend * 1.6);
+  let w = vec2f(q.x * c - q.y * n, q.x * n + q.y * c);
+  let cloud = fbm(vec2f(w.x * 0.00005, w.y * 0.00016) + 3.0, 5);
+  let comb = fbm(vec2f(w.x * 0.00011, w.y * 0.0009) + bend * 2.0, 5);
+  let patches = smoothstep(0.32, 0.72, fbm(q * 0.000018 + 19.0, 3) + (u.high.y - 0.5) * 0.7);
+  return clamp(smoothstep(0.4, 0.95, cloud * 0.75 + comb * 0.4) * patches * (0.3 + 0.6 * u.high.y), 0.0, 0.7);
+}
 
 // Distance from a point to a stretch of line, on the screen.
 fn nearLine(p: vec2f, a: vec2f, b: vec2f) -> f32 {
@@ -2283,6 +2882,71 @@ fn nightSky(rd: vec3f) -> vec3f {
   }
   return (col * horizon * (0.25 + 0.75 * (1.0 - u.windDir.w)) * dark) + vec3f(0.75, 0.8, 0.9) * moon * min(u.moon.w * 8.0, 1.0) * (1.0 - u.windDir.w);
 }
+// How far the scene is at a pixel, 1e9 for open sky.
+fn sceneAt(px: vec2i, ro: vec3f, rd: vec3f) -> f32 {
+  let d = textureLoad(depthTex, px, 0); let ahead = max(dot(rd, u.fwd.xyz), 0.05); let near = u.post.z; let far = u.post.w;
+  if (d < 1.0) { return (near * far / (near - far)) / (d + far / (near - far)) / ahead; }
+  if (u.sea.w > 0.0) {
+    let dc = textureLoad(countryDepth, px, 0);
+    if (dc < 1.0) { return (COUNTRY_FAR * u.sea.w / (COUNTRY_FAR - dc * (COUNTRY_FAR - u.sea.w))) / ahead; }
+  }
+  if (ro.y > u.land.w) { let tg = reachHeight(ro, rd, u.land.w).x; if (tg > 0.0) { return tg; } }
+  return 1e9;
+}
+fn rayAt(uv: vec2f) -> vec3f { return normalize(u.fwd.xyz + u.right.xyz * (uv.x * u.right.w * u.up.w) + u.up.xyz * (uv.y * u.right.w)); }
+fn rainThick() -> f32 { return u.weather.y * mix(2.2e-4, 1.1e-3, u.airG.w); }
+
+// Beams and clouds are soft and dear, so they are worked out for every fourth pixel and spread over the rest.
+struct Far { @location(0) cloud: vec4f, @location(1) beam: vec4f };
+@fragment fn fsFar(in: VOut) -> Far {
+  let px = vec2i((in.uv * vec2f(0.5, -0.5) + 0.5) * vec2f(textureDimensions(depthTex)));
+  let ro = u.eye.xyz; let rd = rayAt(in.uv); let tScene = sceneAt(px, ro, rd); let isSky = tScene > 9e8;
+  var o: Far;
+  o.cloud = vec4f(0.0, 0.0, 0.0, 1.0); o.beam = vec4f(1.0, min(tScene, 6e4), 0.0, 1.0);
+  if (u.sea.y > 0.5) { return o; }
+  let jit = ign(in.pos.xy); let mu = dot(rd, u.sun.xyz); let sky = skyLookup(rd); let skyTop = skyLookup(vec3f(0.0, 1.0, 0.0));
+  let shade = beamShare(ro, rd, select(tScene, 30000.0, isSky), jit);
+  o.beam.x = shade;
+  let ambient = mix(skyTop, underCloud(), u.windDir.w); let rainK = rainThick();
+  var add = vec3f(0.0); var keep = 1.0;
+  let front = sky * mix(0.3, 1.0, clamp(shade, 0.0, 1.0));
+  // ---- Clouds, the far ones first ----
+  if (u.high.y > 0.001) {
+    let tc = reachHeight(ro, rd, u.high.x).y;
+    if (tc > 0.0 && tc < min(tScene, 400000.0)) {
+      let ice = iceCloud(ro + rd * tc) * smoothstep(400000.0, 90000.0, tc);
+      let through = airKeep(airDepth(ro, rd, tc));
+      let lit = u.sunCol.rgb * (0.16 + 0.16 * 4.0 * PI * min(phaseHG(mu, 0.75), 1.2)) + skyTop * 0.35;
+      add = (lit * through + front * (1.0 - through)) * ice; keep = 1.0 - ice;
+    }
+  }
+  let bankFirst = ro.y > u.bank.x + u.bank.y;
+  for (var k = 0; k < 2; k++) {
+    let low = (k == 0) == bankFirst;
+    if (select(u.weather.x, u.bank.z, low) <= 0.001) { continue; }
+    let c = marchCloud(ro, rd, low, tScene, jit, mu, skyTop, front);
+    if (c.keep > 0.9995) { continue; }
+    let through = airKeep(airDepth(ro, rd, min(c.dist, 400000.0)));
+    let wetAir = exp(-rainK * min(c.dist, 30000.0));
+    keep *= c.keep;
+    add = add * c.keep + c.lit * through * wetAir + (front * (1.0 - through) * wetAir + ambient * (1.0 - wetAir)) * (1.0 - c.keep);
+  }
+  o.cloud = vec4f(min(add, vec3f(2e4)), keep);
+  return o;
+}
+// Reads the soft layers for a full pixel: the sixteen small ones round it, those at its own distance first.
+fn farAt(in_uv: vec2f, dist: f32) -> Far {
+  let n = vec2f(textureDimensions(farTex)); let at = (in_uv * vec2f(0.5, -0.5) + 0.5) * n - 0.5;
+  let c = vec2i(floor(at)); let f = fract(at); let t = min(dist, 6e4);
+  var cloud = vec4f(0.0); var beam = 0.0; var sum = 0.0;
+  for (var j = -1; j <= 2; j++) { for (var i = -1; i <= 2; i++) {
+    let q = clamp(c + vec2i(i, j), vec2i(0), vec2i(n) - 1); let b = textureLoad(beamTex, q, 0);
+    let away = abs(vec2f(f32(i), f32(j)) - f); let tent = max(2.0 - away.x, 0.0) * max(2.0 - away.y, 0.0);
+    let w = tent / (1.0 + 60.0 * abs(b.y - t) / (min(b.y, t) + 1.0)) + 1e-5;
+    cloud += textureLoad(farTex, q, 0) * w; beam += b.x * w; sum += w;
+  } }
+  return Far(cloud / sum, vec4f(beam / sum));
+}
 @fragment fn fs(in: VOut) -> @location(0) vec4f {
   let px = vec2i(in.pos.xy);
   let d = textureLoad(depthTex, px, 0);
@@ -2292,8 +2956,12 @@ fn nightSky(rd: vec3f) -> vec3f {
   let near = u.post.z; let far = u.post.w;
   var tScene = 1e9;
   var hdr = textureLoad(hdrTex, px, 0).rgb;
-  if (!isSky) { tScene = (near * far / (near - far)) / (d + far / (near - far)) / max(dot(rd, u.fwd.xyz), 0.05); }
-  else if (ro.y > u.land.w) {
+  if (isSky && u.sea.w > 0.0) {
+    // The far country has depths of its own.
+    let dc = textureLoad(countryDepth, px, 0);
+    if (dc < 1.0) { tScene = (COUNTRY_FAR * u.sea.w / (COUNTRY_FAR - dc * (COUNTRY_FAR - u.sea.w))) / max(dot(rd, u.fwd.xyz), 0.05); isSky = false; }
+  } else if (!isSky) { tScene = (near * far / (near - far)) / (d + far / (near - far)) / max(dot(rd, u.fwd.xyz), 0.05); }
+  if (isSky && ro.y > u.land.w) {
     // Beyond the patch the country carries on as plain ground, out to the horizon.
     let tg = reachHeight(ro, rd, u.land.w).x;
     if (tg > 0.0) {
@@ -2320,27 +2988,16 @@ fn nightSky(rd: vec3f) -> vec3f {
     var back = hdr;
     // The deepest a trough can reach: half the sum of the trains' heights.
     let wavesDown = u.swell.x * 0.8 + 0.1;
-    if (isSky || (rd.y > 0.0 && ro.y + rd.y * tScene >= u.sea.x - wavesDown)) {
+    // Over a patch with a mapped swell the surface has been drawn already (fsSea).
+    if (isSky || (u.shore.w <= 0.0 && rd.y > 0.0 && ro.y + rd.y * tScene >= u.sea.x - wavesDown)) {
       // The surface from below, waves and all. Light from the sky gets through only
       // where the ray meets it less than 48.6 degrees off its normal (Snell's window);
       // elsewhere the surface mirrors the dark water underneath.
       t = select(min(tScene, (u.sea.x - ro.y) / max(rd.y, 0.02)), (u.sea.x - ro.y) / max(rd.y, 0.02), isSky);
       t = select(t, 400.0, rd.y <= 0.0);
       let sp = ro + rd * t;
-      let wn = waveNormal(sp.xz, u.sea.x, 1e4, max(0.25, t * 0.004)).xyz;
-      let ripple = caustic(sp.xz - u.travel.xy, u.eye.w * 1.5);
-      let nn = normalize(wn + vec3f(ripple - 0.3, 0.0, ripple - 0.3) * 0.05);
-      let cosI = dot(rd, nn);
-      let inWindow = smoothstep(0.64, 0.68, cosI);
-      var bent = refract(rd, -nn, 1.333);
-      if (dot(bent, bent) < 0.01) { bent = vec3f(rd.x, 0.05, rd.z); }
-      bent = normalize(vec3f(bent.x, max(bent.y, 0.02), bent.z));
-      // Outside the window the surface mirrors the water below it: the glow of the
-      // sea looking down, dimmer than looking across.
-      let lightHere = u.sunCol.rgb * max(u.sun.y, 0.0) * exp(-SEA_K * depthEye / max(sunUnder().y, 0.3)) + skyTop * 0.4;
-      let mirror = vec3f(0.05, 0.3, 0.38) * lightHere * 0.35;
-      back = mix(mirror, skyLookup(bent) * (0.85 + 0.5 * ripple), inWindow);
-      back += u.sunCol.rgb * smoothstep(0.985, 0.998, dot(bent, u.sun.xyz)) * 30.0 * inWindow;
+      let wn = waveNormal(sp.xz, u.sea.x, 1e4, max(0.06, t * 0.006), 0).xyz;
+      back = surfaceFromBelow(rd, sp, wn, depthEye);
     }
     let keep = exp(-SEA_K * t);
     let sunW = sunUnder();
@@ -2350,7 +3007,7 @@ fn nightSky(rd: vec3f) -> vec3f {
     // Light scattered toward the eye by the water itself. Light from the sky as a
     // whole is summed in closed form along the ray: it is brighter looking up, where
     // the water is nearer the surface, and fades to black looking down into the deep.
-    let SCATTER = SEA_K * vec3f(0.05, 0.3, 0.38);
+    let SCATTER = SEA_K * seaTint();
     let farReach = min(t, 400.0);
     let cslope = SEA_K * (1.0 - 1.2 * rd.y);
     var ambSum = vec3f(0.0);
@@ -2377,7 +3034,8 @@ fn nightSky(rd: vec3f) -> vec3f {
       // Shafts: broad bands of light where the waves overhead focus it, fading with depth.
       let at = p.xz + sunW.xz / max(sunW.y, 0.3) * d - u.travel.xy;
       let f = vnoise(at * 0.16 + vec2f(u.eye.w * 0.05, 0.0)) * 0.6 + vnoise(at * 0.37 - vec2f(0.0, u.eye.w * 0.08) + 4.0) * 0.4;
-      let shaft = mix(1.0, 0.25 + 2.2 * f * f, exp(-d / 30.0) * 0.9);
+      let fine = vnoise(at * 1.1 + vec2f(u.eye.w * 0.11, 3.0)) * 0.35 + 0.83; let ff = f * f * fine;
+      let shaft = mix(1.0, 0.12 + 7.5 * ff * ff, exp(-d / 30.0) * 0.95);
       let vis = shadowAt(p, 0.003);
       sunSum += exp(-SEA_K * (s + d / max(sunW.y, 0.3))) * (vis * shaft * ds);
     }
@@ -2406,21 +3064,21 @@ fn nightSky(rd: vec3f) -> vec3f {
     }
     // Marine snow: flakes of drifting matter, seen where light falls on them.
     let lightHere = u.lamp.x * 0.08 + lum(down) * 0.1 + u.lamp.y * 0.03;
-    col += vec3f(0.8, 0.85, 0.8) * marineSnow(ro, rd, t) * lightHere;
+    col += vec3f(0.34, 0.75, 0.85) * marineSnow(ro, rd, t) * lightHere;
     // White balance, as a diver's camera sets it: undo the colour lost over a few metres
     // of water, so reds and yellows close by read as they would in air.
-    let wb = exp(SEA_K * clamp(depthEye * 0.4 + 4.0, 4.0, 8.0));
+    let wb = exp(SEA_K * clamp(depthEye * 0.6 + select(9.0, 6.0, u.sea.z == 4.0) * mix(0.35, 1.0, smoothstep(1.0, 6.0, depthEye)), 2.0, 14.0));
     col *= wb * (lum(vec3f(1.0)) / lum(wb));
-    return vec4f(tonemap(col) + vec3f((jit - 0.5) / 255.0), 1.0);
+    return vec4f(min(col, vec3f(2e4)), 1.0);
   }
   let ambient = mix(skyTop, underCloud(), u.windDir.w);
 
   // ---- Air ----
-  let air = marchAir(ro, rd, select(tScene, 30000.0, isSky), jit);
-  let shade = (lum(air.lit) + 1e-5) / (lum(air.full) + 1e-5);
+  let soft = farAt(in.uv, select(tScene, 1e9, isSky));
+  let air = openAir(ro, rd, select(tScene, 30000.0, isSky)); let shade = soft.beam.x;
   var col: vec3f;
   if (isSky) {
-    col = max(sky - (air.full - air.lit), sky * 0.22);
+    col = max(sky - air.full * (1.0 - shade), sky * 0.22);
     col += nightSky(rd) / u.eyes.x * (1.0 - u.weather.x * 0.9);
     // The sun's disc.
     if (u.air.x > 0.0) { col += u.sunCol.rgb * smoothstep(0.99996, 0.99999, mu) * 900.0; }
@@ -2430,70 +3088,17 @@ fn nightSky(rd: vec3f) -> vec3f {
       col += u.sun2Col.rgb * (smoothstep(r * 1.15, r * 0.85, off) + 0.0016 * r / (off + r) * exp(-off * 9.0));
     }
   } else {
-    col = hdr * airKeep(airDepth(ro, rd, tScene)) + air.lit + air.amb * ambient * 0.5;
+    col = hdr * airKeep(airDepth(ro, rd, tScene)) + air.full * shade + air.amb * ambient * 0.5;
   }
   // Rain between here and there greys things out.
-  let rainK = u.weather.y * mix(2.2e-4, 1.1e-3, u.airG.w);
+  let rainK = rainThick();
   if (rainK > 0.0 && !isSky) {
     let k = exp(-rainK * tScene);
     col = col * k + ambient * (1.0 - k);
   }
 
   // ---- Clouds ----
-  if (u.weather.x > 0.001) {
-    let span = cloudSpan(ro, rd);
-    if (span.x >= 0.0 && span.x < min(tScene, 260000.0)) {
-      let end = min(min(span.y, tScene), span.x + 60000.0);
-      let steps = i32(u.post.x);
-      let sig = cloudThickness();
-      let sunE = u.sunCol.rgb;
-      let ahead = min(4.0 * PI * phaseHG(mu, 0.82), 14.0) * 0.22 + 4.0 * PI * phaseHG(mu, -0.2) * 0.1;
-      var keep = 1.0; var lit = vec3f(0.0); var reach = 0.0; var weight = 0.0;
-      var t = span.x;
-      t += max(u.cloud.y / 48.0, t * 0.009) * jit;
-      for (var i = 0; i < steps; i++) {
-        if (t >= end || keep < 0.02) { break; }
-        let seg = max(u.cloud.y / 48.0, t * 0.009);
-        let p = ro + rd * t;
-        let h = rayHeight(ro, rd, t);
-        let dn = cloudField(p, h, t < 45000.0);
-        if (dn > 0.002) {
-          let hf = clamp((h - u.cloud.x) / u.cloud.y, 0.0, 1.0);
-          // How much cloud lies between this spot and the sun.
-          var tau = 0.0; var gone = 0.0; var len = 70.0;
-          for (var j = 0; j < 5; j++) {
-            let at = gone + len * 0.5;
-            tau += cloudField(p + u.sun.xyz * at, h + u.sun.y * at, j < 2) * len;
-            gone += len; len *= 1.9;
-          }
-          tau *= sig;
-          // Light that has bounced many times inside the cloud dies off far more slowly than direct light.
-          let sun = sunE * (ahead * exp(-tau) + 0.44 * exp(-tau * 0.35) + 0.13 * exp(-tau * 0.08)) * mix(0.5, 1.0, 1.0 - exp(-dn * 5.0));
-          let fromSky = skyTop * mix(0.2, 0.8, hf) * (1.0 - 0.5 * dn) * mix(1.0, 0.45, u.cloud.z);
-          let fromGround = sunE * 0.05 * (1.0 - hf) * (1.0 - u.windDir.w);
-          var glow = vec3f(0.0);
-          if (u.bolt.w > 0.001) {
-            let away = p - u.bolt.xyz;
-            glow = vec3f(0.72, 0.8, 1.0) * (u.bolt.w * 1.6e7 / (dot(away, away) + 1.2e6));
-          }
-          let a = 1.0 - exp(-dn * sig * seg);
-          lit += (sun + fromSky + fromGround + glow) * (keep * a);
-          reach += t * keep * a; weight += keep * a;
-          keep *= 1.0 - a;
-          t += seg;
-        } else {
-          t += seg * 1.6;
-        }
-      }
-      if (weight > 0.0005) {
-        let tc = reach / weight;
-        let through = airKeep(airDepth(ro, rd, min(tc, 400000.0)));
-        let wetAir = exp(-rainK * min(tc, 30000.0));
-        let front = sky * mix(0.3, 1.0, clamp(shade, 0.0, 1.0));
-        col = col * keep + lit * through * wetAir + (front * (1.0 - through) * wetAir + ambient * (1.0 - wetAir)) * (1.0 - keep);
-      }
-    }
-  }
+  col = col * soft.cloud.a + soft.cloud.rgb;
 
   // ---- Smoke and flames ----
   let veil = textureSampleLevel(veilTex, smp, vec2f(in.uv.x * 0.5 + 0.5, 0.5 - in.uv.y * 0.5), 0.0);
@@ -2531,9 +3136,7 @@ fn nightSky(rd: vec3f) -> vec3f {
   if (u.weather.y > 0.01) { col += (ambient * 0.35 + vec3f(0.02)) * rainStreaks(in.uv) * 0.5 * (1.0 - u.airG.w); }
   if (u.weather.y * u.airG.w > 0.01) { col = mix(col, (ambient * 0.9 + u.sunCol.rgb * 0.1) * 1.15, min(snowFlakes(ro, rd, tScene), 1.0) * 0.85); }
 
-  // The web's lens (web.js) takes the light itself and makes the picture from it.
-  if (linear) { return vec4f(min(col, vec3f(6e4)), 1.0); }
-  let out = tonemap(col) + vec3f((jit - 0.5) / 255.0);
-  return vec4f(out, 1.0);
+  // Linear light: the eye (eye.js) and the web's lens (web.js) make the picture from it.
+  return vec4f(min(col, vec3f(2e4)), 1.0);
 }
 `;

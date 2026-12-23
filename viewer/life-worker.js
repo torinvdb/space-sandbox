@@ -4,13 +4,13 @@ import { landOf, makeEcosystem, YEAR } from './sim/ecosystem.js';
 const CHUNK = 80;
 let world = null, info = null, pace = 0, owed = 0, last = 0, busy = false, sent = 0, plantsSent = 0, force = true;
 
-async function load({ base, seed, warming }) {
+async function load({ base, seed, warming, species, placed }) {
   info = await fetch(`${base}/region.json`).then((r) => r.json());
   const get = async (file, Type) => new Type(await (await fetch(`${base}/${info.files[file]}`)).arrayBuffer());
   const [heightCm, waterCm, moist, cover, temp, place, look] = await Promise.all([
     get('height', Int32Array), get('water', Int32Array), get('moist', Uint8Array), get('cover', Uint8Array), get('temp', Int16Array), get('plantsPlace', Float32Array), get('plantsLook', Uint8Array),
   ]);
-  world = makeEcosystem({ land: landOf(info, { heightCm, waterCm, moist, cover, temp }), setting: info.setting, plants: { place, look, count: look.length / 4 }, latDeg: info.centre.latDeg, seed, warming });
+  world = makeEcosystem({ land: landOf(info, { heightCm, waterCm, moist, cover, temp }), setting: info.setting, plants: { place, look, count: look.length / 4 }, latDeg: info.centre.latDeg, seed, warming, species, placed });
 }
 
 /** Plants sorted into the squares the view draws by. */
@@ -36,8 +36,8 @@ function groundMap() {
 }
 
 function publish(plants) {
-  const message = { type: 'state', day: world.day, map: groundMap(), climate: world.climate(), years: world.years.slice(-240), log: world.log.slice(-6), now: world.measure(), dry: world.dryness() };
-  const give = [message.map.data.buffer];
+  const message = { type: 'state', day: world.day, map: world.forest && groundMap(), parties: world.parties.map((p) => ({ role: p.role, near: p.list().slice(0, 12) })), climate: world.climate(), years: world.years.slice(-240), log: world.log.slice(-6), now: world.measure(), dry: world.dryness() };
+  const give = message.map ? [message.map.data.buffer] : [];
   const A = world.wildlife?.A, n = world.wildlife?.count ?? 0;
   if (A) {
     const half = info.sizeM / 2, inside = [];
@@ -47,7 +47,7 @@ function publish(plants) {
     message.herd = herd; give.push(herd.buffer);
   }
   if (world.fire) message.fire = { began: world.fire.began, when: world.fire.when.slice() };
-  if (plants) { message.plants = sortedPlants(); give.push(message.plants.place.buffer, message.plants.look.buffer, message.plants.order.buffer, message.plants.starts.buffer); }
+  if (plants && world.forest) { message.plants = sortedPlants(); give.push(message.plants.place.buffer, message.plants.look.buffer, message.plants.order.buffer, message.plants.starts.buffer); }
   postMessage(message, give);
   sent = performance.now();
   if (plants) { plantsSent = sent; world.changed = false; }

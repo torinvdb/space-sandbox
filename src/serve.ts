@@ -6,6 +6,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ROLES } from './creature.ts';
 import { handleStudio } from './studio.ts';
 
 const TYPES: Record<string, string> = {
@@ -43,6 +44,14 @@ export function startViewer(outRoot: string, port: number, host = '127.0.0.1'): 
       const ids = existsSync(dataRoot) ? readdirSync(dataRoot).filter((d) => existsSync(join(dataRoot, d, 'system.json'))).sort() : [];
       res.writeHead(200, { 'content-type': TYPES['.json'] });
       res.end(JSON.stringify(ids));
+      return;
+    }
+    if (path === '/api/creatures') {
+      // The creatures placed on a planet, by the role they play there.
+      const root = inside(dataRoot, join(url.searchParams.get('planet') ?? '', 'creatures')), placed: Record<string, unknown> = {};
+      if (root) for (const role of ROLES) if (existsSync(join(root, `${role}.json`))) placed[role] = JSON.parse(readFileSync(join(root, `${role}.json`), 'utf8'));
+      res.writeHead(200, { 'content-type': TYPES['.json'] });
+      res.end(JSON.stringify(placed));
       return;
     }
     if (path === '/api/regions') {

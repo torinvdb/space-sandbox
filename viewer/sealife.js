@@ -138,3 +138,48 @@ export function turtle(variant, q) {
   }
   return m.done();
 }
+
+// Outlines run from the snout to the root of the tail: height of the back and depth of the belly, at even steps.
+const REEF_FISH = [
+  // Blue tang: deep blue with a yellow tail and the black palette mark along the flank.
+  { back: [0.004, 0.13, 0.21, 0.245, 0.25, 0.23, 0.19, 0.12, 0.05, 0.045], belly: [0.004, 0.09, 0.17, 0.215, 0.23, 0.22, 0.18, 0.11, 0.05, 0.045], thick: 0.075, fork: 0.35, fin: [0.05, 0.12, 0.5], tail: [0.85, 0.66, 0.06], crest: 0.085,
+    col: (x, y) => { const band = Math.abs(y - 0.12 + 0.5 * (x - 0.05) ** 2), loop = Math.hypot((x + 0.12) * 1.1, (y - 0.01) * 2.3); return x < -0.36 ? [0.8, 0.62, 0.06] : (band < 0.045 && x < 0.27) || (loop < 0.2 && loop > 0.13 && x > -0.33) ? [0.012, 0.014, 0.035] : [0.035, 0.13, 0.62]; } },
+  // Clownfish: orange, with three white bands edged in black.
+  { back: [0.006, 0.12, 0.17, 0.19, 0.19, 0.18, 0.155, 0.12, 0.085, 0.075], belly: [0.006, 0.09, 0.14, 0.165, 0.17, 0.165, 0.14, 0.11, 0.08, 0.075], thick: 0.095, fork: -0.25, fin: [0.85, 0.27, 0.02], rim: true, tail: [0.85, 0.27, 0.02], crest: 0.075,
+    col: (x, y) => { for (const [at, w] of [[0.27, 0.045], [0.0, 0.06], [-0.32, 0.035]]) { const d = Math.abs(x - at - (at === 0 ? 0.05 * Math.exp(-((y / 0.06) ** 2)) : 0.03 * y)); if (d < w) return [0.82, 0.83, 0.82]; if (d < w + 0.014) return [0.015, 0.012, 0.012]; } return [0.88, 0.24, 0.015]; } },
+  // Butterflyfish: a tall thin disc with a long snout, a dark band through the eye and fine lines up the flank.
+  { back: [0.004, 0.05, 0.16, 0.26, 0.3, 0.3, 0.27, 0.19, 0.07, 0.045], belly: [0.004, 0.045, 0.13, 0.22, 0.27, 0.28, 0.25, 0.17, 0.06, 0.045], thick: 0.055, fork: 0.05, fin: [0.86, 0.6, 0.03], tail: [0.86, 0.62, 0.05], crest: 0.1,
+    col: (x, y) => { if (Math.abs(x - 0.305 + 0.12 * y) < 0.026) return [0.015, 0.013, 0.013]; const w = 0.5 + 0.5 * Math.sin((x * 0.75 + Math.abs(y) * 0.65) * 105); return mix(mix([0.82, 0.8, 0.7], [0.88, 0.64, 0.05], clamp((y + 0.06) * 6 - x)), [0.25, 0.2, 0.1], 0.5 * clamp((w - 0.72) * 6)); } },
+];
+/** A reef fish one unit long, nose along +x. Its uv carries 10 or more on the scales and 30 or more on the fins, for the shaders. */
+export function reefFish(variant, q) {
+  const f = REEF_FISH[variant], m = new Mesh();
+  const read = (list, t) => { const k = Math.min(list.length - 1.001, Math.max(0, t) * (list.length - 1)), i = Math.floor(k), u = k - i, e = u * u * (3 - 2 * u); return list[i] + (list[i + 1] - list[i]) * e; };
+  const at = (t, a) => { const up = Math.sin(a), h = up > 0 ? read(f.back, t) : read(f.belly, t), x = 0.5 - 0.88 * t, w = f.thick * Math.sin(Math.PI * Math.min(1, 0.06 + t * 0.92)) ** 0.7; return [x, h * up, Math.cos(a) * w * (0.86 + 0.14 * Math.cos(a) ** 2)]; };
+  const nt = [44, 14, 7][q], na = [26, 12, 6][q], put = (i, k) => {
+    const t = i / nt, a = (k / na) * Math.PI * 2, e = 0.01, p = at(t, a), n = norm(cross(sub(at(t, a + e), at(t, a - e)), sub(at(Math.min(1, t + e), a), at(Math.max(0, t - e), a))));
+    // Countershading, a gill cover's edge, and a thin line for the mouth.
+    let c = mul(f.col(p[0], p[1]), 0.86 + 0.14 * clamp(1 - p[1] * 4)); const gill = Math.abs(Math.hypot(p[0] - 0.33, p[1] * 0.9) - 0.13);
+    if (p[0] < 0.33 && gill < 0.012 && Math.abs(p[1]) < 0.11) c = mul(c, 0.5);
+    if (p[0] > 0.44 && Math.abs(p[1] + 0.006) < 0.005) c = mul(c, 0.25);
+    m.push(p, dot(n, [0, Math.sin(a), Math.cos(a)]) < 0 ? mul(n, -1) : n, 10 + (p[0] + 0.5) * 4, 10 + p[1] * 4, c, -8, 0, 0.8 + 0.2 * clamp(0.6 + p[1] * 3));
+  };
+  for (let i = 0; i < nt; i++) for (let k = 0; k < na; k++) for (const [a, b] of [[0, 0], [1, 0], [0, 1], [0, 1], [1, 0], [1, 1]]) put(i + a, k + b);
+  // Fins are thin skin between rays. at(u, v): u along the root, v out to the edge.
+  const web = (nu, nv, rays, place, col, beat = () => 0) => {
+    if (q > 0) { nu = Math.max(2, nu >> 2); nv = 1; }
+    const point = (i, j) => { const u = i / nu, v = j / nv, p = place(u, v), e = 0.02, n = norm(cross(sub(place(Math.min(1, u + e), v), place(Math.max(0, u - e), v)), sub(place(u, Math.min(1, v + e)), place(u, Math.max(0, v - e))))); m.push(p, n.every(Number.isFinite) && dot(n, n) > 0.5 ? n : [0, 0, 1], 30 + u * rays, 30 + v, f.rim && v > 0.86 ? [0.02, 0.015, 0.015] : col, -8, beat(v), 0.9); };
+    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) for (const [a, b] of [[0, 0], [1, 0], [0, 1], [0, 1], [1, 0], [1, 1]]) point(i + a, j + b);
+  };
+  const edge = (u, n) => 1 - 0.07 * Math.abs(Math.sin(u * n * Math.PI));
+  web(36, 4, 18, (u, v) => { const x = 0.22 - 0.56 * u, t = (0.5 - x) / 0.88, h = f.crest * (0.45 + 0.7 * Math.sin(Math.PI * Math.min(1, 0.15 + u * 0.85)) ** 0.7) * edge(u, 18); return [x - 0.09 * v * (0.4 + u), read(f.back, t) * 0.96 + h * v, 0.006 * Math.sin(u * 20) * v]; }, f.fin);
+  web(22, 4, 12, (u, v) => { const x = -0.04 - 0.3 * u, t = (0.5 - x) / 0.88, h = f.crest * (0.5 + 0.6 * Math.sin(Math.PI * Math.min(1, 0.2 + u * 0.8))) * edge(u, 12); return [x - 0.08 * v * (0.4 + u), -read(f.belly, t) * 0.96 - h * v, 0.006 * Math.sin(u * 17) * v]; }, f.fin);
+  web(24, 6, 16, (u, v) => { const w = u * 2 - 1, long = 0.17 * (1 + f.fork * (Math.abs(w) * 1.5 - 0.5)) * edge(u, 16); return [-0.365 - long * v * (1 - 0.12 * w * w), w * (0.045 + 0.15 * v ** 0.8), 0.008 * Math.sin(w * 9) * v]; }, f.tail);
+  for (const s of [-1, 1]) {
+    web(12, 4, 11, (u, v) => { const a = -0.75 + 1.25 * u, r = 0.15 * v * Math.sin(Math.PI * (0.18 + 0.7 * u)) * edge(u, 11); return [0.17 - Math.cos(a) * r, -0.03 + Math.sin(a) * r, s * (f.thick * 0.92 + 0.62 * r)]; }, mix(f.fin, [0.7, 0.7, 0.66], 0.25), (v) => 0.12 * v);
+    web(6, 3, 5, (u, v) => [0.13 - 0.05 * u - 0.09 * v, -read(f.belly, 0.4) * 0.93 - 0.13 * v * (1 - 0.6 * u), s * (0.025 + 0.03 * v)], f.fin);
+    // The eye: a dark pupil in a bright ring, set in the side of the head.
+    if (q < 2) { const t = 0.2, x = 0.5 - 0.88 * t, y = read(f.back, t) * 0.3, z = s * f.thick * 0.72; ball(m, [x, y, z], [0.034, 0.034, 0.016], f.rim ? [0.75, 0.32, 0.04] : [0.55, 0.5, 0.36], -8, 0, q === 0 ? 6 : 3, q === 0 ? 12 : 6); ball(m, [x + 0.002, y, z + s * 0.006], [0.021, 0.021, 0.013], [0.006, 0.006, 0.008], -8, 0, q === 0 ? 6 : 3, q === 0 ? 10 : 5); }
+  }
+  return m.done();
+}

@@ -4,16 +4,17 @@ import { join } from 'node:path';
 import { deepHistory } from '../viewer/sim/deeptime.js';
 import { landOf, makeEcosystem, YEAR, type Year } from '../viewer/sim/ecosystem.js';
 import { seedOf } from '../viewer/sim/forest.js';
+import type { Genome } from '../viewer/sim/genome.js';
 import { BIOMES, type Globe } from './core/globe.ts';
 import type { RegionInfo } from './regionstore.ts';
 
-export function regionHistory(dir: string, info: RegionInfo, seed: string, years: number, warming: number) {
+export function regionHistory(dir: string, info: RegionInfo, seed: string, years: number, warming: number, placed: Record<string, Genome | undefined> = {}) {
   const bytes = (key: keyof RegionInfo['files']) => { const b = readFileSync(join(dir, info.files[key])); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length) as ArrayBuffer; };
   const land = landOf(info, {
     heightCm: new Int32Array(bytes('height')), waterCm: new Int32Array(bytes('water')), moist: new Uint8Array(bytes('moist')), cover: new Uint8Array(bytes('cover')), temp: new Int16Array(bytes('temp')),
   });
   const look = new Uint8Array(bytes('plantsLook'));
-  const world = makeEcosystem({ land, setting: info.setting!, plants: { place: new Float32Array(bytes('plantsPlace')), look, count: look.length / 4 }, latDeg: info.centre.latDeg, seed: seedOf(seed), warming });
+  const world = makeEcosystem({ land, setting: info.setting!, plants: { place: new Float32Array(bytes('plantsPlace')), look, count: look.length / 4 }, latDeg: info.centre.latDeg, seed: seedOf(seed), warming, placed });
   const start = world.measure(), rows: Year[] = [];
   world.advance(years * YEAR, 5);
   rows.push(...world.years);

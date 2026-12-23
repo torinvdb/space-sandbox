@@ -5,7 +5,8 @@ export interface Climate { phase: number; warm: number; celsius: number; growing
 export function miami(celsius: number, rainMm: number): number;
 export function forageNeed(massKg: number): number;
 export function meatNeed(massKg: number): number;
-export const SPECIES: { name: string; mass: number }[];
+export interface Species { name: string; mass: number; predator: boolean; young: number; herd: number }
+export const SPECIES: Species[];
 export const TREK: { kmDay: number; share: number }[];
 export const TRAITS: string[];
-export function makeWildlife(world: { sizeM: number; pasture: (u: number, v: number) => { kg: number; pale: number }; seed: number; reachM?: number; most?: number }): Wildlife;
+export function makeWildlife(world: { sizeM: number; pasture: (u: number, v: number) => { kg: number; pale: number }; seed: number; reachM?: number; most?: number; species?: Species[] }): Wildlife;

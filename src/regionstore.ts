@@ -6,11 +6,15 @@
 //   .../flow.u16     square root of drained area, m   .../temp.i16   hundredths of a degree Celsius
 //   .../plants.f32   x, y, z, scale per plant         .../plants.u8  kind, variant, turn, tint per plant
 //   .../sheet.png    the check sheet
+//   .../country-0.*  the land around the patch, three maps from near to far, with one
+//                    value per corner: surface height (i32, cm), cover, moisture and
+//                    water depth (u8). "country" in region.json gives their sizes.
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BIOMES, SEABEDS } from './core/globe.ts';
+import type { CountryLevel, Fit } from './core/country.ts';
 import { LANDFORMS } from './core/landforms.ts';
 import { PLANT_KINDS } from './core/plants.ts';
 import { COVERS, DRY, type Region } from './core/region.ts';
@@ -41,7 +45,10 @@ export interface RegionInfo {
   numbers: Record<string, unknown>;
   files: Record<string, string>;
   sha256: Record<string, string>;
+  country?: CountryInfo[];
 }
+
+export interface CountryInfo { cells: number; sizeM: number; inner: number; files: { height: string; cover: string; moist: string; deep: string } }
 
 export function measureRegion(region: Region): Record<string, unknown> {
   const cells = region.n * region.n;
@@ -88,4 +95,23 @@ export function writeRegion(dir: string, name: string, centre: RegionInfo['centr
 
 export function readRegionInfo(dir: string): RegionInfo {
   return JSON.parse(readFileSync(join(dir, 'region.json'), 'utf8')) as RegionInfo;
+}
+
+/** Writes the land around a patch beside it, and lists it in its region.json. */
+export function writeCountry(dir: string, levels: CountryLevel[]): RegionInfo {
+  const info = readRegionInfo(dir);
+  info.country = levels.map((level, i) => {
+    const files = { height: `country-${i}.i32`, cover: `country-${i}-cover.u8`, moist: `country-${i}-moist.u8`, deep: `country-${i}-deep.u8` };
+    for (const key of Object.keys(files) as (keyof typeof files)[]) writeFileSync(join(dir, files[key]), bytesOf(level[key]));
+    return { cells: level.cells, sizeM: level.sizeM, inner: level.inner, files };
+  });
+  writeFileSync(join(dir, 'region.json'), JSON.stringify(info, null, 2) + '\n');
+  return info;
+}
+
+/** The maps of a baked patch that the land around it is fitted to. */
+export function readFit(dir: string): Fit {
+  const info = readRegionInfo(dir);
+  const read = (file: string) => { const b = readFileSync(join(dir, file)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length) as ArrayBuffer; };
+  return { n: info.cells, sizeM: info.sizeM, height: new Int32Array(read(FILES.height)), water: new Int32Array(read(FILES.water)), flow: new Uint16Array(read(FILES.flow)), setting: info.setting };
 }

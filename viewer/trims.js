@@ -1,0 +1,308 @@
+// The parts laid on over the skin of an animal: tail, ears, eyes, teeth, claws, horns, wings, fins,
+// crests and feelers. Each is fixed to one bone, or to the bones of the skin it grows from.
+import { ball, VERTEX_FLOATS } from './flora.js';
+import { eyesOf, feetOf, headOf, hornLines } from './flesh.js';
+import { clamp, coverOf, mix, mul } from './hide.js';
+import { BARE, BONES, CODE, FEATHERED, FURRED, HIDE, LEG_BONES, WING_BONES, WINGS } from './sim/gait.js';
+
+const B = Object.fromEntries(BONES.map((name, i) => [name, i]));
+const unit = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const code = (a, b = a, share = 0) => a + CODE * b + Math.min(0.5, share);
+const coated = (hair) => BARE + (FURRED - BARE) * clamp(hair);
+
+/** The way each kind of ear points and opens on the right side of the head, its half width and how sharp its tip is, at rest. */
+function earSet(plan) {
+  if (plan.hunter) return plan.style === 'ambush' ? { way: [-0.12, 1, 0.42], open: [0.8, 0, 0.6], broad: 0.5, point: 5, bow: 0.06 } : { way: [-0.1, 1, 0.3], open: [0.85, 0, 0.5], broad: 0.34, point: 2.2, bow: 0.04 };
+  if (plan.girth > 0.25) return { way: plan.horns === 'wide' ? [-0.35, -0.38, 1] : [-0.5, -0.1, 1], open: [0.75, -0.35, 0.3], broad: 0.27, point: 3, bow: -0.1 };
+  return { way: plan.horns === 'curved' || plan.horns === 'spikes' ? [-0.42, 0.42, 1] : [-0.4, 0.55, 1], open: [0.8, 0.1, 0.5], broad: 0.24, point: 2.4, bow: 0.05 };
+}
+/** Moves out sideways from a point in the middle of the head to just under the skin. */
+function onSkin(skin, p, side) { let z = 0; while (z < 0.4 && skin.distance(p[0], p[1], z * side) < -0.006) z += 0.003; return [p[0], p[1], z * side]; }
+/** A point between two of a list, on a smooth curve through all of them (Catmull and Rom 1974). */
+function bow(points, j, w) {
+  const at = (i) => points[Math.max(0, Math.min(points.length - 1, i))], [a, b, c, d] = [at(j - 1), at(j), at(j + 1), at(j + 2)];
+  return b.map((v, i) => v + 0.5 * w * (c[i] - a[i] + w * (2 * a[i] - 5 * v + 4 * c[i] - d[i] + w * (3 * (v - c[i]) + d[i] - a[i]))));
+}
+
+/** What every part needs: the mesh m, the plan and skeleton s, the coat, the skin with its bones (bind), and the level of detail q. */
+export function trimmer(m, plan, s, coat, skin, held, q) {
+  const k = plan.skull, g = plan.girth, hunter = !!plan.hunter, cat = plan.style === 'ambush', heavy = g > 0.25, head = headOf(plan), feet = feetOf(plan), furry = (plan.skin ?? 'fur') === 'fur', dark = coat.dark;
+  const at = (f, up, z = 0) => [...s.along(f, up * k), z * k];
+  /** Sets the sheet coordinates of the points added since first to their place on the body. */
+  const place = (first) => { for (let j = first; j < m.v.length; j += VERTEX_FLOATS) { m.v[j + 6] = m.v[j]; m.v[j + 7] = m.v[j + 1]; } };
+  const tube = (bone, path, sides, col, cover = BARE) => { const first = m.v.length; m.tube(path, sides, plan.coat, cover, typeof bone === 'function' ? bone : () => code(bone), 1, typeof col === 'function' ? col : () => col); place(first); };
+  /** The two bones the skin nearest a point follows. */
+  const bind = (p) => { let best = 0, d = Infinity; skin.points.forEach((o, i) => { const e = (o[0] - p[0]) ** 2 + (o[1] - p[1]) ** 2 + (o[2] - p[2]) ** 2; if (e < d) { d = e; best = i; } }); const [[a, wa], [b, wb] = [a, 0]] = held[best]; return code(a, b, wb / (wa + wb)); };
+  /** A thin sheet with two faces through rows of {p, code, col}. */
+  const sheet = (rows, thick, cover, shade = 1) => {
+    const first = m.v.length, n = rows.map((row, i) => row.map((_, j) => {
+      const u = rows[Math.min(i + 1, rows.length - 1)][j].p.map((v, a) => v - rows[Math.max(i - 1, 0)][j].p[a]), v = row[Math.min(j + 1, row.length - 1)].p.map((w, a) => w - row[Math.max(j - 1, 0)].p[a]); return unit(cross(u, v));
+    }));
+    // Where a sheet runs out to a point it has no slope of its own there, so it takes its neighbour's.
+    n.forEach((row, i) => row.forEach((w, j) => { if (Math.hypot(...w) < 0.5) row[j] = [n[i - 1]?.[j], n[i + 1]?.[j], row[j - 1], row[j + 1]].find((o) => o && Math.hypot(...o) > 0.5) ?? [0, 1, 0]; }));
+    for (const side of [1, -1]) for (let i = 0; i + 1 < rows.length; i++) for (let j = 0; j + 1 < rows[i].length; j++) for (const [a, b] of [[i, j], [i, j + 1], [i + 1, j], [i, j + 1], [i + 1, j + 1], [i + 1, j]]) {
+      const o = rows[a][b], w = n[a][b]; m.push(o.p.map((v, e) => v + w[e] * side * thick * (o.thin ?? 1)), w.map((v) => v * side), o.p[0], o.p[1], o.col, cover, o.code, shade);
+    }
+    place(first);
+  };
+
+  /** The tail as one tube along a curve. Each ring follows the two bones it lies between. */
+  function tail() {
+    const root = [s.dock[0] + 0.08, s.dock[1] - 0.01], joints = [root, s.dock, ...s.tail].map((p) => [p[0], p[1], 0]), end = plan.marks === 'mane' || !hunter || cat ? dark : mul(plan.coat, 0.5), chain = [B.pelvis, B.dock, B.tail, B.tuft];
+    const dog = hunter && !cat && furry, thick = cat ? 0.026 : dog ? 0.034 : heavy ? 0.02 : 0.024, steps = [28, 12, 5][q], last = joints.length - 1, tailed = [], ruled = [];
+    const tuft = plan.tailEnd === 'tuft' || heavy;
+    // How thick it is along its length: a dog's is a brush, an ox's a whip with a tassel, a deer's short and broad.
+    const wide = (u) => (dog ? 1.15 + 0.85 * Math.sin(Math.PI * clamp((u - 0.2) / 0.85)) : tuft ? 1.25 - 0.7 * u + 1.5 * Math.exp(-(((u - 0.88) / 0.08) ** 2)) : cat ? 1.35 - 0.45 * u : 1.5 - 0.35 * u) * Math.min(1, (hunter || heavy ? 9 : 2.4) * (1 - u) + 0.05);
+    for (let i = 0; i <= steps; i++) { const u = i / steps, f = Math.min(last - 0.001, u * last), j = Math.floor(f); tailed.push({ p: bow(joints, j, f - j), r: thick * wide(u) + (u < 0.25 ? (0.25 - u) * 0.09 : 0) }); ruled.push(u * last); }
+    const along = (p) => { let best = 0, d = Infinity; tailed.forEach(({ p: c }, i) => { const e = (c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2; if (e < d) { d = e; best = i; } }); return ruled[best]; };
+    const follow = (p) => { const f = along(p), n = Math.min(3, Math.floor(f)), w = f - n; return w < 0.3 && n > 0 ? code(chain[n], chain[n - 1], 0.5 - w / 0.6) : w > 0.7 && n < 3 ? code(chain[n], chain[n + 1], (w - 0.7) / 0.6) : code(chain[n]); };
+    const start = m.v.length;
+    m.tube(tailed, [12, 7, 4][q], plan.coat, coverOf(plan, dog ? 1 : 0.45), follow, 0.9, (p, u) => mix(plan.coat, !hunter && !heavy && p[0] > s.dock[0] - 0.02 ? coat.under : end, clamp((u - (dog ? 0.72 : 0.78)) * 7)));
+    place(start);
+  }
+
+  /** What the tail ends in: a fan of feathers, a club of bone, a fin that stands or one that lies flat. */
+  function tailEnd() {
+    const kind = plan.swim ? (plan.swim === 'fluke' ? 'fluke' : plan.tailEnd === 'ribbon' ? 'none' : 'fin') : plan.tailEnd, [, b, c] = s.tail, w = plan.tailWide ?? 0.3, rows = [], follow = code(B.tuft), n = [9, 5, 3][q];
+    if (kind === 'fluke' || kind === 'fin') {
+      // Two swept lobes, thick at the leading edge, with a notch between them.
+      const flat = kind === 'fluke', x0 = b[0] + (c[0] - b[0]) * 0.3, col = plan.marks === 'back' ? dark : plan.coat;
+      for (let i = -n; i <= n; i++) { const u = i / n, v = Math.abs(u), row = []; for (let j = 0; j <= 4; j++) { const t = j / 4, chord = w * (0.4 * (1 - v) ** 0.7 + 0.03) * (v < 0.12 ? 0.8 + v * 1.6 : 1), x = x0 - w * 0.62 * v ** 1.25 - chord * t + 0.02, off = u * w * (flat ? 0.62 : u < 0 ? 0.52 : 0.66); row.push({ p: flat ? [x, c[1], off] : [x, c[1] + off, 0], code: follow, col: mix(col, dark, 0.3 * t), thin: 0.15 + Math.sin(Math.PI * Math.min(1, t * 0.9 + 0.12)) * (1.1 - v) }); } rows.push(row); }
+      sheet(rows, 0.011, coverOf(plan, 0)); return;
+    }
+    if (kind === 'fan') { const root = [c[0] + 0.05, c[1], 0]; for (let i = -4; i <= 4; i++) feather(root, unit([-1, 0.35 - 0.04 * Math.abs(i), i * 0.16]), [0, 1, 0], w * 1.3, w * 0.17, follow, i & 1 ? plan.coat : mix(plan.coat, dark, 0.4)); }
+    if (kind === 'club') { const first = m.v.length; for (const z of [-1, 0, 1]) ball(m, [c[0] - 0.02 * Math.abs(z), c[1], z * w * 0.15], [w * 0.22, w * 0.15, w * 0.16], mix(plan.coat, dark, 0.35), HIDE, follow, 8, 10); place(first); }
+    if (kind === 'sting') tube(B.tuft, [{ p: [c[0] + 0.02, c[1], 0], r: w * 0.09 }, { p: [c[0] - w * 0.12, c[1] + w * 0.12, 0], r: w * 0.07 }, { p: [c[0] - w * 0.05, c[1] + w * 0.34, 0], r: 0.001 }], 8, mul(dark, 0.6));
+  }
+
+  /** An ear is a leaf of gristle rolled into a tube at its root and opening toward the tip. It grows from the skin behind and below the horn, and points away from it. */
+  function ear(side) {
+    const set = earSet(plan), way = unit([set.way[0], set.way[1], set.way[2] * side]), from = onSkin(skin, [...s.along(plan.ear[0], k * plan.ear[1])], side), L = plan.ears;
+    let open = [set.open[0], set.open[1], set.open[2] * side]; const over = open[0] * way[0] + open[1] * way[1] + open[2] * way[2]; open = unit(open.map((v, i) => v - over * way[i]));
+    const across = [way[1] * open[2] - way[2] * open[1], way[2] * open[0] - way[0] * open[2], way[0] * open[1] - way[1] * open[0]], rows = [18, 6][q], turns = [14, 5][q], bone = code(side < 0 ? B.earLeft : B.earRight), leaf = [];
+    for (let i = 0; i <= rows; i++) {
+      const u = i / rows, half = set.broad * L * (0.42 + 0.58 * Math.sin(Math.PI * Math.min(1, 0.12 + u * 0.95)) ** 0.8) * Math.sqrt(Math.max(0, 1 - u ** set.point)), span = 2.75 - 1.75 * clamp(u * 1.5), R = half / Math.max(0.5, Math.sin(Math.min(span, Math.PI / 2))), thin = Math.min(R * 0.45, L * (0.05 - 0.028 * u)), ring = [];
+      const put = (r, a, v) => { const o = R * 0.35 - r * Math.cos(a), w = r * Math.sin(a), up = (u - 0.1) * L - 0.05 * L * Math.abs(v) * u; ring.push({ p: from.map((c, n) => c + way[n] * up + open[n] * (o + set.bow * L * u * u) + across[n] * w), inner: r < R }); };
+      for (let j = 0; j <= turns; j++) { const v = (j / turns) * 2 - 1; put(R, v * span, v); }
+      for (let j = turns; j >= 0; j--) { const v = (j / turns) * 2 - 1; put(R - thin, v * span * 0.96, v); }
+      ring.push(ring[0]); leaf.push(ring);
+    }
+    // Each point takes the mean slope of the faces round it, except across the thin edge between outside and lining.
+    const lining = mix(coat.under, [0.3, 0.16, 0.13], 0.45), first = m.v.length, faces = [];
+    for (const ring of leaf) for (const o of ring) o.n = [0, 0, 0];
+    for (let i = 0; i < rows; i++) for (let j = 0; j + 1 < leaf[i].length; j++) {
+      const c = [leaf[i][j], leaf[i][j + 1], leaf[i + 1][j], leaf[i + 1][j + 1]], e = c[1].p.map((v, n) => v - c[0].p[n] + c[3].p[n] - c[2].p[n]), f = c[2].p.map((v, n) => v - c[0].p[n] + c[3].p[n] - c[1].p[n]);
+      const n = [f[1] * e[2] - f[2] * e[1], f[2] * e[0] - f[0] * e[2], f[0] * e[1] - f[1] * e[0]], edge = c[0].inner !== c[1].inner;
+      if (!edge) for (const o of c) o.n = o.n.map((v, k) => v + n[k]);
+      faces.push([c, i, edge ? unit(n) : null]);
+    }
+    const col = (o, row) => (o.inner ? mul(lining, 0.55 + 0.45 * clamp((row / rows) * 1.6)) : row > rows * 0.8 ? mix(plan.coat, dark, 0.7) : plan.coat);
+    for (const [c, i, flat] of faces) for (const [o, row] of [[c[0], i], [c[1], i], [c[2], i + 1], [c[1], i], [c[3], i + 1], [c[2], i + 1]]) m.push(o.p, flat ?? unit(o.n), o.p[0], o.p[1], col(o, row), o.inner ? coated(0.02) : coverOf(plan, 0.1), bone, o.inner ? 0.75 : 1);
+    place(first);
+  }
+
+  /** An eyeball with its iris and pupil: a long slot lying level in a grazer, round in a hunter, upright in a reptile. */
+  function eye(e, side) {
+    const forward = hunter || head === 'mask', look = e.middle ? [1, 0.25, 0] : forward ? (cat ? [0.8, 0.1, 0.55] : [0.6, 0.12, 0.78]) : [0.1, 0.02, 1], gaze = unit([look[0], look[1], side * look[2]]), first = m.v.length;
+    const iris = plan.iris ?? (hunter ? (cat ? [0.42, 0.27, 0.05] : [0.36, 0.2, 0.04]) : [0.03, 0.018, 0.011]), slit = head === 'reptile';
+    ball(m, [e.at[0], e.at[1], side * e.at[2]], [e.size, e.size, e.size], (_, d) => {
+      const to = d[0] * gaze[0] + d[1] * gaze[1] + d[2] * gaze[2], round = Math.sqrt(Math.max(0, 1 - to * to)), flat = slit ? Math.hypot((d[0] - gaze[0] * to) * 2.6, d[1] * 0.6) : hunter || head === 'beak' || head === 'mask' ? round : Math.hypot(d[0] * 0.55, d[1] * 1.7);
+      return to < 0.5 ? [0.1, 0.06, 0.05] : flat < (hunter ? 0.34 : 0.42) ? [0.003, 0.003, 0.004] : iris;
+    }, coated(0), code(B.head), q === 0 ? 16 : 6, q === 0 ? 24 : 8, 2);
+    place(first);
+  }
+
+  function mouth(side) {
+    const first = m.v.length;
+    if (!plan.swim) ball(m, at(head === 'beak' ? 0.62 : 0.955, head === 'beak' ? 0.24 : hunter ? 0.02 : 0.12, side * (hunter ? 0.12 : 0.2)), [k * 0.07, k * 0.055, k * 0.075], [0.006, 0.004, 0.004], coated(0), code(B.head), 5, 7);
+    place(first);
+    const ivory = [0.62, 0.56, 0.42];
+    if (head === 'canine' || head === 'feline') {
+      // The long teeth.
+      tube(B.head, [{ p: at(0.86, -0.24, side * 0.15), r: k * 0.055 }, { p: at(0.87, -0.42, side * 0.16), r: k * 0.03 }, { p: at(0.85, -0.52, side * 0.16), r: 0.001 }], 6, ivory);
+      tube(B.jaw, [{ p: at(0.92, -0.42, side * 0.14), r: k * 0.045 }, { p: at(0.93, -0.24, side * 0.15), r: 0.001 }], 6, ivory);
+    }
+    if (head === 'reptile') for (let i = 0; i < 9; i++) { const f = 0.5 + i * 0.053, z = side * (0.5 - (f - 0.5) * 0.42), long = 0.16 + 0.07 * Math.sin(i * 2.1); tube(B.head, [{ p: at(f, -0.17, z), r: k * 0.034 }, { p: at(f - 0.008, -0.2 - long, z), r: 0.001 }], 5, ivory); }
+    if (plan.tusks > 0) { const t = plan.tusks; tube(B.head, [{ p: at(0.72, -0.25, side * 0.3), r: 0.02 }, { p: at(0.95, -0.7, side * 0.5).map((v, i) => v + (i === 0 ? t * 0.25 : 0)), r: 0.018 }, { p: at(1.0, -0.6, side * 0.55).map((v, i) => v + (i === 0 ? t * 0.8 : i === 1 ? t * 0.15 : 0)), r: 0.002 }], 9, ivory); }
+  }
+
+  /** Horns grow from the bone of the skull. Each starts inside it, so its root is always closed by skin. */
+  function horns(side) {
+    const lines = hornLines(plan, s), root = lines[0].points[1], h = plan.horn, col = (p) => mix([0.17, 0.135, 0.1], [0.055, 0.045, 0.038], clamp(Math.hypot(p[0] - root[0], p[1] - root[1], Math.abs(p[2]) - root[2]) / h));
+    for (const { points, thick: r, ringed, middle } of lines) {
+      if (middle && side < 0) continue;
+      const path = [], n = q === 0 ? 40 : 7;
+      for (let i = 0; i <= n; i++) { const u = i / n, f = Math.min(points.length - 1.001, u * (points.length - 1)), j = Math.floor(f), p = bow(points, j, f - j); path.push({ p: [p[0], p[1], p[2] * side], r: r * (1 - u) ** 0.7 * (ringed && q === 0 && u > 0.12 && u < 0.72 && i % 2 ? 1.12 : 1) + 0.0012 }); }
+      tube(B.head, path, q === 0 ? 12 : 4, col);
+    }
+  }
+
+  /** Claws: a dog's show and a cat's stay sheathed. A bird's are long and hooked. */
+  function claws() {
+    const horny = [0.05, 0.04, 0.035];
+    s.legs.forEach((leg, i) => {
+      const J = leg.at, t = plan.leg, bone = BONES.length + i * LEG_BONES + 4;
+      if (feet === 'paw' && !cat) for (const w of [-1.5, -0.52, 0.52, 1.5]) { const z = leg.z + w * 0.0178 * t, x = J[5][0] - (Math.abs(w) > 1 ? 0.018 : 0); tube(bone, [{ p: [x - 0.012, 0.018, z], r: 0.006 }, { p: [x + 0.008, 0.012, z], r: 0.004 }, { p: [x + 0.018, 0.002, z], r: 0.0008 }], 5, horny); }
+      if (feet === 'talon') for (const [turn, long] of [[-0.42, 0.85], [0, 1], [0.42, 0.85], [Math.PI, 0.5]]) { const L = (plan.foot + 0.05 * t) * long, x = J[4][0] - 0.01, on = (l, y) => [x + Math.cos(turn) * l, y, leg.z + Math.sin(turn) * l]; tube(turn > 3 ? bone - 1 : bone, [{ p: on(L - 0.01, 0.013), r: 0.0095 * t }, { p: on(L + 0.02 * t, 0.014), r: 0.006 * t }, { p: on(L + 0.04 * t, 0.001), r: 0.001 }], 6, horny); }
+      if (feet === 'pad') for (const w of [-1, 0, 1]) { const first = m.v.length; ball(m, [J[4][0] + 0.036 * t - 0.008 * Math.abs(w), 0.018, leg.z + w * 0.021 * t], [0.012 * t, 0.015 * t, 0.011 * t], [0.2, 0.17, 0.13], BARE, code(bone), 5, 7); place(first); }
+    });
+  }
+
+  /** One feather: a shaft with a vane that is widest past the middle and cups a little, from root along way. */
+  function feather(root, way, up, long, wide, follow, col, tip = dark) {
+    const side = unit(cross(way, up)), n = [7, 3, 2][q], rows = [];
+    for (let i = 0; i <= n; i++) { const u = i / n, w = wide * (0.35 + 0.65 * Math.sin(Math.PI * Math.min(1, 0.12 + u * 0.62))) * Math.sqrt(Math.max(0, 1 - u ** 5)), sag = -long * 0.07 * u * u, c = mix(col, tip, 0.75 * clamp((u - 0.72) * 5)); rows.push([-0.5, 0, 0.5].map((v) => ({ p: root.map((r, a) => r + way[a] * long * u + side[a] * w * v + up[a] * (sag + (v ? 0 : w * 0.07))), code: follow, col: v ? c : mul(c, 0.8) }))); }
+    sheet(rows, 0.0012, FEATHERED);
+  }
+
+  // A bird too heavy for its wings has no use for stiff vanes: its feathers are loose plumes that hang.
+  const loose = plan.skin === 'feathers' && !plan.swim && (!plan.wings || plan.wings.span < 2.2), pale = plan.marks === 'bare' ? dark : mix(plan.coat, coat.under, 0.5);
+  /** One loose plume: it leaves its root along way, bends down as it goes and curls at the tip. */
+  function plume(root, way, out, long, wide, droop, follow, col, own) {
+    const rows = [7, 4, 2][q], strip = [], across = unit(cross(way, out)), curl = 0.25 + 0.5 * own;
+    let p = root, d = way;
+    for (let i = 0; i <= rows; i++) {
+      const t = i / rows, w = wide * (0.45 + 0.55 * Math.sin(Math.PI * Math.min(1, 0.15 + t * 0.7))) * Math.sqrt(Math.max(0.02, 1 - t ** 4));
+      const at0 = p; strip.push([-1, 0, 1].map((v) => ({ p: at0.map((c, a) => c + across[a] * v * w - out[a] * Math.abs(v) * w * (0.35 + 0.5 * t)), code: follow, col: mul(col, (v ? 0.95 : 0.7) * (0.62 + 0.5 * t) * (0.85 + 0.3 * own)) })));
+      d = unit([d[0] + across[0] * (own - 0.5) * 0.16, d[1] - (droop * (0.5 + t * curl * 2)) / rows, d[2] + across[2] * (own - 0.5) * 0.16]); p = p.map((c, a) => c + (d[a] * long) / rows);
+    }
+    sheet(strip, 0.0014, FURRED);
+  }
+  /** The plumage of such a bird: body plumes lapped from the breast back, over the arms, and the great soft tail. */
+  function plumage() {
+    const wanted = [1150, 170, 40][q], h = plan.length / 2, able = skin.points.filter((p) => !(coat.naked?.(p[0], p[1], 0) > 0.4) && p[1] > plan.back - g * 1.7 && p[1] < s.spine[1][1] && (!s.wing || Math.abs(p[2]) < s.wing[0][2] + 0.035)), step = Math.max(1, able.length / wanted), size = [1, 1.7, 2.6][q];
+    const slope = (p) => { const e = 0.014, f = (a) => skin.distance(p[0] + (a === 0 ? e : 0), p[1] + (a === 1 ? e : 0), p[2] + (a === 2 ? e : 0)) - skin.distance(p[0] - (a === 0 ? e : 0), p[1] - (a === 1 ? e : 0), p[2] - (a === 2 ? e : 0)); return unit([f(0), f(1), f(2)]); };
+    const chance = (p) => Math.abs(Math.sin(p[0] * 911 + p[1] * 577 + p[2] * 353) * 4375.85) % 1;
+    for (let f = 0; f < able.length; f += step) {
+      const p = able[Math.floor(f)], own = chance(p), out = slope(p), up = clamp((p[1] - plan.back) * 9), low = clamp((plan.back - g * 1.3 - p[1]) * 12), long = (0.13 + 0.07 * own) * (1 - 0.45 * up - 0.35 * low) * Math.sqrt(size), side = Math.abs(out[2]);
+      const way = unit([-1 + out[0] * 0.3, out[1] * 0.42 - 0.1 - 0.5 * side - 1.1 * up, out[2] * 0.42]);
+      plume(p.map((v, a) => v - out[a] * 0.012), way, out, long, 0.02 * size, 0.35 + 0.3 * side, bind(p), mix(coat.colour(p, 0), plan.coat, 0.5), own);
+    }
+    // The tail: rows of plumes from the rump, the upper ones longest, that rise, spread and fall over.
+    if (plan.tailEnd !== 'fan') return;
+    const many = [54, 20, 7][q], w = plan.tailWide;
+    for (let i = 0; i < many; i++) {
+      const own = Math.abs(Math.sin(i * 91.7) * 4375.85) % 1, row = i % 3, a = (((i * 0.618034) % 1) * 2 - 1) * (1.15 - row * 0.12), root = [-h * 0.93 + 0.02 * row, plan.croup - g * (0.42 + 0.2 * row + 0.3 * a * a), Math.sin(a) * g * 0.5];
+      const way = unit([-1, 0.75 - 0.34 * row - 0.45 * Math.abs(a), Math.sin(a) * 0.75]), out = unit([way[1] * 0.9 + 0.1, 1, Math.sin(a) * 0.5]);
+      plume(root, way, out, w * (0.95 - 0.16 * row + 0.3 * own), 0.034 * Math.sqrt(size), 1.15 + 0.5 * own, code(B.pelvis, B.dock, 0.4), mix(pale, plan.coat, row === 0 ? 0.03 : 0.12 * row), own);
+    }
+  }
+
+  /** The sheet of a wing, or a fin. Bones carry its front edge. */
+  function wing(side) {
+    const i = side < 0 ? 0 : 1, J = s.wing.map(([x, y, z]) => [x, y, z * side]), bones = [0, 1, 2].map((n) => WINGS + i * WING_BONES + n), w = plan.wings.span / 2, kind = plan.wings.kind, spanAt = [0, 0.26, 0.58, 1];
+    /** A point on the front edge, u of the way out, and the bones it follows. */
+    const front = (u) => { const j = u < spanAt[1] ? 0 : u < spanAt[2] ? 1 : 2, f = (u - spanAt[j]) / (spanAt[j + 1] - spanAt[j]), near = f > 0.8 && j < 2 ? code(bones[j], bones[j + 1], (f - 0.8) * 2.5) : f < 0.2 && j > 0 ? code(bones[j], bones[j - 1], (0.2 - f) * 2.5) : code(bones[j]); return { p: J[j].map((v, a) => v + (J[j + 1][a] - v) * f), code: near }; };
+    if (kind === 'feather' && loose) {
+      // Soft plumes in three tiers: long pale ones along the hand and forearm, darker ones over their roots.
+      const lay = (n, from, to, long, wide, lift, col) => { for (let j = 0; j < n; j++) { const u = from + ((to - from) * (j + 0.5)) / n, own = Math.abs(Math.sin(j * 57.3 + lift * 999) * 4375.85) % 1, o = front(Math.min(0.97, u)); plume([o.p[0] + 0.012, o.p[1] + lift, o.p[2]], unit([-1, 0.06 - 0.12 * own, side * (0.05 + 0.75 * clamp((u - 0.7) * 3.4))]), [0, 1, 0], long * (0.85 + 0.3 * own) * w, wide, 0.12, o.code, col, own); } }, size = [1, 1.6, 2.4][q];
+      lay([22, 10, 5][q], 0.5, 0.98, 0.52, 0.034 * size, 0, pale); lay([40, 14, 6][q], 0.02, 0.86, 0.42, 0.032 * size, 0.012, plan.coat); if (q < 2) for (const [lift, long] of [[0.022, 0.3], [0.034, 0.2]]) lay([46, 14][q], 0, 0.95, long, 0.028 * size, lift, plan.coat);
+      return;
+    }
+    if (kind === 'feather') {
+      // Long quills on the hand, shorter ones on the forearm and arm, and two rows of small feathers over their roots.
+      const many = [22, 11, 6][q], lay = (n, from, to, long, wide, lift, tint) => { for (let j = 0; j < n; j++) { const u = from + ((to - from) * j) / (n - 1), o = front(Math.min(0.97, u)), back = u < spanAt[2] ? 0 : ((u - spanAt[2]) / 0.42) ** 1.15; feather([o.p[0] + 0.01, o.p[1] + lift, o.p[2]], unit([-Math.cos(back * 1.05), -0.03, side * (0.12 + Math.sin(back * 1.05))]), [0, 1, 0], long(u) * w, wide * w, o.code, mix(plan.coat, dark, tint(u)), plan.ink ?? dark); } };
+      lay(many, 0.03, 0.98, (u) => (u < spanAt[2] ? 0.34 + 0.08 * u : 0.4 + 0.16 * Math.sin((u - 0.58) * 3.6)), 0.105, 0, (u) => 0.35 + 0.5 * clamp((u - 0.55) * 4));
+      if (q < 2) { lay(many, 0.02, 0.92, () => 0.2, 0.085, 0.006, () => 0.18); lay(many, 0.02, 0.86, () => 0.11, 0.075, 0.011, () => 0); }
+      return;
+    }
+    const fin = kind === 'fin', across = [26, 12, 6][q], deep = [8, 5, 3][q], chord = plan.wings.chord ?? (fin ? 0.34 * w : Math.max(plan.length * 0.62, 0.36 * w)), rows = [], fingers = fin ? 0 : 4;
+    for (let n = 0; n <= across; n++) {
+      const u = n / across, o = front(u), row = [], scallop = fin || u < spanAt[2] * 0.2 ? 0 : 0.05 * w * Math.abs(Math.sin(Math.PI * u * fingers)), shape = fin ? (1 - u) ** 0.55 * (0.75 + 0.5 * u) + 0.02 : Math.max(0.02, (1 - u ** 2.4) * (0.9 + 0.1 * Math.cos(u * 9))), body = bind([o.p[0] - chord * 0.8, plan.back - g * 0.5, side * g * 0.6]);
+      for (let j = 0; j <= deep; j++) {
+        const v = j / deep, len = chord * shape - scallop * v, p = [o.p[0] - len * v + (fin ? 0 : 0.012), o.p[1] - (fin ? 0 : 0.035 * w * Math.sin(Math.PI * v) * (1 - u)) - (u < 0.08 && !fin ? g * 0.35 * v : 0), o.p[2]];
+        const vein = fin ? 0.1 * Math.cos(j + n) : 0.5 * Math.abs(Math.sin(Math.PI * u * fingers)) ** 0.3; row.push({ p, code: u < 0.08 && v > 0.4 && !fin ? body : o.code, col: mix(plan.wings.colour ?? mix(plan.coat, dark, 0.35), mul(plan.coat, 0.7), 1 - vein - 0.3 * v), thin: fin ? 0.3 + 1.1 * Math.sin(Math.PI * Math.min(1, v * 0.85 + 0.12)) * (1 - 0.7 * u) : 1 });
+      }
+      rows.push(row);
+    }
+    sheet(rows, fin ? 0.012 * Math.sqrt(w) : 0.0016, fin ? coverOf(plan, 0) : HIDE);
+    // The long fingers that hold the sheet open.
+    if (!fin && q < 2) for (let f = 0; f < 3; f++) { const u = spanAt[2] + 0.02 + f * 0.13, o = front(u), c = chord * Math.max(0.02, 1 - (0.62 + f * 0.13) ** 2.4); tube(bones[2], [{ p: J[2], r: w * 0.014 }, { p: [o.p[0] - c * 0.35, o.p[1], o.p[2]], r: w * 0.009 }, { p: [o.p[0] - c * 0.94, o.p[1] - 0.004, o.p[2] + side * 0.03 * w], r: 0.002 }], q === 0 ? 7 : 4, mul(plan.coat, 0.7), HIDE); }
+  }
+
+  /** Fins that stand on the back, and the small ones under the tail. */
+  function fins() {
+    const { back = 0, at: where = 0.1, long = 0.3, spiny = false } = plan.fins, n = [10, 6, 3][q];
+    const stand = (x0, y0, tall, base, lean, up) => { const rows = [], follow = bind([x0 - base * 0.4, y0, 0]); for (let i = 0; i <= n; i++) { const u = i / n, row = []; for (let j = 0; j <= 4; j++) { const t = j / 4, c = base * (0.06 + 0.94 * (1 - u) ** 0.62) * (1 - 0.15 * u); const saw = spiny ? 0.12 * tall * Math.abs(Math.sin(t * 9)) * u : 0; row.push({ p: [x0 - lean * tall * u ** 1.3 - c * t, y0 + up * (tall * u - saw - 0.03), 0], code: follow, col: mix(plan.coat, dark, 0.35 + 0.3 * u), thin: (0.2 + Math.sin(Math.PI * Math.min(1, t * 0.9 + 0.1))) * (1 - 0.8 * u) }); } rows.push(row); } sheet(rows, 0.012, coverOf(plan, 0)); };
+    const topAt = (x, sign) => { let y = plan.back - g; while (Math.abs(y - plan.back + g) < g * 1.6 && skin.distance(x, y, 0) < 0) y += 0.006 * sign; return y; };
+    const x = plan.length * (where + long / 2);
+    if (back > 0) stand(x, topAt(x - plan.length * long * 0.4, 1), back, plan.length * long, 0.75, 1);
+    if (plan.swim && plan.swim !== 'fluke') { const u = -plan.length * 0.28; stand(u, topAt(u, -1), back * 0.45 + 0.03, plan.length * 0.12, 0.8, -1); stand(u - 0.02, topAt(u, 1), back * 0.35 + 0.02, plan.length * 0.1, 0.8, 1); }
+  }
+
+  /** What stands along the back or on the head: a sail, spines, plates, a mane or a frill. */
+  function crest() {
+    const kind = plan.crest, tall = plan.crestTall ?? 0.2, line = [], colour = plan.crestColour ?? mix(plan.coat, dark, 0.45);
+    if (kind === 'frill') {
+      const rows = [], n = [16, 8, 5][q]; for (let i = -n; i <= n; i++) { const a = (i / n) * 2.05, row = []; for (let j = 0; j <= 5; j++) { const r = k * 0.5 + tall * (j / 5) * (1 + (j === 5 && i & 1 ? 0.08 : 0)); row.push({ p: [...s.along(0.02 - 0.5 * (r - k * 0.5), Math.cos(a) * r + k * 0.1), Math.sin(a) * r], code: code(B.head), col: mix(plan.coat, colour, j / 5) }); } rows.push(row); }
+      sheet(rows, 0.008, coverOf(plan, 0)); return;
+    }
+    // The line of the back from the crown of the head to the root of the tail, on the skin.
+    const n = [64, 30, 14][q], path = [s.poll, s.spine[2], s.spine[1], s.spine[0], [plan.length * 0.3, plan.back], [0, plan.back], [-plan.length * 0.3, plan.croup], s.dock, ...(plan.tailThick && kind !== 'sail' ? s.tail.slice(0, 2) : [])].map((p) => [p[0], p[1], 0]);
+    for (let i = 0; i <= n; i++) { const f = Math.min(path.length - 1.001, (i / n) * (path.length - 1)), j = Math.floor(f), p = bow(path, j, f - j), ahead = bow(path, j, Math.min(1, f - j + 0.05)), d = unit([ahead[0] - p[0], ahead[1] - p[1], 0]); let up = [-d[1], d[0], 0]; if (up[1] < 0) up = up.map((v) => -v); if (Math.abs(d[1]) > 0.9) up = [-1, 0, 0]; let t = skin.distance(p[0] - up[0] * 0.12, p[1] - up[1] * 0.12, 0) < 0 ? -0.12 : 0; while (t < 0.4 && skin.distance(p[0] + up[0] * t, p[1] + up[1] * t, 0) < 0) t += 0.006; line.push({ p: p.map((v, a) => v + up[a] * (t - 0.012)), up, u: i / n }); }
+    const swell = (u) => (kind === 'mane' ? clamp(u * 12) * clamp((0.5 - u) * 6) : kind === 'sail' ? Math.sin(Math.PI * clamp((u - 0.3) / 0.62)) ** 0.7 : Math.sin(Math.PI * clamp(0.04 + u * 0.94)) ** 0.6), rooted = line.map((o) => ({ ...o, code: bind(o.p), high: tall * swell(o.u) }));
+    if (kind === 'sail') sheet(rooted.filter((o) => o.high > 0.01).map((o, i) => [0, 0.25, 0.5, 0.75, 1].map((t) => ({ p: o.p.map((v, a) => v + o.up[a] * o.high * t * (1 - 0.05 * (i & 1) * t)), code: o.code, col: mix(plan.coat, colour, t * 0.8 + (i & 1) * 0.2) }))), 0.006, HIDE);
+    else if (kind === 'mane') { if (q < 2) for (const side of [-1, 0, 1]) sheet(rooted.filter((o) => o.high > 0.01).map((o, i) => [0, 0.5, 1].map((t) => ({ p: [o.p[0] + o.up[0] * o.high * t * (0.9 + 0.2 * Math.sin(i * 7.7)), o.p[1] + o.up[1] * o.high * t * (0.9 + 0.2 * Math.sin(i * 5.1)), side * 0.012 * (1 + t * 1.6)], code: o.code, col: mix(plan.coat, dark, 0.5 + 0.4 * t) }))), 0.004, FURRED); }
+    else rooted.forEach((o, i) => {
+      if (o.high < 0.02 || i % (kind === 'plates' ? 4 : 3) || o.u < 0.05) return;
+      if (kind === 'spines') tube(() => o.code, [0, 0.5, 1].map((t) => ({ p: o.p.map((v, a) => v + (o.up[a] - (a === 0 ? 0.35 * t : 0)) * o.high * t), r: Math.max(0.0012, 0.05 * tall * (1.2 - 1.2 * t) + 0.002) })), q === 0 ? 7 : 4, (p, t) => mix(colour, dark, t));
+      else { const z = (i % 8 ? 1 : -1) * 0.022, rows = []; for (let a = 0; a <= 6; a++) { const t = a / 6, w = o.high * 0.36 * Math.sin(Math.PI * Math.min(1, 0.28 + t * 0.72)) + 0.002; rows.push([-1, 0, 1].map((v) => ({ p: [o.p[0] + o.up[0] * o.high * t + v * w * o.up[1], o.p[1] + o.up[1] * o.high * t - v * w * o.up[0], z * (1 + t)], code: o.code, col: mix(plan.coat, colour, t) }))); } sheet(rows, 0.007, HIDE); }
+    });
+  }
+
+  /** Locks of a mane: tapering strips that stand off the skin, lie back and hang. */
+  function locks() {
+    const every = [1, 5][q], wanted = [1000, 130][q], able = skin.points.filter((p) => coat.mane(p[0], p[1], Math.abs(p[2])) > 0.35), step = Math.max(every, able.length / wanted), rows = [5, 3][q];
+    for (let f = 0; f < able.length; f += step) {
+      const p = able[Math.floor(f)], own = Math.abs(Math.sin(p[0] * 911 + p[1] * 577 + p[2] * 353) * 4375.85) % 1, e = 0.012, d = (a) => skin.distance(p[0] + (a === 0 ? e : 0), p[1] + (a === 1 ? e : 0), p[2] + (a === 2 ? e : 0)) - skin.distance(p[0] - (a === 0 ? e : 0), p[1] - (a === 1 ? e : 0), p[2] - (a === 2 ? e : 0));
+      const out = unit([d(0), d(1), d(2)]), low = clamp((s.poll[1] - p[1]) * 3), way = unit([out[0] * 0.55 - 0.75, out[1] * 0.55 - 0.35 - 0.5 * low, out[2] * 0.6]), across = unit(cross(way, out)), long = (0.07 + 0.09 * own + 0.035 * low) * (0.6 + 0.4 * coat.mane(p[0], p[1], Math.abs(p[2]))), wide = (q ? 0.02 : 0.011) + 0.009 * own, held = bind(p), shade = coat.maneHair(p[0], p[1], Math.abs(p[2])), strip = [];
+      for (let i = 0; i <= rows; i++) {
+        const t = i / rows, w = wide * (1 - t ** 1.6) + 0.0015, mid = p.map((v, a) => v - out[a] * 0.012 + way[a] * long * t + out[a] * long * 0.42 * Math.sin(Math.PI * t * 0.8) * 0.6 - (a === 1 ? long * 0.35 * t * t : 0) + across[a] * long * 0.12 * Math.sin(t * 4 + own * 6));
+        strip.push([-1, 0, 1].map((v) => ({ p: mid.map((c, a) => c + across[a] * v * w - out[a] * Math.abs(v) * w * 0.35), code: held, col: mul(shade, 0.6 + 0.55 * t + 0.7 * (own - 0.5)) })));
+      }
+      sheet(strip, 0.0015, FURRED);
+    }
+  }
+
+  /** Feelers round the mouth that hang and curl. */
+  function tendrils() {
+    const { count, long } = plan.tendrils, n = [12, 6, 3][q];
+    for (let i = 0; i < count; i++) for (const side of [-1, 1]) { const f = 0.94 - 0.1 * i, path = []; for (let j = 0; j <= n; j++) { const u = j / n, root = at(f, -0.3 - 0.08 * i, side * (0.18 + 0.07 * i)); path.push({ p: [root[0] + long * u * (0.35 - 0.25 * i / count) + 0.06 * long * Math.sin(u * 5 + i), root[1] - long * u * (0.9 - 0.45 * u), root[2] + side * long * (0.22 * u + 0.05 * Math.sin(u * 6 + i * 2))], r: k * 0.075 * (1 - u) ** 0.8 + 0.0012 }); } tube(i & 1 ? B.jaw : B.head, path, q === 0 ? 7 : 4, (p, t) => mix(plan.coat, plan.glow ? plan.glow.map((v) => 1 + 3 * v) : dark, plan.glow ? clamp((t - 0.85) * 9) : t * 0.6), HIDE); }
+  }
+
+  return {
+    /** Lays on every part the plan asks for. */
+    all() {
+      if (loose) plumage();
+      if (!plan.tailThick && !plan.swim && plan.tail > 0.02 && !(loose && plan.tailEnd === 'fan')) tail();
+      if ((q < 2 || plan.swim) && !(loose && plan.tailEnd === 'fan')) tailEnd();
+      if (s.wing) for (const side of [-1, 1]) wing(side);
+      if (plan.fins) fins();
+      if (plan.crest && plan.crest !== 'none') crest();
+      if (q === 2) return;
+      if (coat.mane) locks();
+      for (const side of [-1, 1]) {
+        if (plan.ears > 0) ear(side);
+        if (q === 0) mouth(side);
+        if (plan.horns !== 'none') horns(side);
+      }
+      if (q === 0 || plan.eyes) for (const e of eyesOnSkin(plan, s, skin)) for (const side of e.middle ? [1] : [-1, 1]) eye(e, side);
+      if (q === 0) { claws(); if (head === 'canine' || head === 'feline' || head === 'reptile') tube(B.jaw, [{ p: at(0.3, -0.42), r: k * 0.2 }, { p: at(0.66, -0.36), r: k * 0.17 }, { p: at(0.88, -0.32), r: k * 0.05 }], 8, [0.42, 0.13, 0.12]); }
+      if (plan.tendrils?.count) tendrils();
+    },
+  };
+}
+
+/** The eyes, each moved out until it sits in the skin of the head. */
+export function eyesOnSkin(plan, s, skin) {
+  // Hunters look ahead with both eyes, so theirs sit in the front of the face. The others see to the side.
+  const k = plan.skull, head = headOf(plan), ahead = head === 'feline' ? 0.8 : head === 'canine' || head === 'mask' ? 0.45 : 0, step = k * 0.02;
+  return eyesOf(plan, s).map((e) => {
+    if (e.stalk > 0) return e;
+    const p = [...e.at], way = e.middle ? [0, 1, 0] : [ahead * Math.cos(s.nod), ahead * Math.sin(s.nod), Math.sqrt(1 - ahead * ahead)], deep = e.size * (e.middle ? 0.55 : 0.62);
+    if (!e.middle) { p[2] = ahead ? k * 0.26 : 0; for (const i of [0, 1]) p[i] -= way[i] * k * 0.5; }
+    for (let n = 0; n < 70 && skin.distance(...p) < -deep; n++) for (const i of [0, 1, 2]) p[i] += way[i] * step;
+    return { ...e, at: p };
+  });
+}

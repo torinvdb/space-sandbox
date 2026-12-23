@@ -1,6 +1,7 @@
+import { fern, ivy, moss } from './undergrowth.js';
 import { footRest } from './beetle.js';
 import { fallenLog, mushrooms, sapling, stump } from './decay.js';
-import { floorDweller, gardenEels, octopus, ray, shark, turtle } from './sealife.js';
+import { reefFish, floorDweller, gardenEels, octopus, ray, shark, turtle } from './sealife.js';
 
 // Plant and rock models, grown by code.
 //
@@ -27,7 +28,7 @@ import { floorDweller, gardenEels, octopus, ray, shark, turtle } from './sealife
 //   (insects); -16, -17 and -18 drift, swim and flutter while glowing.
 //   -24 palm frond, -25 close beetle with planted feet, -26 the hide of an animal that
 //   moves on bones, -27 brain coral, -28 sponge and soft skin, -29 a dead trunk with its
-//   bark on, -30 rotting wood, -31 the flesh of a mushroom.
+//   bark on, -30 rotting wood, -31 the flesh of a mushroom, -34 the top of a table coral.
 // Sway is how far wind bends a vertex. Sea life moves with the swell instead:
 // its sway is 2 plus the swell's reach. On animals sway marks the limbs
 // (wings, legs, flippers, tentacles) that move.
@@ -42,6 +43,7 @@ export const KINDS = [
   'jellyfish', 'crab', 'reef fish', 'turtle', 'bird', 'butterfly', 'dragonfly', 'beetle', 'deep fish', 'sea star', 'firefly',
   'pebble', 'twig', 'leaf litter', 'herb', 'seeding grass',
   'fallen log', 'stump', 'mushroom', 'sapling', 'ray', 'shark', 'octopus', 'floor dweller', 'garden eels',
+  'moss', 'ivy',
 ];
 export const VARIANTS = 3;
 
@@ -70,15 +72,26 @@ function turn(v, axis, angle) {
 
 // The viewer refreshes instance buckets only after a short walk. Keep both
 // models available across that margin. The shader uses the current eye each frame.
-export const TREE_FADE = [24, 32];
+export const TREE_FADE = [25, 32];
+/** Where a tree goes from every leaf to half of them, each larger. */
+export const LEAF_FADE = [14, 18];
 export const PICK_STEP = 2.5;
-const nearTree = [0], bothTrees = [0, 1], cardTree = [1], distantTree = [2];
-export function treeLevels(distance) {
+const nearTree = [0], thinning = [0, 3], thinTree = [3], bothTrees = [3, 1], cardTree = [1], distantTree = [2];
+export function treeLevels(distance, step = PICK_STEP) {
   if (distance >= 300) return distantTree;
-  if (distance <= TREE_FADE[0] - PICK_STEP) return nearTree;
-  if (distance >= TREE_FADE[1] + PICK_STEP) return cardTree;
+  if (distance <= LEAF_FADE[0] - step) return nearTree;
+  if (distance < LEAF_FADE[1] + step) return thinning;
+  if (distance <= TREE_FADE[0] - step) return thinTree;
+  if (distance >= TREE_FADE[1] + step) return cardTree;
   return bothTrees;
 }
+
+// A few metres off, corals, anemones and kelp keep every part where it is and give up half the points
+// round and along it. The change is too small to see happen.
+let sparing = 1;
+const fewer = (count, least) => (sparing === 1 ? count : Math.min(count, Math.max(least, Math.round(count * sparing))));
+/** Kinds with such a model, at level 3. */
+export const SPARED = new Set([18, 19, 21, 23, 24, 26, 28]);
 
 const TILE_COLS = 4, TILE_ROWS = 2;
 
@@ -87,6 +100,7 @@ export class Mesh {
   push(p, n, u, v, col, tile, sway, shade) { this.v.push(p[0], p[1], p[2], n[0], n[1], n[2], u, v, col[0], col[1], col[2], tile, sway, shade); }
   /** A tapered tube through a list of {p, r}. */
   tube(path, sides, col, tile, swayOf, shade = 1, colOf = null) {
+    sides = fewer(sides, 3);
     const rings = [];
     let run = 0;
     let side = perp(norm(sub(path[1].p, path[0].p)));
@@ -99,7 +113,7 @@ export class Mesh {
       for (let k = 0; k <= sides; k++) {
         const a = (k / sides) * Math.PI * 2;
         const n = add(mul(side, Math.cos(a)), mul(other, Math.sin(a)));
-        ring.push({ p: add(path[i].p, mul(n, path[i].r)), n, u: (k / sides) * 2, v: tile === -1 || tile <= -29 ? run : i * 0.7, t: i / (path.length - 1) });
+        ring.push({ p: add(path[i].p, mul(n, path[i].r)), n, u: (k / sides) * 2, v: tile === -2 ? 1.5 : tile === -1 || tile <= -29 ? run : i * 0.7, t: i / (path.length - 1) });
       }
       rings.push(ring);
     }
@@ -182,6 +196,8 @@ function leafMass(m, r, c, axis, rad, cfg, heart, height, q, sway) {
  */
 export function leafBlade(m, base, dir, face, len, wide, tile, col, sway, shade, segs = 2, fold = 0.3, curl = 0.25) {
   face = norm(sub(face, mul(dir, dot(face, dir))));
+  // The shader hinges each leaf at its stalk, so it needs the leaf's length: whole twos in the shade, 5 mm each.
+  if ((tile <= -20 && tile >= -24) || tile === -33) shade = Math.min(1, shade) + 2 * Math.max(1, Math.round(len * 200));
   const side = cross(dir, face);
   const half = wide * len * 0.5;
   const rows = [];
@@ -228,7 +244,9 @@ function leafRow(m, r, cfg, at, count, from, heart, crown, sway) {
     const tone = 0.78 + 0.44 * r();
     const young = t * t;
     const col = mul([cfg.leaf[0] * (0.8 + 0.55 * young), cfg.leaf[1] * (0.93 + 0.26 * young), cfg.leaf[2]], tone);
-    leafBlade(m, o.p, d, face, len, cfg.leafWidth ?? 0.5, tile, col, sway, 0.3 + 0.7 * depth, cfg.leafSegs ?? 2, cfg.fold ?? 0.3, cfg.curl ?? 0.25);
+    // The thinned model keeps every other leaf where it was and makes it cover for the one beside it.
+    if (cfg.part && (j + Math.floor(spin0 * 7)) % cfg.part) continue;
+    leafBlade(m, o.p, d, face, len * (cfg.part ? 1.36 : 1), cfg.leafWidth ?? 0.5, tile, col, sway, 0.3 + 0.7 * depth, cfg.leafSegs ?? 2, cfg.fold ?? 0.3, cfg.curl ?? 0.25);
   }
 }
 
@@ -260,20 +278,26 @@ function grow(m, r, cfg, start, dir, length, radius, level, q, heart, height) {
     p = add(p, mul(d, length / segs));
     path.push({ p, r: radius * (1 - (level === 0 ? cfg.taper ?? 0.8 : 0.85) * t) + 0.004, d });
   }
+  // A coral finger ends in a blunt, rounded tip, where it grows.
+  if (cfg.barkTile === -7 && q === 0) { const end = path[segs].r + radius * 0.12; path[segs].r = end; for (const [out, r1] of [[0.6, 0.8], [0.9, 0.45], [1, 0.06]]) path.push({ p: add(p, mul(d, end * out)), r: end * r1, d }); }
   // The trunk spreads where it meets the ground.
-  if (level === 0 && q < 2) { path[0].r *= 1.75; path[1].r *= 1.12; }
+  if (level === 0 && q < 2) { path[0].r *= 1.5; path[1].r *= 1.06; }
   // Widen the collar inside the parent and carry the flare past the fork.
   if (woody && level === 1) {
     path[0].r *= 1.55;
     path[1].r *= 1.08;
   }
-  const trunkSides = woody ? [16, 7] : [10, 5, 3];
-  const branchSides = level === 1 && q === 0 ? (woody ? 8 : 5) : 3;
+  const reef = cfg.barkTile === -7 && q === 0;
+  const trunkSides = woody ? [30, 8] : [reef ? 14 : 10, 5, 3];
+  const branchSides = reef ? 9 : level === 1 && q === 0 ? (woody ? 8 : 5) : 3;
   const sides = level === 0 ? trunkSides[q] : branchSides;
   // Far off, the first limbs are still drawn, in two pieces, so a crown never hangs in the air beside its trunk.
   const farLimb = q === 2 && level === 1 && cfg.shape !== 'cone';
   if (level === 0 || farLimb || (q < 2 && !(q === 1 && level > 1))) {
-    m.tube(farLimb ? [path[0], path[1], path[segs]].map(({ p, r }, i) => ({ p, r: i === 2 ? r * 2 : r })) : path, sides, cfg.bark, cfg.barkTile ?? -1, (pt) => { const h = Math.max(0, pt[1] / height); return (cfg.marine ? 2 : 0) + h * h * cfg.sway; });
+    // The first length of an old trunk holds the whole sweep of the roots, so it takes more rings than the rest.
+    const foot = level === 0 && woody ? (q === 0 ? [0.05, 0.1, 0.16, 0.24, 0.36, 0.55] : [0.12, 0.35]) : [];
+    const swept = foot.map((t) => ({ p: add(mul(path[0].p, 1 - t), mul(path[1].p, t)), r: path[1].r + (path[0].r - path[1].r) * (1 - t) ** 4 }));
+    m.tube(farLimb ? [path[0], path[1], path[segs]].map(({ p, r }, i) => ({ p, r: i === 2 ? r * 2 : r })) : cfg.part && level > 1 ? [path[0], path[2], path[segs]] : [path[0], ...swept, ...path.slice(1)], sides, cfg.bark, cfg.barkTile ?? -1, (pt) => { const h = Math.max(0, pt[1] / height); return (cfg.marine ? 2 : 0) + h * h * cfg.sway; });
   }
   const at = (t) => {
     const f = Math.min(segs - 0.001, t * segs), i = Math.floor(f), u = f - i;
@@ -360,6 +384,13 @@ function tree(cfg, seed, q) {
       const h = Math.max(0, vertices[i + 1] / height);
       const reach = Math.hypot(vertices[i], vertices[i + 2]) / height;
       vertices[i + 12] = Math.min(1.8, cfg.sway * (h * h + 3 * reach * h));
+      // Roots swell out of the foot of an old trunk and run into the ground.
+      const up = vertices[i + 1] / (height * 0.075), out = Math.hypot(vertices[i], vertices[i + 2]);
+      if (q < 2 && up < 1 && out < height * 0.06) {
+        const a = Math.atan2(vertices[i + 2], vertices[i]), root = Math.max(0, Math.cos(a * 5 + seed + 1.4 * Math.sin(a * 2 + seed))), swell = 1 + (1 - Math.max(0, up)) ** 2 * (0.08 + 0.75 * root * root);
+        vertices[i] *= swell; vertices[i + 2] *= swell;
+        const n = [vertices[i + 3], vertices[i + 4] + 0.7 * root * (1 - Math.max(0, up)), vertices[i + 5]], l = Math.hypot(...n); vertices[i + 3] = n[0] / l; vertices[i + 4] = n[1] / l; vertices[i + 5] = n[2] / l;
+      }
     }
   }
   return vertices;
@@ -374,7 +405,7 @@ const TREES = {
   1: { // conifer: straight trunk, drooping whorls
     height: 19, trunk: 1.0, girth: 0.014, levels: 2, children: [34, 4], start: [0.16, 0.25], angle: [1.65, 0.9], ratio: [0.26, 0.45],
     lift: [0, -0.12, -0.05], wobble: 0.1, trunkWobble: 0.12, lean: 0.03, shape: 'cone', heart: 0.5, crown: 0.3, sway: 0.1, taper: 0.93,
-    leaves: 9, masses: 2, massSize: 0.48, massAlong: true, massStretch: 1.9, massCards: 4, direct: true, blade: -21, perShoot: 30, spin: 2.0, leafLen: 0.5, leafWidth: 0.4, leafAngle: 1.1, faceOut: 0.3, fold: 0.15, curl: 0.3, leafLevel: 1, leafSize: 1.35, leafWide: 0.8, leafLift: -0.25, leafTile: 1, leaf: [0.04, 0.095, 0.04], bark: [0.095, 0.065, 0.05], puff: 0.6,
+    leaves: 9, masses: 2, massSize: 0.48, massAlong: true, massStretch: 1.9, massCards: 4, direct: true, blade: -21, perShoot: 44, spin: 2.0, leafLen: 0.36, leafWidth: 0.27, leafAngle: 1.0, faceOut: 0.3, fold: 0.15, curl: 0.3, leafLevel: 1, leafSize: 1.35, leafWide: 0.8, leafLift: -0.25, leafTile: 1, leaf: [0.04, 0.095, 0.04], bark: [0.095, 0.065, 0.05], puff: 0.6,
   },
   2: { // tropical: tall bare bole, crown at the top
     height: 27, trunk: 0.78, girth: 0.017, levels: 3, children: [7, 4, 3], start: [0.66, 0.3, 0.3], angle: [1.0, 0.8, 0.8], ratio: [0.42, 0.55, 0.5],
@@ -397,17 +428,19 @@ const TREES = {
     leaves: 0, leafLevel: 9, leafSize: 1, leafLift: 0, leafTile: 0, leaf: [0, 0, 0], bark: [0.2, 0.19, 0.18],
   },
 };
+/** Metres from the root to the top of a tree one unit in scale, by its place in PLANT_KINDS. */
+export const TREE_TOPS = { ...Object.fromEntries(Object.entries(TREES).map(([kind, t]) => [kind, t.height])), 3: 11 };
 
 function palm(seed, q) {
   const r = rng(seed), m = new Mesh();
   const height = 9 * (0.8 + 0.5 * r());
-  const bark = [0.2, 0.16, 0.115], leaf = [0.09, 0.175, 0.045];
+  const bark = [0.34, 0.3, 0.245], leaf = [0.09, 0.175, 0.045];
   const bend = [(r() - 0.5) * 0.5, 0, (r() - 0.5) * 0.5];
   const path = [];
   const segs = q === 0 ? 8 : 4;
   for (let i = 0; i <= segs; i++) {
     const t = i / segs;
-    path.push({ p: [bend[0] * t * t * height, t * height - 0.15, bend[2] * t * t * height], r: 0.17 * (1 - 0.35 * t) + (i === 0 ? 0.08 : 0) });
+    path.push({ p: [bend[0] * t * t * height, t * height - (i === 0 ? 0.7 : 0.15), bend[2] * t * t * height], r: 0.17 * (1 - 0.35 * t) + (i === 0 ? 0.13 : 0) });
   }
   m.tube(path, q === 0 ? 7 : 4, bark, -5, (pt) => { const h = Math.max(0, pt[1] / height); return h * h * 0.22; });
   const top = path[segs].p;
@@ -479,14 +512,6 @@ function clump(cfg, seed, q) {
       leafMass(m, r, add(base, mul(d, len * 0.62)), [0, 1, 0], cfg.mass * (0.75 + 0.5 * r()) * 1.25, shape, heart, cfg.height, q, cfg.sway * 0.8);
       continue;
     }
-    if (cfg.fronds && q === 0) {
-      // Fern fronds: arching blades of leaflets, the upper side turning to the sky as they bend over.
-      const h = [Math.cos(a), 0, Math.sin(a)];
-      const dir = norm(add(mul(h, cfg.arch * (0.6 + 0.6 * r())), [0, 1, 0]));
-      const face = norm(sub([0, 1, 0], mul(h, 1.2)));
-      leafBlade(m, base, dir, face, len * 1.2, cfg.fronds, -23, col, cfg.sway, 0.6 + 0.4 * r(), 4, 0.12, 0.55);
-      continue;
-    }
     const cards = cfg.mass && q === 1 ? cfg.cards * 2 : cfg.cards;
     for (let c = 0; c < cards; c++) {
       const t = cards === 1 ? 0 : (c / cards) * 0.75;
@@ -505,7 +530,6 @@ const CLUMPS = {
     leaves: { perStem: 16, shoots: 9, shoot: 0.32, perShoot: 10, leafLen: 0.11, leafSegs: 1, leafWidth: 0.55, leafLift: 0.3, leafAngle: 1.0, curl: 0.2 } },
   8: { stems: 8, spread: 0.9, foot: 0.2, height: 0.8, cards: 3, size: 0.6, wide: 1, tile: 7, sway: 0.12, leaf: [0.24, 0.24, 0.14], wood: 0.009, bark: [0.2, 0.17, 0.13], mass: 0.24,
     leaves: { blade: -22, perStem: 16, shoots: 9, shoot: 0.22, perShoot: 12, leafSegs: 1, spin: 2.4, leafLen: 0.055, leafWidth: 0.3, leafLift: 0.4, leafAngle: 0.7, fold: 0.15, curl: 0.1 } },
-  10: { stems: 9, spread: 1.0, foot: 0.05, height: 0.75, cards: 1, size: 0.95, wide: 0.55, tile: 3, sway: 0.3, leaf: [0.08, 0.135, 0.04], arch: 0.9, puff: 0.35, fronds: 0.36 },
   12: { stems: 11, spread: 0.18, foot: 0.35, height: 1.9, cards: 1, size: 1.9, wide: 0.42, tile: 5, sway: 0.45, leaf: [0.2, 0.27, 0.09], puff: 0.3 },
   13: { stems: 10, spread: 1.3, foot: 0.3, height: 0.3, cards: 2, size: 0.42, wide: 1, tile: 7, sway: 0.06, leaf: [0.17, 0.12, 0.13] },
   14: { stems: 7, spread: 0.5, foot: 0.08, height: 0.6, cards: 1, size: 0.62, wide: 0.75, tile: 5, sway: 0.4, leaf: [0.31, 0.28, 0.13], puff: 0.3 },
@@ -647,12 +671,12 @@ function seaFan(seed, q) {
       p = add(p, mul(d, len / segs));
       path.push({ p, r: rad * (1 - 0.6 * (i / segs)) + 0.003 });
     }
-    m.tube(path, 3, col, -7, (pt) => 2 + pt[1] * 0.08);
-    if (level >= (q === 0 ? 3 : 2)) return;
+    m.tube(path, q === 0 ? 5 : 3, col, -7, (pt) => 2 + pt[1] * 0.08);
+    if (level >= (q === 0 ? 6 : 2)) return;
     for (let c = 0; c < 2; c++) {
       const side = c === 0 ? 1 : -1;
       const nd = norm(add(d, mul(plane, side * (0.5 + 0.3 * r()))));
-      branch(path[segs - 1 - Math.floor(r() * 2)].p, nd, len * 0.7, rad * 0.65, level + 1);
+      branch(path[segs - 1 - Math.floor(r() * 2)].p, nd, len * (q === 0 ? 0.66 : 0.7), Math.max(0.004, rad * 0.65), level + 1);
     }
   };
   branch([0, -0.05, 0], [0, 1, 0], 0.55, 0.03, 0);
@@ -722,7 +746,7 @@ function blades(seed, q, flowers, sea = false, o = {}) {
     const dryTip = o.dryTip ?? 0;
     const low = mul(sea ? [0.04, 0.1, 0.05] : o.low ?? [0.07, 0.115, 0.03], tone), high = mul(sea ? [0.1, 0.22, 0.09] : o.high ?? [0.15, 0.24, 0.06], tone);
     const tip = [0.32, 0.28, 0.14];
-    const segs = q === 0 ? 4 : 2;
+    const segs = q === 0 ? 6 : 2;
     const fold = flowers ? 0 : 0.35;
     let p = base, d = norm(lean);
     for (let s2 = 0; s2 < segs; s2++) {
@@ -737,8 +761,8 @@ function blades(seed, q, flowers, sea = false, o = {}) {
       for (const sgn of [-1, 1]) {
         const e0 = add(p, mul(side, sgn * w0)), e1 = add(next, mul(side, sgn * w1));
         const nrm = norm(add(add(face, mul(side, -sgn * fold * 1.6)), [0, 0.5, 0]));
-        const quad = [[e0, c0, t0], [ridge0, c0, t0], [e1, c1, t1], [ridge1, c1, t1]];
-        for (const i of [0, 1, 2, 1, 3, 2]) m.push(quad[i][0], nrm, 0, 0, quad[i][1], -2, (sea ? 2 + 0.35 : 0) + (o.stiff ?? 0.5) * quad[i][2] * quad[i][2], 0.4 + 0.6 * quad[i][2]);
+        const quad = [[e0, c0, t0, sgn], [ridge0, c0, t0, 0], [e1, c1, t1, sgn], [ridge1, c1, t1, 0]];
+        for (const i of [0, 1, 2, 1, 3, 2]) m.push(quad[i][0], nrm, quad[i][3], quad[i][2], quad[i][1], -2, (sea ? 2 + 0.35 : 0) + (o.stiff ?? 0.5) * quad[i][2] * quad[i][2], 0.4 + 0.6 * quad[i][2]);
       }
       p = next;
       d = norm([d[0] + lean[0] * 0.35, d[1] - 0.14 * (o.droop ?? 1), d[2] + lean[2] * 0.35]);
@@ -823,6 +847,7 @@ function tri(m, a, b, c, col, tile, sway, shade = 1) {
 }
 /** An ellipsoid about c. Pass a function as colour or sway to vary them over the surface. */
 export function ball(m, c, rad, col, tile, sway, rings = 4, sides = 6, shade = 1) {
+  rings = fewer(rings, 3); sides = fewer(sides, 4);
   const at = (i, k) => {
     const th = (i / rings) * Math.PI, ph = (k / sides) * Math.PI * 2;
     const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
@@ -837,6 +862,7 @@ export function ball(m, c, rad, col, tile, sway, rings = 4, sides = 6, shade = 1
 }
 /** A smooth closed form: at(t, a) gives the point t of the way from foot to crown at angle a; colour(t, a) its colour. */
 export function turned(m, at, rows, sides, colour, tile, sway = () => 0, shade = () => 1) {
+  rows = fewer(rows, 4); sides = fewer(sides, 5);
   const grid = [];
   for (let i = 0; i <= rows; i++) for (let k = 0; k < sides; k++) {
     const t = i / rows, a = (k / sides) * Math.PI * 2, e = 0.02;
@@ -855,7 +881,7 @@ export function turned(m, at, rows, sides, colour, tile, sway = () => 0, shade =
 function disc(m, c, axis, R, thick, col, tile, q, wave, sway = 0) {
   const e1 = perp(axis), e2 = cross(axis, e1);
   // Near, there are enough sides to draw each ruffle as a curve and not as a fold.
-  const sides = q === 0 ? Math.max(22, wave.ruffle ? wave.ruffles * 7 : 0) : q === 1 ? Math.max(12, wave.ruffle ? wave.ruffles * 3 : 0) : 7, rings = q === 0 ? 3 : q === 1 ? 2 : 1;
+  const sides = q === 0 ? Math.max(22, wave.ruffle ? wave.ruffles * 7 : 0) : q === 1 ? Math.max(18, wave.ruffle ? wave.ruffles * 3 : 0) : 9, rings = q === 0 ? 3 : q === 1 ? 2 : 1;
   const point = (i, k, side) => {
     const t = i / rings, a = (k / sides) * Math.PI * 2;
     const rad = R * t * (1 + wave.lobe * Math.sin(a * wave.lobes + wave.phase) + 0.5 * wave.lobe * Math.sin(a * (wave.lobes * 2 + 1)));
@@ -863,14 +889,14 @@ function disc(m, c, axis, R, thick, col, tile, q, wave, sway = 0) {
     return add(add(add(c, mul(e1, Math.cos(a) * rad)), mul(e2, Math.sin(a) * rad)), mul(axis, lift + side * thick * 0.5 * (1 - 0.6 * t)));
   };
   // Smooth on both faces, with ribs raying out underneath and a pale growing rim.
-  const across = sides * (q === 0 && R > 0.7 && sides < 40 ? 2 : 1), dense = q === 0 && R > 0.2 ? 5 : rings;
+  const across = fewer(sides * (q === 0 && R > 0.7 && sides < 90 ? 2 : 1), 7), dense = fewer(q === 0 && R > 0.2 ? (R > 0.7 ? 9 : 7) : rings, 1);
   const at = (t, k, side) => point(t * rings, (k / across) * sides, side), swayOf = typeof sway === 'function' ? sway : () => sway;
   const put = (t, k, side) => {
     const e = 0.03, p = at(t, k, side), out = sub(at(Math.min(1, t + e), k, side), at(Math.max(0, t - e), k, side)), round = sub(at(Math.max(t, e), k + e, side), at(Math.max(t, e), k - e, side));
     let n = norm(cross(out, round));
     if (dot(n, axis) * side < 0) n = mul(n, -1);
     const rib = side < 0 ? 0.62 + 0.14 * (k % 2) : 1, lip = 1 + 0.55 * Math.max(0, t - 0.75) * 4 * 0.6;
-    m.push(p, n, p[0], p[2], mul(col, rib * lip), tile, swayOf(p), side < 0 ? 0.55 + 0.25 * t : 0.75 + 0.25 * t);
+    m.push(p, n, p[0], p[2], mul(col, rib * lip), side > 0 && wave.thicket ? -34 : tile, swayOf(p), side < 0 ? 0.55 + 0.25 * t : 0.75 + 0.25 * t);
   };
   for (const side of [1, -1]) for (let i = 0; i < dense; i++) for (let k = 0; k < across; k++) {
     const a = i / dense, b = (i + 1) / dense;
@@ -883,28 +909,25 @@ function disc(m, c, axis, R, thick, col, tile, q, wave, sway = 0) {
   }
 }
 /** A flat strip that tapers at both ends and droops, with rippled edges: a kelp blade. */
-function ribbon(m, base, along, across, len, wide, segs, colA, colB, swayAt, ruffle, phase) {
-  const flat = norm(cross(along, across));
-  const rows = [];
+/** A long soft blade with frilled edges. Its uv.y starts at 2, which tells the shaders it is seaweed and not grass. */
+function ribbon(m, base, along, across, len, wide, segs, colA, colB, swayAt, ruffle, phase, columns = 2) {
+  segs = fewer(segs, 2); columns = fewer(columns, 2);
+  const flat = norm(cross(along, across)), rows = [];
   let p = base, d = along;
   for (let i = 0; i <= segs; i++) {
-    const t = i / segs;
-    const w = wide * Math.max(0.12, Math.sin(Math.PI * Math.min(0.96, 0.1 + t)));
-    const wave = ruffle * Math.sin(t * len * 19 + phase) * Math.min(1, t * 3);
-    rows.push({ l: add(sub(p, mul(across, w)), mul(flat, wave)), c: p, r: add(add(p, mul(across, w)), mul(flat, -wave)), col: mix3(colA, colB, t), t });
+    const t = i / segs, w = wide * Math.max(0.12, Math.sin(Math.PI * Math.min(0.96, 0.1 + t)) ** 0.8), row = [];
+    for (let k = 0; k <= columns; k++) {
+      // The frill grows toward the edges, and the two edges are out of step.
+      const x = (k / columns) * 2 - 1, wave = ruffle * x * x * Math.sin(t * len * 19 + phase + x * 1.7) * Math.min(1, t * 3);
+      row.push({ p: add(add(p, mul(across, w * x)), mul(flat, wave - 0.25 * w * (1 - x * x))), x, t, y: 2 + t * len });
+    }
+    rows.push(row);
     p = add(p, mul(d, len / segs));
     d = norm(add(d, [0, -0.1, 0]));
   }
-  for (let i = 0; i < segs; i++) {
-    const a = rows[i], b = rows[i + 1];
-    for (const [x, y, z] of [[a.l, a.c, b.l], [a.c, b.c, b.l], [a.c, a.r, b.c], [a.r, b.r, b.c]]) {
-      const n = norm(cross(sub(y, x), sub(z, x)));
-      for (const v of [x, y, z]) {
-        const t = v === a.l || v === a.c || v === a.r ? a.t : b.t;
-        m.push(v, n, 0, 0, t === a.t ? a.col : b.col, -2, swayAt(v, t), 0.55 + 0.45 * t);
-      }
-    }
-  }
+  const normal = (i, k) => norm(cross(sub(rows[Math.min(segs, i + 1)][k].p, rows[Math.max(0, i - 1)][k].p), sub(rows[i][Math.min(columns, k + 1)].p, rows[i][Math.max(0, k - 1)].p)));
+  const put = (i, k) => { const v = rows[i][k]; m.push(v.p, normal(i, k), v.x, v.y, mix3(colA, colB, v.t), -2, swayAt(v.p, v.t), 0.55 + 0.45 * v.t); };
+  for (let i = 0; i < segs; i++) for (let k = 0; k < columns; k++) for (const [a, b] of [[0, 0], [0, 1], [1, 0], [0, 1], [1, 1], [1, 0]]) put(i + a, k + b);
 }
 
 // Giant kelp: a holdfast gripping the rock, stipes that rise in a loose S,
@@ -918,19 +941,20 @@ function kelp(seed, q) {
     const a = (k / 9) * 6.283 + r(), out = 0.22 + 0.2 * r();
     m.tube([{ p: [0, 0.14, 0], r: 0.035 }, { p: [Math.cos(a) * out * 0.5, 0.1, Math.sin(a) * out * 0.5], r: 0.022 }, { p: [Math.cos(a) * out, -0.04, Math.sin(a) * out], r: 0.01 }], 3, mul(KELP_STIPE, 0.8), -1, () => 2);
   }
-  const stipes = q === 0 ? 5 : q === 1 ? 3 : 2;
+  const stipes = q === 0 ? 6 : q === 1 ? 4 : 2;
   for (let s = 0; s < stipes; s++) {
-    const a = r() * 6.283, len = KELP_HEIGHT * (0.62 + 0.4 * r());
-    const segs = q === 0 ? 10 : q === 1 ? 6 : 4;
+    const a = r() * 6.283, len = KELP_HEIGHT * (s < 2 ? 0.97 + 0.1 * r() : 0.5 + 0.5 * r()), wide = 0.1 + 0.2 * r();
+    const segs = q === 0 ? 14 : q === 1 ? 7 : 4;
     const path = [];
+    // At the surface a stipe turns over and trails along it.
     for (let i = 0; i <= segs; i++) {
-      const t = i / segs;
-      const bend = Math.sin(t * Math.PI * 1.4 + a) * 0.6 * t;
-      path.push({ p: [Math.cos(a) * (0.08 + bend), len * t, Math.sin(a) * (0.08 + bend)], r: 0.026 * (1 - 0.5 * t) + 0.006 });
+      const t = i / segs, up = len * t, over = Math.max(0, up - KELP_HEIGHT * 0.86);
+      const bend = Math.sin(t * Math.PI * 1.4 + a) * 0.55 * t + wide * Math.min(1, t * 3), trail = 1.4 * over;
+      path.push({ p: [Math.cos(a) * bend + Math.cos(a + 0.8) * trail, up - over * 0.72, Math.sin(a) * bend + Math.sin(a + 0.8) * trail], r: 0.021 * (1 - 0.5 * t) + 0.005 });
     }
-    m.tube(path, q === 0 ? 4 : 3, KELP_STIPE, -1, (pt) => reach(pt[1]));
-    const blades = q === 0 ? 20 : q === 1 ? 9 : 4;
-    const grow = q === 0 ? 1 : q === 1 ? 1.35 : 2;
+    m.tube(path, q === 0 ? 7 : 3, KELP_STIPE, -1, (pt) => reach(pt[1]));
+    const blades = q === 0 ? 26 : q === 1 ? 12 : 5;
+    const grow = q === 0 ? 1 : q === 1 ? 1.3 : 2;
     for (let b = 0; b < blades; b++) {
       const t = 0.1 + 0.9 * ((b + r() * 0.6) / blades);
       const f = t * segs, i0 = Math.min(segs - 1, Math.floor(f)), u = f - i0;
@@ -939,11 +963,11 @@ function kelp(seed, q) {
       const ang = b * 2.4 + r();
       const out = [Math.cos(ang), 0, Math.sin(ang)];
       const canopy = t > 0.86;
-      const along = norm(add(mul(up, canopy ? 0.15 : 0.95), mul(out, canopy ? 1 : 0.32)));
+      const along = norm(add(mul(up, canopy ? 0.15 : 0.35 + 0.5 * r()), mul(out, canopy ? 1 : 0.75)));
       const across = norm(cross(along, cross(out, [0, 1, 0]).every((v) => v === 0) ? [1, 0, 0] : norm(cross(out, [0, 1, 0]))));
-      if (q === 0) ball(m, at, [0.04, 0.06, 0.04], [0.24, 0.17, 0.04], -1, reach(at[1]), 2, 4);
-      ribbon(m, at, along, across, (1.1 + 0.8 * r()) * grow, (0.045 + 0.03 * r()) * grow, q === 0 ? 8 : q === 1 ? 4 : 2,
-        mul(KELP_BLADE, 0.85 + 0.3 * r()), KELP_TIP, (v, tt) => reach(v[1]) + 0.25 * tt, q === 2 ? 0 : 0.03, r() * 6.28);
+      if (q === 0) ball(m, at, [0.04, 0.06, 0.04], [0.3, 0.2, 0.05], -31, reach(at[1]), 4, 7);
+      ribbon(m, at, along, across, (0.75 + 0.65 * r()) * (0.6 + 0.4 * Math.min(1, t * 3)) * grow, (0.034 + 0.022 * r()) * grow, q === 0 ? 14 : q === 1 ? 5 : 2,
+        mul(KELP_BLADE, 0.85 + 0.3 * r()), KELP_TIP, (v, tt) => reach(v[1]) + 0.25 * tt, q === 2 ? 0 : 0.03, r() * 6.28, q === 0 ? 4 : 2);
     }
   }
   return m.done();
@@ -956,7 +980,13 @@ function tableCoral(seed, q) {
   const r = rng(seed), m = new Mesh(), col = pick(r, TABLE_COLOURS);
   const R = 0.8 + 0.5 * r(), h = 0.4 + 0.3 * r();
   m.tube([{ p: [0, -0.05, 0], r: 0.13 }, { p: [0.04, h * 0.6, 0], r: 0.08 }, { p: [0, h, 0], r: 0.16 }], q === 0 ? 6 : 4, mul(col, 0.8), -7, () => 0);
-  disc(m, [0, h, 0], norm([(r() - 0.5) * 0.15, 1, (r() - 0.5) * 0.15]), R, 0.09, col, -7, q, { lobe: 0.09, lobes: 5 + Math.floor(r() * 3), phase: r() * 6, cup: 0.12, ruffle: 0.02, ruffles: 9 });
+  disc(m, [0, h, 0], norm([(r() - 0.5) * 0.15, 1, (r() - 0.5) * 0.15]), R, 0.06, col, -7, q, { lobe: 0.07, lobes: 5 + Math.floor(r() * 3), phase: r() * 6, cup: 0.12, ruffle: 0.02, ruffles: 9, thicket: true });
+  // The top is a thicket of short upright fingers, longest and palest toward the rim.
+  if (q < 2) for (let i = 0, count = q === 0 ? 620 : 150; i < count; i++) {
+    const t = Math.sqrt((i + 0.5) / count) * 0.97, a = i * 2.39996 + 0.3 * r(), out = R * t, long = (0.045 + 0.05 * r()) * (0.6 + 0.7 * t) * (q === 0 ? 1 : 1.6), w = q === 0 ? 0.012 + 0.005 * r() : 0.022;
+    const foot = [Math.cos(a) * out, h + 0.12 * t * t * R + 0.02, Math.sin(a) * out], lean = [Math.cos(a) * 0.5 * t + 0.3 * (r() - 0.5), 1, Math.sin(a) * 0.5 * t + 0.3 * (r() - 0.5)], tip = add(foot, mul(norm(lean), long));
+    m.tube([{ p: foot, r: w }, { p: mix3(foot, tip, 0.75), r: w * 0.8 }, { p: tip, r: w * 0.25 }], q === 0 ? 5 : 3, col, -7, () => 0, 1, (p, k) => mul(col, 1 + 0.9 * k));
+  }
   return m.done();
 }
 /** Plate coral: tilted plates stacked in a whorl, like lettuce. */
@@ -979,8 +1009,13 @@ function pillarCoral(seed, q) {
     const a = r() * 6.28, d = 0.3 * Math.sqrt(r()), h = 0.5 + 1.3 * r(), rad = 0.07 + 0.06 * r();
     const base = [Math.cos(a) * d, -0.05, Math.sin(a) * d];
     const top = add(base, [(r() - 0.5) * 0.15, h, (r() - 0.5) * 0.15]);
-    m.tube([{ p: base, r: rad * 1.2 }, { p: mix3(base, top, 0.5), r: rad }, { p: top, r: rad * 0.95 }], q === 0 ? 7 : 4, col, -7, () => 0);
-    if (q < 2) ball(m, top, [rad * 0.95, rad * 0.8, rad * 0.95], col, -7, 0, 3, q === 0 ? 7 : 4);
+    // A column with lumps and shallow waists, closed by a dome.
+    const turn = r() * 6.283, dome = 1 - (rad * 0.9) / h, along = sub(top, base);
+    turned(m, (t, b) => {
+      const t1 = t * (h + rad * 0.9) / h, cap = Math.max(0, (t - dome) / (1 - dome)), lump = 1 + 0.13 * Math.sin(t * 9 + turn) + 0.08 * Math.sin(3 * b + t * 14 + turn) + 0.05 * Math.sin(5 * b - t * 23);
+      const w = rad * lump * (1.25 - 0.3 * t) * Math.sqrt(Math.max(0, 1 - cap * cap)), at = add(base, mul(along, t1));
+      return [at[0] + Math.cos(b) * w, at[1], at[2] + Math.sin(b) * w];
+    }, [22, 8, 3][q], [18, 8, 4][q], (t) => mul(col, 0.75 + 0.4 * t * t), -7, undefined, (t) => 0.5 + 0.5 * Math.min(1, t * 2));
   }
   return m.done();
 }
@@ -1003,7 +1038,7 @@ function softCoral(seed, variant, q) {
     const a = r() * 6.28, len = 0.8 + 1.0 * r(), lean = 0.25 * r();
     const path = [];
     for (let k = 0; k <= 4; k++) { const t = k / 4; path.push({ p: [Math.cos(a) * (0.05 + lean * t * t), len * t, Math.sin(a) * (0.05 + lean * t * t)], r: 0.016 * (1 - 0.7 * t) + 0.003 }); }
-    m.tube(path, 3, col, -7, (pt) => 2 + 0.5 * pt[1]);
+    m.tube(path, q === 0 ? 7 : 3, col, -7, (pt) => 2 + 0.5 * pt[1]);
   }
   return m.done();
 }
@@ -1012,7 +1047,7 @@ function sponge(seed, variant, q) {
   const r = rng(seed), m = new Mesh();
   const sides = q === 0 ? 10 : q === 1 ? 6 : 4;
   if (variant === 0) {
-    const col = pick(r, [[0.45, 0.22, 0.16], [0.5, 0.3, 0.2]]), h = 0.7 + 0.5 * r();
+    const col = pick(r, [[0.62, 0.33, 0.25], [0.6, 0.42, 0.3]]), h = 0.7 + 0.5 * r();
     // Ribs run up the barrel and wander; the wall turns over at the lip and goes down inside.
     const ribs = 11 + Math.floor(r() * 6), turn = r() * 6.283;
     const rib = (t, a) => Math.abs(Math.sin((a * ribs) / 2 + 0.7 * Math.sin(t * 5 + turn)));
@@ -1029,8 +1064,12 @@ function sponge(seed, variant, q) {
     for (let i = 0; i < (q === 2 ? 3 : 6); i++) {
       const a = r() * 6.28, d = 0.15 * r(), h = 0.5 + 0.8 * r();
       const base = [Math.cos(a) * d, -0.05, Math.sin(a) * d], top = add(base, [Math.cos(a) * 0.15, h, Math.sin(a) * 0.15]);
-      m.tube([{ p: base, r: 0.06 }, { p: mix3(base, top, 0.5), r: 0.07 }, { p: top, r: 0.075 }], sides, col, -28, () => 0);
-      m.tube([{ p: base, r: 0.05 }, { p: top, r: 0.06 }], sides, mul(col, 0.35), -3, () => 0, 0.3);
+      // A tube with a soft uneven wall that turns over at the rim and goes down inside.
+      const turn = r() * 6.283, run = sub(top, base);
+      turned(m, (t, b) => {
+        const outside = t < 0.7, k = outside ? t / 0.7 : 1 - ((t - 0.7) / 0.3) * 0.6, w = (outside ? 1 : 0.7) * (0.055 + 0.022 * k) * (1 + 0.1 * Math.sin(k * 11 + turn) + 0.06 * Math.sin(3 * b + k * 7 + turn)), at = add(base, mul(run, k));
+        return [at[0] + Math.cos(b) * w, at[1], at[2] + Math.sin(b) * w];
+      }, [20, 8, 4][q], [18, 8, 4][q], (t) => mul(col, t < 0.7 ? 0.65 + 0.5 * t : 0.4), -28, undefined, (t) => (t < 0.7 ? 0.5 + 0.7 * t : 0.4 * Math.max(0, 1 - (t - 0.7) * 3)));
     }
     return m.done();
   }
@@ -1051,8 +1090,10 @@ function anemone(seed, q) {
     const a = i * 2.4, ring = 0.03 + 0.1 * Math.sqrt((i + 0.5) / count), len = 0.1 + 0.07 * r() + 0.5 * ring;
     const s0 = [Math.cos(a) * ring, 0.09, Math.sin(a) * ring];
     const out = norm([Math.cos(a) * ring * 11, 1, Math.sin(a) * ring * 11]);
-    const path = [{ p: s0, r: 0.012 }, { p: add(s0, mul(out, len * 0.5)), r: 0.01 }, { p: add(add(s0, mul(out, len)), [0, 0.02, 0]), r: 0.0075 }];
-    m.tube(path, 3, base, -2, (pt) => 2 + 0.7 * Math.max(0, pt[1] - 0.09), 1, (p, t) => mix3(base, tip, t));
+    // Each arm bends its own way and swells just below the tip.
+    const side = norm(cross(out, [Math.cos(a * 3.1), 0.2, Math.sin(a * 3.1)])), bend = 0.35 * len * (r() - 0.3);
+    const path = (q === 0 ? [[0, 0.0125], [0.3, 0.0105], [0.6, 0.0085], [0.8, 0.0095], [0.92, 0.0105], [1, 0.004]] : [[0, 0.012], [0.5, 0.01], [1, 0.0075]]).map(([t, rad]) => ({ p: add(add(s0, mul(out, len * t)), add(mul(side, bend * t * t), [0, 0.02 * t, 0])), r: rad }));
+    m.tube(path, q === 0 ? 6 : 3, base, -2, (pt) => 2 + 0.7 * Math.max(0, pt[1] - 0.09), 1, (p, t) => (t > 0.88 ? mix3(tip, [0.62, 0.3, 0.6], 0.5) : mix3(mul(base, 0.8), tip, t * t)));
   }
   return m.done();
 }
@@ -1187,24 +1228,6 @@ function fishBody(m, q, len, tall, thick, colOf, tile = -8) {
     const a = ring(i), b = ring(i + 1);
     for (let k = 0; k < sides; k++) for (const v of [a[k], b[k], a[k + 1], a[k + 1], b[k], b[k + 1]]) m.push(v.p, v.n, 0, 0, colOf(v.p), tile, 0, 1);
   }
-}
-const REEF_FISH = [
-  // Blue tang: deep blue with a yellow tail.
-  { len: 1, tall: 0.24, thick: 0.07, col: (p) => (p[0] < -0.38 ? [0.85, 0.7, 0.1] : p[1] > 0.12 ? [0.04, 0.06, 0.15] : [0.08, 0.22, 0.75]), tail: [0.85, 0.7, 0.1] },
-  // Clownfish: orange with three white bands edged in black.
-  { len: 1, tall: 0.2, thick: 0.1, col: (p) => { const bands = [0.28, 0.02, -0.28]; for (const b of bands) { const d = Math.abs(p[0] - b); if (d < 0.05) return [0.92, 0.92, 0.9]; if (d < 0.07) return [0.03, 0.03, 0.03]; } return [0.95, 0.38, 0.05]; }, tail: [0.95, 0.38, 0.05] },
-  // Butterflyfish: round and yellow with a dark band through the eye.
-  { len: 0.9, tall: 0.32, thick: 0.06, col: (p) => (Math.abs(p[0] - 0.3) < 0.04 ? [0.05, 0.04, 0.04] : p[1] < -0.05 ? [0.9, 0.88, 0.8] : [0.95, 0.8, 0.1]), tail: [0.95, 0.8, 0.1] },
-];
-function reefFish(variant, q) {
-  const m = new Mesh(), f = REEF_FISH[variant];
-  fishBody(m, q, f.len, f.tall, f.thick, f.col);
-  const x = -f.len * 0.45;
-  tri(m, [x, 0, 0], [x - 0.22, f.tall * 0.8, 0], [x - 0.18, 0, 0], f.tail, -8, 0);
-  tri(m, [x, 0, 0], [x - 0.18, 0, 0], [x - 0.22, -f.tall * 0.8, 0], f.tail, -8, 0);
-  // Dorsal fin.
-  tri(m, [0.15, f.tall * 0.9, 0], [-0.3, f.tall * 0.7, 0], [-0.1, f.tall * 1.45, 0], f.col([0, f.tall, 0]), -8, 0);
-  return m.done();
 }
 const BIRDS = [
   { body: [0.92, 0.92, 0.9], wing: [0.6, 0.62, 0.66], tip: [0.05, 0.05, 0.05] },
@@ -1379,8 +1402,12 @@ function firefly(q) {
 /** The model for one kind, variant and level of detail (0 near, 1 middle, 2 far). */
 export function buildPlant(kind, variant, q) {
   const seed = kind * 7919 + variant * 104729 + 17;
-  if (TREES[kind]) return tree(TREES[kind], seed, q);
-  if (kind === 3) return palm(seed, q);
+  if (q === 3 && SPARED.has(kind)) {
+    sparing = 0.5;
+    try { return buildPlant(kind, variant, 0); } finally { sparing = 1; }
+  }
+  if (TREES[kind]) return q === 3 ? tree({ ...TREES[kind], part: 2 }, seed, 0) : tree(TREES[kind], seed, q);
+  if (kind === 3) return palm(seed, q === 3 ? 0 : q);
   if (kind === 9) return cactus(seed, q);
   if (kind === 11) return boulder(seed, q);
   if (kind === 15) return blades(seed, q, false);
@@ -1402,6 +1429,7 @@ export function buildPlant(kind, variant, q) {
     43: () => pebble(variant, q), 44: () => fallenStick(variant, q), 45: () => leafLitter(variant, q),
     46: () => herb(seed, variant, q), 47: () => seedingGrass(seed, variant, q), 48: () => fallenLog(variant, q), 49: () => stump(variant, q), 50: () => mushrooms(variant, q), 51: () => sapling(variant, q),
     52: () => ray(variant, q), 53: () => shark(variant, q), 54: () => octopus(variant, q), 55: () => floorDweller(variant, q), 56: () => gardenEels(variant, q),
+    57: () => moss(seed, variant, q), 58: () => ivy(seed, variant, q), 10: () => fern(seed, variant, q),
   }[kind];
   return build ? build() : clump(CLUMPS[kind], seed, q);
 }

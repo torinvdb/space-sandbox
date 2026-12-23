@@ -23,13 +23,15 @@ export interface IceInput {
   order: Int32Array; count: number; recv: Int32Array; area: Float64Array;
   /** Mean summer temperature at height 0, °C, and snowfall in mm a year. */
   summerC: number; snowMm: number;
+  /** Thickest ice a valley floor may carry, in metres. Coarse squares hide the slopes that keep real ice thin. */
+  mostM?: number;
 }
 
 /** Thickness of ice in metres on every cell. */
 export function growIce(s: IceInput): Float64Array {
   const { n, cellM, h, order, recv, area } = s, cells = n * n, ice = new Float64Array(cells);
   const line = (s.summerC - snowLineSummer(s.snowMm)) / 0.0065;
-  const START = 250000; // ground, in square metres, that feeds a valley floor
+  const START = Math.max(250000, 6 * cellM * cellM), most = s.mostM ?? Infinity; // ground, in square metres, that feeds a valley floor
   // Net snow or melt, 7 mm of water a year for each metre above or below the line.
   const flux = new Float64Array(cells);
   for (let i = s.count - 1; i >= 0; i--) {
@@ -48,7 +50,7 @@ export function growIce(s: IceInput): Float64Array {
       const step = out ? cellM : cellM * (Math.abs(c - r) === 1 || Math.abs(c - r) === n ? 1 : 1.4142);
       // At the patch edge the glacier runs on, as thick as a gentle valley allows.
       const below = out ? h[c] + 140 : top[r] === top[r] ? top[r] : h[c] + 4;
-      top[c] = Math.max(h[c] + 3, below + (step * K) / Math.max(18, below - h[out ? c : r]));
+      top[c] = Math.min(h[c] + most, Math.max(h[c] + 3, below + (step * K) / Math.max(18, below - h[out ? c : r])));
     } else if (!out && top[r] === top[r]) top[c] = top[r];
   }
   for (let c = 0; c < cells; c++) if (top[c] === top[c]) ice[c] = Math.max(0, top[c] - h[c]);

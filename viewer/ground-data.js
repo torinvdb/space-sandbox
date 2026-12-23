@@ -1,3 +1,4 @@
+import { loadCountry, splatOf } from './country.js';
 import { landformMap } from './landform.js';
 
 // Loads a baked patch of ground and prepares it for drawing: textures for the
@@ -5,6 +6,8 @@ import { landformMap } from './landform.js';
 // are drawn.
 
 export const CHUNK = 80;
+/** Reach of a full-grown crown in metres: broadleaf, conifer, tropical, palm, flat-top, birch. */
+const CROWN_M = [4.6, 2.6, 5, 2.6, 4.6, 3];
 
 export async function loadRegion(device, planet, name) {
   const base = `data/${planet}/regions/${name}`;
@@ -15,6 +18,7 @@ export async function loadRegion(device, planet, name) {
     get(info.files.height, Int32Array), get(info.files.water, Int32Array), get(info.files.moist, Uint8Array), get(info.files.cover, Uint8Array),
     get(info.files.flow, Uint16Array), get(info.files.temp, Int16Array), get(info.files.plantsPlace, Float32Array), get(info.files.plantsLook, Uint8Array),
   ]);
+  const country = await loadCountry(base, info);
   const n = info.cells, cells = n * n, size = info.sizeM, cellM = info.cellM;
   const height = new Float32Array(cells);
   for (let c = 0; c < cells; c++) height[c] = heightCm[c] / 100;
@@ -42,6 +46,22 @@ export async function loadRegion(device, planet, name) {
     level = next;
   }
 
+  // How much of the sky the crowns overhead close off, 0 to 1. Under them the light is dimmer and greener.
+  let canopy = new Float32Array(cells);
+  for (let p = 0; p < look.length / 4; p++) {
+    const kind = look[p * 4];
+    if (kind > 5) continue;
+    const reach = CROWN_M[kind] * place[p * 4 + 3] / cellM, x = (place[p * 4] / size + 0.5) * n - 0.5, y = (0.5 - place[p * 4 + 2] / size) * n - 0.5;
+    for (let j = Math.max(0, Math.ceil(y - reach - 0.5)); j <= Math.min(n - 1, y + reach + 0.5); j++) for (let i = Math.max(0, Math.ceil(x - reach - 0.5)); i <= Math.min(n - 1, x + reach + 0.5); i++) {
+      const part = Math.max(0, Math.min(1, reach + 0.5 - Math.hypot(i - x, j - y))) * Math.min(1, 2 * reach);
+      canopy[j * n + i] = 1 - (1 - canopy[j * n + i]) * (1 - 0.6 * part);
+    }
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    const was = canopy; canopy = was.slice();
+    for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) { const c = j * n + i; canopy[c] = (2 * was[c] + was[c - 1] + was[c + 1] + was[c - n] + was[c + n]) / 6; }
+  }
+
   const normal = new Uint8Array(cells * 4), splatA = new Uint8Array(cells * 4), splatB = new Uint8Array(cells * 4);
   const misc = new Uint8Array(cells * 4), flow = new Uint8Array(cells * 4);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
@@ -52,13 +72,10 @@ export async function loadRegion(device, planet, name) {
     normal[o] = (-dE * inv * 0.5 + 0.5) * 255; normal[o + 1] = (inv * 0.5 + 0.5) * 255; normal[o + 2] = (dN * inv * 0.5 + 0.5) * 255; normal[o + 3] = cover[c] === 13 ? 255 : 0;
     const k = cover[c];
     const sea = waterCm[c] === 0;
-    const kind = k === 0 ? (sea ? 1 : 8) : k;
-    if (kind === 2) splatA[o] = 255; else if (kind === 3) splatA[o + 1] = 255; else if (kind === 1) splatA[o + 2] = 255; else if (kind === 4) splatA[o + 3] = 255;
-    else if (kind === 5) splatB[o] = 255; else if (kind === 6 || kind === 9) splatB[o + 1] = 255; else if (kind === 7 || kind === 13) splatB[o + 2] = 255;
-    else if (kind === 10) { splatB[o + 2] = 190; splatA[o + 2] = 65; } else if (kind === 11) splatA[o + 3] = 255; else if (kind === 12) splatB[o] = 255; else splatB[o + 3] = 255;
+    splatOf(k, sea, splatA, splatB, o);
     misc[o] = moist[c]; misc[o + 1] = Math.max(0, Math.min(255, temp[c] / 100 * 4 + 100)); misc[o + 2] = Math.min(255, flowMap[c] / 8);
-    // Below 255 the ground is volcanic: dark ash and basalt.
-    misc[o + 3] = k === 11 || k === 12 ? 0 : 255;
+    // 0 is volcanic ground: dark ash and basalt. From 255 down to 105 is open sky to closed canopy.
+    misc[o + 3] = k === 11 || k === 12 ? 0 : 255 - 150 * canopy[c];
     // Which way the water runs: down the slope of its own surface.
     let fx = 0, fz = 0, speed = 0;
     if (level[c] > NONE + 1) {
@@ -83,10 +100,15 @@ export async function loadRegion(device, planet, name) {
     device.queue.writeTexture({ texture: t }, data, { bytesPerRow: n * bytes }, [n, n]);
     return t;
   };
+  const pair = (a, b) => {
+    const t = device.createTexture({ size: [n, n, 2], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    [a, b].forEach((data, z) => device.queue.writeTexture({ texture: t, origin: [0, 0, z] }, data, { bytesPerRow: n * 4 }, [n, n]));
+    return t;
+  };
   const textures = {
     landform: tex('rgba8unorm', landformMap(height, n, cellM), 4),
     height: tex('r32float', height, 4), water: tex('r32float', level, 4), normal: tex('rgba8unorm', normal, 4),
-    splatA: tex('rgba8unorm', splatA, 4), splatB: tex('rgba8unorm', splatB, 4), misc: tex('rgba8unorm', misc, 4), flow: tex('rgba8unorm', flow, 4),
+    splats: pair(splatA, splatB), misc: tex('rgba8unorm', misc, 4), flow: tex('rgba8unorm', flow, 4),
   };
 
   // Plants by square.
@@ -107,6 +129,16 @@ export async function loadRegion(device, planet, name) {
     const a = height[j * n + i], b = height[j * n + i + 1], c = height[(j + 1) * n + i], d = height[(j + 1) * n + i + 1];
     return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
   };
+  /** How closed the crowns are round a place, 0 to 1, averaged over a few metres so it changes smoothly on a walk. */
+  const canopyAt = (x, z) => {
+    let sum = 0;
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+      const fx = Math.min(n - 1.001, Math.max(0, ((x + i * 3) / size + 0.5) * n - 0.5)), fy = Math.min(n - 1.001, Math.max(0, (0.5 - (z + j * 3) / size) * n - 0.5));
+      const a = Math.floor(fx), b = Math.floor(fy), u = fx - a, v = fy - b, c = b * n + a;
+      sum += (canopy[c] * (1 - u) + canopy[c + 1] * u) * (1 - v) + (canopy[c + n] * (1 - u) + canopy[c + n + 1] * u) * v;
+    }
+    return sum / 25;
+  };
   const cellAt = (x, z) => Math.min(n - 1, Math.max(0, Math.floor((0.5 - z / size) * n))) * n + Math.min(n - 1, Math.max(0, Math.floor((x / size + 0.5) * n)));
-  return { info, recipe, n, size, cellM, height, level, wet, cover, moist, textures, plants: { place, look, count, order, starts, side }, heightAt, cellAt, waterAt: (x, z) => level[cellAt(x, z)] };
+  return { country, info, recipe, n, size, cellM, height, level, wet, cover, moist, canopyAt, textures, plants: { place, look, count, order, starts, side }, heightAt, cellAt, waterAt: (x, z) => level[cellAt(x, z)] };
 }

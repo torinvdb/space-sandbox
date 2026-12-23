@@ -153,6 +153,24 @@ export function holoMap(dir: string, w = 192, h = 96) {
 
 const previewSlot = (recipe: unknown) => createHash('sha1').update(JSON.stringify(recipe)).digest('hex').slice(0, 12);
 
+/** Runs one quick command and answers with what it prints. */
+function runCommand(res: ServerResponse, dataRoot: string, args: string[]): Promise<void> {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [CLI, ...args], { cwd: dataRoot });
+    let out = '', err = '';
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    child.on('close', (code) => {
+      if (code === 0) json(res, 200, JSON.parse(out));
+      else {
+        const last = err.trim().split('\n').pop() ?? '';
+        try { const e = JSON.parse(last); json(res, 400, { errors: [e.fix ? `${e.error} ${e.fix}` : e.error] }); } catch { json(res, 500, { errors: [last || 'The command failed.'] }); }
+      }
+      done();
+    });
+  });
+}
+
 /** Handles /api/studio/*. Returns false if the path is not one of ours. */
 export async function handleStudio(req: IncomingMessage, res: ServerResponse, path: string, dataRoot: string): Promise<boolean> {
   if (!path.startsWith('/api/studio/')) return false;
@@ -240,6 +258,16 @@ export async function handleStudio(req: IncomingMessage, res: ServerResponse, pa
       const args = ['bake', file, '--out', join(dataRoot, id)];
       if (!system && typeof body.size === 'number') args.push('--size', String(body.size));
       json(res, 200, startJob(dataRoot, 'bake', `Bake ${id}`, args, system ? { system: id } : { planet: id }));
+      return true;
+    }
+    if (route === 'creature/world' || route === 'creature/place') {
+      const planet = String(body.planet ?? ''), dir = inside(dataRoot, planet);
+      if (!dir || !existsSync(join(dir, 'manifest.json'))) { json(res, 400, { errors: [`No baked planet ${planet}.`] }); return true; }
+      if (route === 'creature/world') { await runCommand(res, dataRoot, ['creature', '--like', 'red deer', '--on', dir]); return true; }
+      const file = join(dataRoot, STUDIO, 'creature.json');
+      mkdirSync(join(dataRoot, STUDIO), { recursive: true });
+      writeFileSync(file, JSON.stringify(body.creature));
+      await runCommand(res, dataRoot, ['creature', file, '--on', dir, '--place', ...(body.role ? ['--role', String(body.role)] : [])]);
       return true;
     }
     if (route === 'region') {

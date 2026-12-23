@@ -19,11 +19,15 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 
 - The globe is baked on the processor at up to a few hundred cells per cube face edge. One cell is tens of kilometres wide.
 - The planet view and the ground view are two pages. There is no continuous descent yet, and a ground patch must be baked by command first.
-- A ground patch ends at its edge. Beyond it the country is drawn as plain ground in the patch's average colour, with no hills.
+- Past the edge of a ground patch the country is coarser: squares of a hundredth of the patch or more, one big river and its lakes, no small streams, and nobody can walk there. Trees stand on it out to 2.2 km from the eye, one for every three. Farther woods are a colour. A patch baked with `--no-around`, or before this existed, still ends in plain ground.
+- Glaciers outside a patch are at most 320 m thick, and water in that country drains into the patch's edge as if it left there.
+- The shade under trees comes from one map of how closed the crowns are. It does not follow single gaps, and the shadows of far trees are not drawn past 120 m from the view.
+- Corals, anemones and kelp more than 7 m away use models with half the points around and along each part.
+- Geese that cross overhead fly in a straight line at one height, and are not part of the simulated animals.
 - Cliffs are pushed out from the height map by up to 9 m of ledges, blocks and clefts, drawn only. A walker, an animal and the water still meet the plain slope under them, the rock draws back within a few metres of the eye, and there are no caves or arches.
 - There are three variants per kind. Dark areas remain beneath closed canopies.
-- Water moves by a shallow-water model on the patch grid, 5 m to a cell. Rivers are held near their baked level by springs, and rain runs off far faster than real rain. There are no breaking waves, splashes or waterfalls.
-- Clouds on the ground view are one layer of volumes, with no high cirrus and no rain shafts under single clouds. The planet view has three layers. March steps show as a fine dither, most at low `quality`.
+- Water moves by a shallow-water model on the patch grid, 5 m to a cell. Rivers are held near their baked level by springs, and rain runs off far faster than real rain. There are no waterfalls.
+- Clouds on the ground view are one layer of volumes with a bank of low cloud under it and a sheet of cirrus above. There are no rain shafts under single clouds. The planet view has three layers. March steps show as a fine dither, most at low `quality`.
 - Lightning casts no shadows. Thunder has the right delay for its distance but does not echo off hills.
 - The moon seen from the ground has no phases.
 - Local lights (vents, glowing animals, fireflies, the lamp) cast no shadows, and only the eight nearest are used at a time.
@@ -36,12 +40,15 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - A kill seen on the ground is real to the slow simulation, which removes the animal and feeds the pack. The slow simulation also makes its own kills, which are not acted out.
 - Animals have the outer shape of muscle over bone, not a layer of simulated muscle. Skin does not slide, and fat, moult and antler growth are left out. Only the nearest six carry layered fur.
 - Skin follows at most three bones, blended by matrix. A joint bent far loses a little of its thickness, and muscles do not bulge as they work.
-- Limb proportions are measured for nine species and set by eye for the bison and buffalo forelimb and shank. Horns and coat patterns are drawn from the planet's seed and can sit on a body that has other horns on Earth.
+- Limb proportions are measured for nine species. The other animals, and every random one, take theirs from a scale between a slow heavy animal and a runner. Horns and coat patterns are drawn from the planet's seed and can sit on a body that has other horns on Earth.
 - A hunter's success is not set directly. It follows from speed, turning, stamina and how soon it is seen, and was only compared with field studies in rough terms.
 - Drinking, the daily rest and hunts run on the view's own clock, a few minutes apart, so there is something to see. Thirst has no effect on the slow simulation.
 - The wave of new grass crosses the simulated country once a year at a steady pace. It is not worked out from the planet's own rain belts.
 - The feet of a running animal stay on the ground no longer than its legs can reach, so a fast stride is a little shorter than the published fit.
 - Up to eight close beetles plant their feet on the rendered triangles. Legs stretch with the foot targets. Contact shadows use a soft footprint. The switch back to the simple walking mesh at 5.5 m from the spawn centre is abrupt and depends on the last instance refresh.
+- Waves on a coast come in trains worked out from a map of the sea floor. The lip of a breaker follows a parabola and every breaker plunges: none spill or surge by the slope of the beach. Spray is drawn where waves break and moves no water. Waves do not bounce back from cliffs.
+- Coral ridges are a regular pattern along the reef edge, 34 m apart. They do not grow, and the waves over them do not follow their channels.
+- The planet and system views do not use the ground view's exposure and tone yet.
 - Vents, deep fish and most reef pieces are placed by the viewer around the eye, not baked, so they differ from the baked sheet.
 - The view from under the water surface is an approximation: Snell's window and the mirror outside it are drawn from the sky picture, not from the scene above.
 - The sea floor map is per baked cell, tens of kilometres wide. A patch takes the kind of its centre cell.
@@ -94,6 +101,9 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - Volcanoes have one vent and do not grow. An erupting one keeps a lava lake but sends out no flows, ash or gas.
 - Dune fields repeat every 3 km and do not move while you watch.
 - The living world has six kinds of tree and three kinds of animal: a light grazer, a heavy grazer and a predator. Shrubs, ferns, reeds, birds, insects and sea life do not live or die.
+- A creature's weight comes from the volume of simple shapes and its top speed from its weight and legs, so both are estimates. Fitness adds up a few rules of thumb. It is a guide for breeding, not a forecast.
+- A creature placed on a planet does not go on evolving there beyond the small drift of traits every animal has.
+- Placed flyers and swimmers feed, breed, age and die one by one in parties over up to 9 km of country, which mirrors the patch. What they eat is a store of food in each 256 m square that grows back, not the fish and insects drawn. The party nearest the eye is drawn close to it, wherever the simulation has it, with at most 14 of its members, and nests are placed where the picture can show them. Their traits do not evolve on a patch: only size is inherited.
 - A year of the living world is 365 days on every planet.
 - Predators come to a tenth to a half of the 0.9% of prey mass measured on Earth (Carbone and Gittleman 2002).
 - Traits change faster than in nature, so that a change shows within a few centuries.

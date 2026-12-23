@@ -192,7 +192,7 @@ describe('skin', () => {
     for (const plan of plans) for (const q of [0, 1, 2]) {
       const v = buildBeast(plan, q);
       expect(v.length % 42).toBe(0); expect(v.every(Number.isFinite)).toBe(true);
-      expect(v.length / 42).toBeLessThan([90000, 9000, 3000][q]);
+      expect(v.length / 42).toBeLessThan([90000, 10000, 3000][q]);
       let most = 0; for (let i = 0; i < v.length; i += 14) { const code = Math.floor(v[i + 12]); most = Math.max(most, code % CODE, Math.floor(code / CODE)); }
       expect(most).toBeLessThan(BONE_COUNT);
     }

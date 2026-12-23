@@ -15,6 +15,7 @@ const paths = {
   desert: 'M2 17q6-9 12-3l8 4M3 20h18M19 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM10 12l-3 5',
   sea: 'M2 9q3-4 7 0t7 0q3-3 6 0M2 15q3-4 7 0t7 0q3-3 6 0',
   grass: 'M12 20Q10 12 3 9q1 7 9 11Zm0 0q3-9 9-10-1 7-9 10ZM12 11l1-7',
+  creature: 'M3 9q3-4 8-3l4 1 2-4 4 3-2 3-2 5v7m-3-6-6-1-2 7M5 11l-1 4 1 6',
   file: 'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4',
   open: 'M3 18V5h6l3 3h8v2M3 19l3-7h16l-3 7z',
   save: 'M4 4h13l3 4v12H4zM8 4v6h7V4M8 20v-6h8v6',

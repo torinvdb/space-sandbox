@@ -41,6 +41,15 @@ Choose a shape for the picture, turn on the grid of thirds, set the lens and exp
 take the picture. It is saved as a PNG at the size of the frame. H hides the bar. Escape or
 Done returns to the panels.
 
+## Creatures
+
+Creatures in the top bar opens the creature maker. Pick an animal to start from, or press
+Random alien. The sliders change one part at a time, and the body is built again on its bones.
+New litter shows young with small changes: pick one to go on from it. Evolve here lets it adapt
+to a planet you have baked. Put on this world lets it live on every patch of that planet.
+
+Creatures are plain files. The `creature` command does the same without a window.
+
 ## Editors
 
 The editor keeps drafts in memory. Return through Continue editing on the Library page or

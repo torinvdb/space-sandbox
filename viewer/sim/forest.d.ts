@@ -3,7 +3,7 @@ export const LOG: number;
 export const STUMP: number;
 export const SAPLING: number;
 export const TREES: { name: string; tall: number; lives: number }[];
-export interface Land { n: number; cellM: number; sizeM: number; height: Float32Array; cover: Uint8Array; moist: Uint8Array; temp: Float32Array; wet: Uint8Array }
+export interface Land { n: number; cellM: number; sizeM: number; height: Float32Array; cover: Uint8Array; moist: Uint8Array; temp: Float32Array; wet: Uint8Array; deep?: Float32Array }
 export interface Plants { place: Float32Array; look: Uint8Array; count: number }
 export interface Log { x: number; y: number; z: number; scale: number; turn: number; kind: number; left: number; tint: number }
 export interface ForestReport { trees: number; logs: number; byKind: number[]; leafArea: number; tallestM: number }

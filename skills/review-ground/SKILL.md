@@ -7,7 +7,7 @@ description: Bake a patch of ground on a baked planet and judge it from numbers,
 
 ## Steps
 
-1. Pick the place. Use `space-sandbox region <planet dir> --biome "<biome>"` for a typical spot, or `--lat` and `--lon` for an exact one. For a kind of country use `--landform "<name>"` (volcano, canyon, glacial valley, fjord, dune field, river plain, delta, ...). For the sea floor use `--seabed "<kind>"`. Biome and seabed names are in the planet's `manifest.json`, and `landformShare` in `metrics.json` lists the landforms it has.
+1. Pick the place. Use `space-sandbox region <planet dir> --biome "<biome>"` for a typical spot, or `--lat` and `--lon` for an exact one. For a kind of country use `--landform "<name>"` (volcano, canyon, glacial valley, fjord, dune field, river plain, delta, ...). For an open shore add `--coast`. For the sea floor use `--seabed "<kind>"`. Biome and seabed names are in the planet's `manifest.json`, and `landformShare` in `metrics.json` lists the landforms it has.
 2. Read the JSON it prints. `setting` is what the globe handed down: height, relief, rain, temperature, biome, and the river's catchment in square kilometres. `numbers` is what was built.
 3. Check the numbers against the brief.
 

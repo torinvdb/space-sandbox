@@ -260,7 +260,7 @@ export function createHerd({ ground, dry, limit, plans, obstacles = () => [], on
         apart(a);
       }
       a.y = ground(a.x, a.z);
-      const gait = (a.gait = gaitAt(a.speed, a.size, { rotary: a.kind !== HEAVY, pronk: a.pronk }));
+      const gait = (a.gait = gaitAt(a.speed, a.size, { rotary: a.kind !== HEAVY, pronk: a.pronk, pairs: Math.max(1, bodies[a.kind].pairs) }));
       a.walk = (a.walk + (a.speed * dt) / gait.stride) % 1;
       // The pose follows what it is doing, each part at its own pace.
       const reach = (key, to, rate) => { a[key] += (to - a[key]) * (frozen ? 1 : Math.min(1, dt * rate)); }, on = (key, to, seconds) => { a[key] = frozen ? to : a[key] + clamp(to - a[key], -dt / seconds, dt / seconds); };

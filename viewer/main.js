@@ -8,6 +8,7 @@ import { createAirTables } from './air-gpu.js';
 import { buildCloudNoise } from './cloud-noise.js';
 import { starColour } from './sim/starlight.js';
 import { MAX_MOONS, MAX_STORMS, SHADER, UNIFORM_FLOATS } from './shader.js';
+import { createSmoothClock } from './sim/smoothclock.js';
 import { createGlobalWeather } from './sim/globalweather.js';
 import { createWeatherTextures } from './weather-gpu.js';
 import { createEra } from './era.js';
@@ -325,7 +326,7 @@ function advanceWeather(most) {
 function moonsNow(sunAngle) {
   const out = new Float32Array(MAX_MOONS * 4);
   state.moons.forEach((m, i) => {
-    const turn = sunAngle + (state.moonTurn ?? m.at + (2 * Math.PI * state.hour) / m.hours), x = Math.sin(turn), z = Math.cos(turn);
+    const turn = sunAngle + (state.moonTurn ?? m.at + (2 * Math.PI * state.moonClock.hour) / m.hours), x = Math.sin(turn), z = Math.cos(turn);
     out.set([m.a * x * Math.cos(m.tilt), m.a * x * Math.sin(m.tilt), m.a * z, m.r], i * 4);
   });
   return out;
@@ -340,6 +341,8 @@ function frame(now) {
   if ($('spin').checked && !params.has('t')) {
     state.time = now / 1000;
     if (state.facts.air) state.hour += passed * Number($('pace').value);
+    // Without air there is no weather to wait for, but the moons still go round.
+    else state.moonHour = (state.moonHour ?? state.hour) + passed * Number($('pace').value);
   }
   if (state.playing) {
     const left = Number($('ago').value) - passed * 8;
@@ -347,6 +350,10 @@ function frame(now) {
     if (left <= 0) { state.playing = false; $('playPast').textContent = 'Play the last 400,000 years'; }
   }
   advanceWeather(params.has('t') ? Infinity : 3);
+  // The weather clock moves in fits and starts on a busy machine. The moons follow it smoothly.
+  const moonHour = state.facts.air ? state.hour : state.moonHour ?? state.hour;
+  state.moonClock ??= createSmoothClock(moonHour);
+  state.moonClock.follow(moonHour, passed, params.has('t') ? 0 : 12);
   // The studio's embedded globe turns slowly on its own until it is dragged.
   if (state.turning && !drag && !state.flight) state.lon += passed * 0.07;
   if (state.flight) flightStep(now);

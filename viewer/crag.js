@@ -133,9 +133,9 @@ export function pickCrags(cells, eye, fwd) {
 }
 
 /** Triangles of a square cut into side by side squares, wound like the coarse mesh. */
-export function gridIndex(side) {
-  const index = new Uint32Array(side * side * 6), row = side + 1;
-  for (let j = 0, k = 0; j < side; j++) for (let i = 0; i < side; i++) {
+export function gridIndex(side, rows = side) {
+  const index = new Uint32Array(side * rows * 6), row = side + 1;
+  for (let j = 0, k = 0; j < rows; j++) for (let i = 0; i < side; i++) {
     const a = j * row + i;
     index[k++] = a; index[k++] = a + 1; index[k++] = a + row; index[k++] = a + 1; index[k++] = a + row + 1; index[k++] = a + row;
   }
