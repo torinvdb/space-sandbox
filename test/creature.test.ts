@@ -47,6 +47,12 @@ describe('creature traits', () => {
       expect(readGenome(JSON.parse(JSON.stringify(child)))).toEqual(child);
     }
   });
+  it('draws only creatures it can read back', () => {
+    for (let seed = 1; seed <= 3000; seed++) {
+      const saved = JSON.parse(JSON.stringify(randomCreature(seed, { wild: (seed % 5) / 4 })));
+      expect(readGenome(saved), `seed ${seed}`).toEqual(saved);
+    }
+  });
   it('evolves toward what the world asks for', () => {
     const world = { gravity: 9.8, tempC: 12, air: 1.2, light: 1, plants: 0.6, trees: 5 };
     for (const seed of [1, 2, 4]) {

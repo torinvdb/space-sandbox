@@ -121,7 +121,8 @@ function settle(g) {
     o.pairs = Math.max(1, o.pairs); if (o.pairs > 1) o.erect = 0; o.arms = Math.min(o.arms, 4 - o.pairs);
     if (o.end === 'fin' || o.end === 'fluke' || o.end === 'ribbon') o.end = 'plain'; if (o.wings === 'fin') o.wings = 'skin';
     // A leg cannot be thicker than the space between it and the next one.
-    o.leg = Math.min(o.leg, under((2.6 * o.length) / Math.max(2, o.pairs))); if (o.pairs > 2) o.length = Math.max(o.length, 0.62 * o.pairs * 0.72);
+    // The body is made long enough for its legs first, so that the thinnest leg always fits.
+    o.length = Math.max(o.length, o.pairs > 2 ? 0.62 * o.pairs * 0.72 : 0.47); o.leg = Math.min(o.leg, under((2.6 * o.length) / Math.max(2, o.pairs)));
   }
   // A mouth that cannot reach the ground cannot drink. A hunter may crouch, so it can do with less.
   if (o.life === 'land') { const reach = o.neck + o.muzzle * 0.9, need = o.diet === 'meat' ? 0.52 : 0.62; if (reach < need) o.neck = clamp(need - o.muzzle * 0.9, ...TRAITS.neck.range); }

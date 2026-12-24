@@ -42,6 +42,8 @@ fn shown(c: vec3f) -> vec4f { return vec4f(agx(c), 1.0); }
   let v = normalize(u.eye.xyz - in.world); var n = normalize(in.nrm + vec3f(0.0, 1e-5, 0.0));
   // With the skeleton showing, the skin is a faint shell that is clearest at its outline.
   if (u.own.y > 0.5) { let rim = pow(1.0 - abs(dot(n, v)), 2.2); return vec4f(vec3f(0.18, 0.62, 0.78) * rim, 0.55 * rim); }
+  // The two faces of a wing's skin lie closer than the depth test can tell apart, so either is lit as the face toward the eye.
+  if (dot(n, v) < -0.1) { n = -n; }
   let eye = in.misc.y > 1.5; var fur = Fur(1.0, 0.5, 0.5, 0.0);
   if (!eye) { fur = furAt(in.rest, hairOf(in.misc.x), in.layer, fw); if (fur.cover < 0.5) { discard; } }
   let lit = sunlit(in.world, n); let light = u.sunCol.rgb * lit; let around = skyAt(n); let ground = 0.22 * u.sunCol.rgb * max(-n.y, 0.0) * 0.6 + around;

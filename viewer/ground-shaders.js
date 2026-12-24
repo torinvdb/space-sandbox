@@ -2283,6 +2283,8 @@ fn coralHue(own: f32) -> vec3f {
     albedo += sheen * (0.35 + 0.65 * id) * mix(vec3f(0.3, 0.42, 0.5), in.col, 0.4) * 0.8;
   } else if (tile == -8.0) { albedo *= 0.84 + 0.2 * vnoise(in.uv * 60.0) + 0.14 * vnoise(in.uv * 17.0 + 5.0); }
   if (hide && in.misc.z < 1.5) {
+    // A wing's skin or a feather is thinner than the depth test can tell its two faces apart, so whichever is drawn is lit as the face toward the eye.
+    if (dot(n, u.eye.xyz - in.world) < -0.1 * distance(u.eye.xyz, in.world)) { n = -n; }
     let own = hideAt(skinOf(albedo), n, vec3f(in.uv, in.own.x), in.misc.x, fur, select(0.0, shellOf(in.down), in.down >= 1.0), max(fw.x, fw.y), 1.0 - u.air.w); albedo = own.albedo; n = own.n;
   }
   if (u.airX.w > 0.0 && !animal(in.misc.x) && tile != -26.0 && in.world.y > loadBilinear(waterTex, mapUv(in.world))) {

@@ -111,8 +111,9 @@ fn finer(p: vec2f, fall: vec2f, top: f32, foot: f32) -> vec3f {
 @fragment fn fs(in: COut) -> @location(0) vec4f {
   let p = in.world.xz; let step1 = m.size / m.cells;
   if (max(abs(p.x), abs(p.y)) < m.hole - step1 * 1.2) { discard; }
-  // The patch draws its own sea right up to its edge, and that sea is clear, so nothing may lie under it.
-  if (u.shore.w > 0.0 && in.world.y < 0.05 && max(abs(p.x), abs(p.y)) < u.region.x * 0.5) { discard; }
+  // The patch draws its own sea, and that sea is clear, so nothing may lie under it. The two overlap by a few metres,
+  // because waves pull the edge of the patch's sea back and forth and would open gaps.
+  if (u.shore.w > 0.0 && in.world.y < 0.05 && max(abs(p.x), abs(p.y)) < u.region.x * 0.5 - 6.0) { discard; }
   let uv = (vec2f(p.x, -p.y) / m.size + 0.5) * (m.cells / (m.cells + 1.0)) + 0.5 / (m.cells + 1.0);
   let toEye = u.eye.xyz - in.world; let dist = length(toEye); let v = toEye / dist;
   let nm = textureSampleLevel(mapNormal, smp, uv, 0.0);
