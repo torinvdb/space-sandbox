@@ -188,9 +188,9 @@ fn hideAt(albedo0: vec3f, n0: vec3f, q: vec3f, uv: vec2f, tile: f32, fur: Fur, l
     n = normalize(n - near * (across * c.to.x + over * c.to.y) * (0.65 - 0.22 * crack));
   } else if (tile < ${((HIDE + HAIR_CARD) / 2).toFixed(4)}) {
     // Thick hide: anatomical crease folds, fine polygonal crack network, and pores.
-    let c = scuteAt(lay * vec2f(58.0, 74.0) + 1.5 * vnoise(lay * 13.0)); let crack = 1.0 - smoothstep(0.02, 0.13, c.next - c.near);
-    let fold = vnoise(vec2f(lay.x * 32.0 + 2.2 * vnoise(lay * 8.0), lay.y * 6.5)); let line = smoothstep(0.34, 0.18, fold);
-    albedo *= (0.9 + 0.2 * vnoise(lay * 6.0)) * (1.0 + near * (0.18 * (c.own - 0.5) - 0.24 * crack - 0.24 * line));
+    let c = scuteAt(lay * vec2f(104.0, 126.0) + 1.5 * vnoise(lay * 13.0)); let crack = 1.0 - smoothstep(0.02, 0.13, c.next - c.near);
+    let fold = vnoise(vec2f(lay.x * 19.0 + 2.6 * vnoise(lay * 7.0), lay.y * 5.0)); let line = smoothstep(0.34, 0.18, fold);
+    albedo *= (0.9 + 0.2 * vnoise(lay * 6.0)) * (1.0 + near * (0.18 * (c.own - 0.5) - 0.2 * crack - 0.12 * line));
     n = normalize(n - near * ((across * c.to.x + over * c.to.y) * 0.22 + across * (fold - 0.5) * 0.36));
   } else if (tile < ${((HAIR_CARD + BARE) / 2).toFixed(4)}) {
     // Combed flowing hair-card locks (mane / tail brush): longitudinal strands aligned strictly to local card UV.
@@ -214,7 +214,7 @@ fn hideAt(albedo0: vec3f, n0: vec3f, q: vec3f, uv: vec2f, tile: f32, fur: Fur, l
     albedo *= 0.9 + 0.2 * vnoise(q.xy * 8.0 + q.z * 5.0);
     n = normalize(n + across * near * ((fur.lock - 0.5) * 0.34 + (fur.strand - 0.5) * 0.22));
   }
-  let dust = smoothstep(0.38, 0.02, q.y) * vnoise(q.xy * 29.0 + q.z * 37.0) * dusty;
+  let dust = select(1.0, 0.0, hair < 0.02 && tile > ${((HAIR_CARD + BARE) / 2).toFixed(4)}) * smoothstep(0.38, 0.02, q.y) * vnoise(q.xy * 29.0 + q.z * 37.0) * dusty;
   return Hide(mix(albedo, vec3f(0.24, 0.19, 0.13), dust * 0.38), n);
 }
 
@@ -245,12 +245,12 @@ fn hideShine(albedo: vec3f, n: vec3f, v: vec3f, sun: vec3f, light: vec3f, sky: v
   let th2 = dot(t2, half);
   let primary = pow(sqrt(max(1.0 - th1 * th1, 0.0)), 85.0);
   let secondary = pow(sqrt(max(1.0 - th2 * th2, 0.0)), 24.0);
-  let sheenAmt = select(0.32 * (1.0 - 0.35 * hair), 0.38, isCard) * (1.0 + 1.8 * wet);
-  let spec = (vec3f(0.18) * primary + (albedo * 0.85 + 0.02) * secondary * 0.55) * ndl * light * sheenAmt;
+  let sheenAmt = select(0.24 * (1.0 - 0.35 * hair), 0.2, isCard) * (1.0 + 1.8 * wet);
+  let spec = ((vec3f(0.03) + albedo * 0.3) * primary + (albedo * 0.85 + 0.02) * secondary * 0.55) * ndl * light * sheenAmt;
   // Soft velvet rim & warm subsurface backscatter through ear margins, mane locks, and fur outline.
   let back = pow(max(dot(-v, sun), 0.0), 3.5);
   let sss = albedo * wrap * light * 0.22 * (0.4 + 0.6 * shade);
-  let rim = (albedo * 0.78 + 0.02) * edge * shade * (sky * 0.75 + light * (0.22 + 1.15 * back));
+  let rim = (albedo * 0.62 + 0.006) * edge * shade * (sky * 0.75 + light * (0.22 + 1.15 * back));
   return spec + sss + rim;
 }
 

@@ -99,6 +99,9 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
     const r = manual ? canvas : canvas.getBoundingClientRect();
     h.dpr = manual ? 1 : Math.min(2, devicePixelRatio || 1) * (mini ? 0.9 : 1);
     h.W = Math.max(1, Math.round(r.width * h.dpr)); h.H = Math.max(1, Math.round(r.height * h.dpr));
+    // The panels cover this much of the sides. The table stands in the middle of what is left.
+    const side = (name) => (mini || manual ? 0 : (parseFloat(getComputedStyle(canvas).getPropertyValue(name)) || 0) * h.dpr);
+    h.left = side('--left'); h.right = side('--right');
     canvas.width = layer.width = h.W; canvas.height = layer.height = h.H;
     // Scanline pattern for the hologram layer.
     const p = document.createElement('canvas'); p.width = 1; p.height = Math.max(3, Math.round(3 * h.dpr));
@@ -106,6 +109,8 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
     h.stripes = lctx.createPattern(p, 'repeat');
   }
   const ro = new ResizeObserver(resize); if (!manual) ro.observe(canvas);
+  // Hiding the panels leaves the canvas as it is, so listen for that as well.
+  if (!manual && !mini) addEventListener('resize', function moved() { if (canvas.isConnected) resize(); else removeEventListener('resize', moved); });
   const io = new IntersectionObserver((e) => { h.visible = e[0].isIntersecting; }); if (!manual) io.observe(canvas);
   resize();
 
@@ -116,7 +121,7 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
     const fov = 0.62;
     F = h.H / (2 * Math.tan(fov / 2));
     // Fit the table's width, and the hologram's height above it.
-    const fit = Math.max((1.04 * F) / (h.W * 0.5), ((sys ? 0.55 : 0.95) * F) / (h.H * 0.5), 1.5);
+    const fit = Math.max((1.04 * F) / ((h.W - h.left - h.right) * 0.5), ((sys ? 0.55 : 0.95) * F) / (h.H * 0.5), 1.5);
     const dist = fit * h.zoom;
     const ty = sys ? 0.08 : 0.5;
     const cp = Math.cos(h.pitch), sp = Math.sin(h.pitch), cy = Math.cos(h.yaw), sy = Math.sin(h.yaw);
@@ -125,7 +130,7 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
     rx = cy; rz = -sy; // right = forward x up, flattened
     ux = -sp * sy * 1; uy = cp; uz = -sp * cy;
     // Aim at the target height, slightly below the middle of the screen.
-    CX = h.W / 2; CY = h.H * (sys ? 0.54 : 0.5);
+    CX = (h.W + h.left - h.right) / 2; CY = h.H * (sys ? 0.54 : 0.5);
   }
   const P = [0, 0, 0];
   /** Screen x, y and depth of a world point, into P. Returns false behind the eye. */
@@ -197,16 +202,6 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
     for (let i = 0; i < 6; i++) { ctx.beginPath(); ring(ctx, 1.1, 0, turn + (i * TAU) / 6, turn + (i * TAU) / 6 + 0.42, 24); ctx.stroke(); }
     ctx.lineWidth = s; ctx.strokeStyle = rgba(CYAN, 0.25);
     ctx.setLineDash([3 * s, 6 * s]); ctx.beginPath(); ring(ctx, 1.16, 0, -turn * 0.6, TAU - turn * 0.6, 160); ctx.stroke(); ctx.setLineDash([]);
-    // Bearing numbers.
-    if (!mini) {
-      ctx.fillStyle = rgba(CYAN, 0.55); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      for (let i = 0; i < 12; i++) {
-        const a = (i / 12) * TAU;
-        if (!proj(Math.cos(a) * 1.25, 0, Math.sin(a) * 1.25)) continue;
-        ctx.font = `${Math.max(8, Math.min(13, px(0.05, P[2]))).toFixed(1)}px ui-monospace, Menlo, Consolas, monospace`;
-        ctx.fillText(String(i * 30).padStart(3, '0'), P[0], P[1]);
-      }
-    }
     // Radar sweep.
     if (!reduced) {
       const a0 = (t * 0.0006) % TAU;
@@ -384,30 +379,6 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
     }
     c.restore();
     sparkle(dt, Y - R, 0.9);
-    if (!mini && sc.info?.labels) h.after = () => callouts(sc.info.labels, Y, R);
-  }
-
-  /** Callouts with leader lines from the hologram's edge. */
-  function callouts(labels, Y, R) {
-    if (h.W < 640 * h.dpr || !proj(0, Y, 0)) return;
-    const [cx, cy, d] = P, pr = px(R, d), s = h.dpr;
-    ctx.save();
-    ctx.font = `${Math.round(12 * s)}px ui-monospace, Menlo, Consolas, monospace`;
-    ctx.textBaseline = 'middle';
-    labels.forEach((l, i) => {
-      const right = i % 2 === 0, row = Math.floor(i / 2);
-      const ang = right ? -0.75 + row * 0.62 : Math.PI + 0.75 - row * 0.62;
-      const ax = cx + Math.cos(ang) * pr * 1.04, ay = cy + Math.sin(ang) * pr * 1.04;
-      const bx = cx + (right ? 1 : -1) * pr * 1.32, by = ay + (row === 0 ? -14 * s : 0);
-      const tx = bx + (right ? 10 : -10) * s;
-      ctx.strokeStyle = rgba(CYAN, 0.6); ctx.lineWidth = s;
-      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.lineTo(tx + (right ? 1 : -1) * ctx.measureText(l[1]).width * 1.05, by); ctx.stroke();
-      ctx.fillStyle = rgba(CYAN, 1); ctx.beginPath(); ctx.arc(ax, ay, 2.5 * s, 0, TAU); ctx.fill();
-      ctx.textAlign = right ? 'left' : 'right';
-      ctx.fillStyle = rgba(AMBER, 0.85); ctx.fillText(l[0].toUpperCase(), tx, by - 9 * s);
-      ctx.fillStyle = 'rgba(210,252,255,0.95)'; ctx.fillText(l[1], tx, by + 8 * s);
-    });
-    ctx.restore();
   }
 
   // System ------------------------------------------------------------------------------------
@@ -562,22 +533,22 @@ export function createHolo(canvas, { mini = false, interactive = !mini, manual =
     for (const { p, sx, sy, pr, on, hov } of labels) {
       const lx = sx + pr + 12 * s, ly = sy - pr - 10 * s;
       ctx.strokeStyle = rgba(on ? AMBER : CYAN, on ? 0.9 : 0.45); ctx.lineWidth = s;
-      ctx.beginPath(); ctx.moveTo(sx + pr * 0.7, sy - pr * 0.7); ctx.lineTo(lx - 4 * s, ly); ctx.lineTo(lx + (on || hov ? 70 : 18) * s, ly); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(sx + pr * 0.7, sy - pr * 0.7); ctx.lineTo(lx - 4 * s, ly); ctx.lineTo(lx + (hov ? 70 : 18) * s, ly); ctx.stroke();
       ctx.font = mono(12); ctx.textAlign = 'left';
       ctx.fillStyle = on ? rgba(AMBER, 1) : 'rgba(210,252,255,0.9)';
       ctx.fillText(p.id.toUpperCase(), lx, ly - 8 * s);
-      if ((on || hov) && lx + 180 * s < h.W) {
+      if (hov && lx + 180 * s < h.W) {
         ctx.font = mono(12); ctx.fillStyle = rgba(CYAN, 0.85);
-        ctx.fillText(`${p.kind === 'rocky' ? 'ROCKY' : p.kind === 'gas giant' ? 'GAS GIANT' : 'ICE GIANT'}  ${p.orbit.a.toFixed(2)} AU`, lx, ly + 9 * s);
-        ctx.fillText(`${p.massEarth < 10 ? p.massEarth.toFixed(2) : Math.round(p.massEarth)} EARTHS  ${Math.round(p.surfaceK - 273.15)} °C`, lx, ly + 22 * s);
+        ctx.fillText(`${p.kind === 'rocky' ? 'Rocky' : p.kind === 'gas giant' ? 'Gas giant' : 'Ice giant'}  ${p.orbit.a.toFixed(2)} AU`, lx, ly + 9 * s);
+        ctx.fillText(`${p.massEarth < 10 ? p.massEarth.toFixed(2) : Math.round(p.massEarth)} Earths  ${Math.round(p.surfaceK - 273.15)} °C`, lx, ly + 22 * s);
       }
     }
     // Zone labels on the near side of the plane.
     ctx.font = mono(12); ctx.textAlign = 'center';
     const near = Math.atan2(ez, ex);
     const tag = (r, text, col) => { if (proj(Math.cos(near) * r, Y, Math.sin(near) * r)) { ctx.fillStyle = col; ctx.fillText(text, P[0], P[1] + 12 * s); } };
-    tag(scale((sys.zones.habitableInner + sys.zones.habitableOuter) / 2), 'HABITABLE ZONE', 'rgba(90,255,170,0.85)');
-    tag(scale(sys.zones.frostLine), `FROST LINE ${sys.zones.frostLine.toFixed(1)} AU`, rgba(AMBER, 0.85));
+    tag(scale((sys.zones.habitableInner + sys.zones.habitableOuter) / 2), 'Habitable zone', 'rgba(90,255,170,0.85)');
+    tag(scale(sys.zones.frostLine), 'Frost line', rgba(AMBER, 0.85));
     ctx.restore();
   }
 

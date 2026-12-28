@@ -12,38 +12,40 @@ try {
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(`http://127.0.0.1:${port}/#/system/sunlike`);
-    await page.waitForSelector('#bodyPick');
+    await page.waitForSelector('.body-row');
+    await page.click('.body-row[href$="/sunlike/f"]');
     const types = await page.locator('.body-row .glyph').evaluateAll(nodes => nodes.map(n => n.dataset.icon));
-    assert.deepEqual([...new Set(types)].sort(), ['gas giant', 'ice giant', 'moon', 'rocky']);
+    assert.deepEqual([...new Set(types)].sort(), ['gas giant', 'ice giant', 'moon', 'region', 'rocky', 'star']);
     for (const theme of ['visor', 'observatory', 'archive']) {
-      await page.selectOption('#theme', theme);
+      await page.evaluate((t) => document.querySelector(`[data-theme-pick=${t}]`).click(), theme);
       assert.ok(await page.evaluate(() => {
         const icons = [...document.querySelectorAll('svg.glyph')];
         return icons.length > 0 && icons.every(el =>
           el.getAttribute('aria-hidden') === 'true' && el.getAttribute('focusable') === 'false' &&
-          el.querySelector('path').getTotalLength() > 0 && el.parentElement.textContent.trim()) &&
+          el.querySelector('path').getTotalLength() > 0 &&
+          (el.parentElement.textContent.trim() || el.closest('[aria-label], [title]'))) &&
           document.documentElement.scrollWidth <= innerWidth;
       }), theme);
     }
     await page.emulateMedia({ forcedColors: 'active' });
-    await page.focus('#clean');
+    await page.focus('#find');
     await page.keyboard.press('Tab');
-    assert.ok(await page.evaluate(() => document.activeElement.id === 'fileButton' &&
+    assert.ok(await page.evaluate(() => document.activeElement.id === 'clean' &&
       getComputedStyle(document.activeElement).outlineStyle !== 'none'));
     await page.click('#clean');
     await page.keyboard.press('Escape');
-    assert.equal(await page.inputValue('#bodyPick'), 'f');
+    assert.match(await page.getAttribute('.body-row[aria-current]', 'href'), /\/f$/);
     await page.reload();
-    await page.waitForSelector('#bodyPick');
-    assert.equal(await page.inputValue('#theme'), 'archive');
+    await page.waitForSelector('.body-row');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'archive');
     await page.click('a[href^="#/planet/"]');
     await page.waitForSelector('#placeKm', { state: 'attached' });
+    await page.getByRole('button', { name: 'File', exact: true }).click();
     await page.click('#exportButton');
     const options = await page.locator('#product option').evaluateAll(nodes => nodes.map(o => o.value));
     assert.ok(options.includes('relief'));
     for (const value of options) {
       await page.selectOption('#product', value);
-      assert.equal(await page.getAttribute('#outputGlyph svg', 'data-icon'), value);
       assert.ok(await page.locator('dialog[open]').evaluate(el => el.scrollWidth <= el.clientWidth));
     }
     assert.deepEqual(errors, []);

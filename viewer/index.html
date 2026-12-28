@@ -3,51 +3,43 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>space-sandbox</title>
-<style>
-  html, body { margin: 0; height: 100%; background: #05060a; color: #dfe4ee; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
-  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
-  canvas:active { cursor: grabbing; }
-  #panel { position: fixed; top: 12px; left: 12px; width: 230px; padding: 12px 14px; background: rgba(12, 15, 24, 0.78); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; backdrop-filter: blur(6px); }
-  #panel h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
-  label { display: block; margin: 8px 0 2px; font-size: 12px; color: #aab3c5; }
-  input[type=range], select { width: 100%; }
-  a { color: #9fc0ff; }
-  #facts { margin: 8px 0; font: 11px/1.5 ui-monospace, monospace; color: #aab3c5; white-space: pre-wrap; }
-  #note { position: fixed; bottom: 12px; left: 12px; font-size: 12px; color: #8b94a8; }
-  #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.5s; }
-  #error { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: 40px; text-align: center; font-size: 16px; }
-</style>
+<title>Planet, Space Sandbox</title>
+<link rel="icon" href="mark.svg">
 <link rel="stylesheet" href="hud.css">
 </head>
 <body>
 <canvas id="view"></canvas>
 <div id="labels"></div>
 <div id="panel">
-  <h1><a class="studio-link" href="./" title="Back to the studio">Studio</a> / Planet</h1>
-  <div class="row"><a class="studio-link" id="holoLink" href="./" title="The same planet on the holo table">Switch to holo view</a></div>
+  <h1><a class="studio-link" href="./">Studio</a> / Planet</h1>
+  <div class="links"><a class="studio-link" id="holoLink" href="./">Holo view</a><a id="back" href="system.html">Star system</a></div>
   <script>document.getElementById('holoLink').addEventListener('click', (e) => { const v = new URLSearchParams(location.search).get('planet'); if (v) { e.currentTarget.href = './#/planet/' + v; localStorage.setItem('view', 'holo'); } });</script>
-  <label for="planet">Planet</label><select id="planet"></select>
-  <label for="sun">Sun direction</label><input id="sun" type="range" min="-180" max="180" step="any" value="-40">
-  <label for="season">Sun height</label><input id="season" type="range" min="-60" max="60" step="any" value="18">
-  <label for="air">Air density</label><input id="air" type="range" min="1" max="400" value="100">
-  <label for="airHeight">Air height (10 is true scale)</label><input id="airHeight" type="range" min="10" max="150" step="any" value="80">
-  <label for="clouds">Clouds and storms</label><input id="clouds" type="range" min="0" max="100" value="45">
-  <label for="relief">Relief shading</label><input id="relief" type="range" min="0" max="60" value="22">
-  <label for="detail">Detail</label><select id="detail"><option value="full">Full</option><option value="balanced">Balanced</option><option value="fast">Fast</option></select>
-  <label for="exposure">Exposure</label><input id="exposure" type="range" min="20" max="300" value="100">
-  <label for="aurora">Aurora</label><input id="aurora" type="range" min="0" max="100" value="50">
-  <label for="pace">Weather speed, hours a second</label><input id="pace" type="range" min="0" max="12" step="0.5" value="1.5">
-  <label><input id="spin" type="checkbox" checked> Weather moves</label>
+  <select id="planet" aria-label="Planet"></select>
   <pre id="facts" aria-live="off"></pre>
-  <div id="past" hidden>
-    <label for="ago">Ice ages: <output id="agoText">today</output></label><input id="ago" type="range" min="0" max="400" step="0.1" value="0">
-    <button id="playPast" type="button">Play the last 400,000 years</button>
+  <details open><summary>Sun and air</summary>
+    <label for="sun">Sun direction</label><input id="sun" type="range" min="-180" max="180" step="any" value="-40">
+    <label for="season">Sun height</label><input id="season" type="range" min="-60" max="60" step="any" value="18">
+    <label for="air">Air density</label><input id="air" type="range" min="1" max="400" value="100">
+    <label for="airHeight" title="10 is true scale">Air height</label><input id="airHeight" type="range" min="10" max="150" step="any" value="80">
+  </details>
+  <details><summary>Weather</summary>
+    <label><input id="spin" type="checkbox" checked> Moving</label>
+    <label for="clouds">Clouds</label><input id="clouds" type="range" min="0" max="100" value="45">
+    <label for="pace">Hours a second</label><input id="pace" type="range" min="0" max="12" step="0.5" value="1.5">
+    <label for="aurora">Aurora</label><input id="aurora" type="range" min="0" max="100" value="50">
+  </details>
+  <details id="past" hidden><summary>Ice ages</summary>
+    <label for="ago">Time <output id="agoText">today</output></label><input id="ago" type="range" min="0" max="400" step="0.1" value="0">
+    <div class="row"><button id="playPast" type="button">Play 400,000 years</button></div>
     <pre id="pastFacts" aria-live="off"></pre>
-  </div>
-  <label><a id="back" href="system.html">Back to the star system</a></label>
+  </details>
+  <details><summary>Picture</summary>
+    <label for="detail">Detail</label><select id="detail"><option value="full">Full</option><option value="balanced">Balanced</option><option value="fast">Fast</option></select>
+    <label for="exposure">Exposure</label><input id="exposure" type="range" min="20" max="300" value="100">
+    <label for="relief">Relief</label><input id="relief" type="range" min="0" max="60" value="22">
+  </details>
+  <details><summary>Controls</summary><p id="note">Drag to turn, scroll to zoom, right drag to move the sun. Double-click a spot for its facts.</p></details>
 </div>
-<div id="note">Drag to turn. Scroll to zoom. Right drag to move the sun. Double-click for the facts of a spot.</div>
 <div id="fade"></div>
 <div id="error"></div>
 <script type="module" src="main.js"></script>

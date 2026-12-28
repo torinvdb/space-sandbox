@@ -1,21 +1,26 @@
 // The parts laid on over the skin of an animal: tail, ears, eyes, teeth, claws, horns, wings, fins,
 // crests and feelers. Each is fixed to one bone, or to the bones of the skin it grows from.
 import { ball, VERTEX_FLOATS } from './flora.js';
-import { eyesOf, feetOf, headOf, hornLines } from './flesh.js';
+import { eyesOf, feetOf, headOf, hornLines, toesOf, topOf } from './flesh.js';
 import { clamp, coverOf, mix, mul } from './hide.js';
 import { BARE, BONES, CODE, FEATHERED, FURRED, HAIR_CARD, HIDE, LEG_BONES, WING_BONES, WINGS } from './sim/gait.js';
 
 const B = Object.fromEntries(BONES.map((name, i) => [name, i]));
 const unit = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const mixed = (a, b, t) => a + (b - a) * t;
 const code = (a, b = a, share = 0) => a + CODE * b + Math.min(0.5, share);
 const coated = (hair) => BARE + (FURRED - BARE) * clamp(hair);
 
 /** The way each kind of ear points and opens on the right side of the head, its half width and how sharp its tip is, at rest. */
 function earSet(plan) {
-  if (plan.hunter) return plan.style === 'ambush' ? { way: [-0.12, 1, 0.42], open: [0.8, 0, 0.6], broad: 0.5, point: 5, bow: 0.06 } : { way: [-0.1, 1, 0.3], open: [0.85, 0, 0.5], broad: 0.34, point: 2.2, bow: 0.04 };
-  if (plan.girth > 0.25) return { way: plan.horns === 'wide' ? [-0.35, -0.38, 1] : [-0.5, -0.1, 1], open: [0.75, -0.35, 0.3], broad: 0.27, point: 3, bow: -0.1 };
-  return { way: plan.horns === 'curved' || plan.horns === 'spikes' ? [-0.42, 0.42, 1] : [-0.4, 0.55, 1], open: [0.8, 0.1, 0.5], broad: 0.24, point: 2.4, bow: 0.05 };
+  const head = headOf(plan);
+  if (head === 'feline') return { way: [-0.2, 1, 0.5], open: [0.86, 0, 0.5], broad: 0.56, point: 5, bow: 0.08, wide: 1 };
+  if (head === 'canine') return { way: [-0.12, 1, 0.24], open: [0.9, 0, 0.42], broad: 0.47, point: 1.5, bow: 0.05, wide: 1 };
+  if (head === 'horse' || head === 'rhinoceros') return { way: [-0.05, 1, 0.24], open: [0.72, 0, 0.7], broad: head === 'horse' ? 0.25 : 0.31, point: 2.4, bow: 0.12 };
+  if (head === 'ox') return { way: plan.horns === 'wide' ? [-0.6, -0.6, 1] : [-0.75, -0.5, 1], open: [0.75, -0.35, 0.3], broad: 0.29, point: 3, bow: -0.1 };
+  if (head === 'giraffe') return { way: [-0.5, 0.42, 1], open: [0.8, 0.1, 0.5], broad: 0.25, point: 2, bow: 0.05 };
+  return { way: plan.horns === 'curved' || plan.horns === 'spikes' ? [-0.42, 0.42, 1] : plan.horns === 'branched' ? [-0.6, 0.12, 1] : [-0.42, 0.5, 1], open: [0.8, 0.1, 0.5], broad: 0.24, point: 2, bow: 0.05 };
 }
 /** Moves out sideways from a point in the middle of the head to just under the skin. */
 function onSkin(skin, p, side) { let z = 0; while (z < 0.4 && skin.distance(p[0], p[1], z * side) < -0.006) z += 0.003; return [p[0], p[1], z * side]; }
@@ -34,14 +39,14 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
   const tube = (bone, path, sides, col, cover = BARE) => { const first = m.v.length; m.tube(path, sides, plan.coat, cover, typeof bone === 'function' ? bone : () => code(bone), 1, typeof col === 'function' ? col : () => col); place(first); };
   /** The two bones the skin nearest a point follows. */
   const bind = (p) => { let best = 0, d = Infinity; skin.points.forEach((o, i) => { const e = (o[0] - p[0]) ** 2 + (o[1] - p[1]) ** 2 + (o[2] - p[2]) ** 2; if (e < d) { d = e; best = i; } }); const [[a, wa], [b, wb] = [a, 0]] = held[best]; return code(a, b, wb / (wa + wb)); };
-  /** A thin sheet with two faces through rows of {p, code, col, n?, uv?}. Optional o.n overrides flat card normals with smooth volume-transferred normals; optional o.uv preserves local hair-card UVs. */
+  /** A thin sheet with two faces through rows of {p, code, col, n?, uv?}. Optional o.n overrides flat card normals with smooth volume-transferred normals; optional o.uv preserves local hair-card UVs. A card with both needs one face only. */
   const sheet = (rows, thick, cover, shade = 1) => {
     const first = m.v.length, hasUv = Boolean(rows[0]?.[0]?.uv), n = rows.map((row, i) => row.map((_, j) => {
       const u = rows[Math.min(i + 1, rows.length - 1)][j].p.map((v, a) => v - rows[Math.max(i - 1, 0)][j].p[a]), v = row[Math.min(j + 1, row.length - 1)].p.map((w, a) => w - row[Math.max(j - 1, 0)].p[a]); return unit(cross(u, v));
     }));
     // Where a sheet runs out to a point it has no slope of its own there, so it takes its neighbour's.
     n.forEach((row, i) => row.forEach((w, j) => { if (Math.hypot(...w) < 0.5) row[j] = [n[i - 1]?.[j], n[i + 1]?.[j], row[j - 1], row[j + 1]].find((o) => o && Math.hypot(...o) > 0.5) ?? [0, 1, 0]; }));
-    for (const side of [1, -1]) for (let i = 0; i + 1 < rows.length; i++) for (let j = 0; j + 1 < rows[i].length; j++) for (const [a, b] of [[i, j], [i, j + 1], [i + 1, j], [i, j + 1], [i + 1, j + 1], [i + 1, j]]) {
+    for (const side of rows[0][0].n && hasUv ? [1] : [1, -1]) for (let i = 0; i + 1 < rows.length; i++) for (let j = 0; j + 1 < rows[i].length; j++) for (const [a, b] of [[i, j], [i, j + 1], [i + 1, j], [i, j + 1], [i + 1, j + 1], [i + 1, j]]) {
       const o = rows[a][b], w = n[a][b];
       const nrm = o.n ? unit([o.n[0] * 0.78 + w[0] * side * 0.22, o.n[1] * 0.78 + w[1] * side * 0.22, o.n[2] * 0.78 + w[2] * side * 0.22]) : w.map((v) => v * side);
       const u0 = o.uv ? o.uv[0] : o.p[0], v0 = o.uv ? o.uv[1] : o.p[1];
@@ -52,17 +57,17 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
 
   /** The tail as one smooth tapered tube along a curve, plus flowing HAIR_CARD brush/tuft locks at the tip. */
   function tail() {
-    const root = [s.dock[0] + 0.1, s.dock[1] - 0.015], joints = [root, s.dock, ...s.tail].map((p) => [p[0], p[1], 0]), end = plan.marks === 'mane' || !hunter || cat ? dark : mul(plan.coat, 0.45), chain = [B.pelvis, B.dock, B.tail, B.tuft];
+    const root = [s.dock[0] + 0.1, s.dock[1] + 0.03], joints = [root, s.dock, ...s.tail].map((p) => [p[0], p[1], 0]), end = plan.marks === 'mane' || !hunter || cat ? dark : mul(plan.coat, 0.45), chain = [B.pelvis, B.dock, B.tail, B.tuft];
     const dog = hunter && !cat && furry, thick = cat ? 0.025 : dog ? 0.036 : heavy ? 0.019 : 0.024, steps = [32, 12, 5][q], last = joints.length - 1, tailed = [], ruled = [];
     const tuft = plan.tailEnd === 'tuft' || heavy;
     // Smooth organic taper: dogs have a fuller plumed brush tapering cleanly to a point, cats a sleek curved whip, oxen a thin shaft with a silky tassel.
     const wide = (u) => (dog ? (1.1 + 0.72 * Math.sin(Math.PI * clamp(u * 0.92))) * (1 - u ** 2.6) : tuft ? (1.28 - 0.78 * u) * (1 - 0.65 * u ** 4) : cat ? (1.35 - 0.5 * u) * (1 - 0.6 * u ** 3) : 1.45 * (1 - 0.75 * u ** 1.4)) * Math.min(1, (hunter || heavy ? 7 : 2.6) * (1 - u) + 0.04);
-    for (let i = 0; i <= steps; i++) { const u = i / steps, f = Math.min(last - 0.001, u * last), j = Math.floor(f); tailed.push({ p: bow(joints, j, f - j), r: Math.max(0.003, thick * wide(u) + (u < 0.28 ? (0.28 - u) * 0.095 : 0)) }); ruled.push(u * last); }
+    for (let i = 0; i <= steps; i++) { const u = i / steps, f = Math.min(last - 0.001, u * last), j = Math.floor(f); tailed.push({ p: bow(joints, j, f - j), r: Math.max(0.003, thick * wide(u) + (u < 0.28 ? (0.28 - u) * 0.05 : 0)) }); ruled.push(u * last); }
     const along = (p) => { let best = 0, d = Infinity; tailed.forEach(({ p: c }, i) => { const e = (c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2; if (e < d) { d = e; best = i; } }); return ruled[best]; };
     const follow = (p) => { const f = along(p), n = Math.min(3, Math.floor(f)), w = f - n; return w < 0.3 && n > 0 ? code(chain[n], chain[n - 1], 0.5 - w / 0.6) : w > 0.7 && n < 3 ? code(chain[n], chain[n + 1], (w - 0.7) / 0.6) : code(chain[n]); };
     const start = m.v.length;
     // Short nap on thin whip tails prevents ringed-caterpillar shell slicing; bushy tails keep soft fur on the base plus flowing cards.
-    m.tube(tailed, [14, 7, 4][q], plan.coat, coverOf(plan, dog ? 0.5 : 0.14), follow, 0.92, (p, u) => mix(plan.coat, !hunter && !heavy && p[0] > s.dock[0] - 0.02 ? coat.under : end, clamp((u - (dog ? 0.65 : 0.78)) * 6)));
+    m.tube(tailed, [14, 7, 4][q], plan.coat, coverOf(plan, dog ? 0.5 : 0.14), follow, 0.92, (p, u) => mix(cat && (plan.marks === 'spots' || plan.marks === 'rosettes') ? mix(plan.coat, dark, clamp((Math.sin(u * 62 + 2.2 * Math.sin(Math.atan2(p[2], 0.004) * 1.5) * (1 - u)) - 0.25 + 0.5 * u) * 4)) : plan.coat, !hunter && !heavy && p[0] > s.dock[0] - 0.02 ? coat.under : end, clamp((u - (dog ? 0.65 : 0.78)) * 6)));
     place(start);
     // Flowing tapered hair-card brush for lions, oxen, and bushy wolf tails (no blocky shell extrusion).
     if (q < 2 && (tuft || dog)) {
@@ -91,7 +96,7 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
     const kind = plan.swim ? (plan.swim === 'fluke' ? 'fluke' : plan.tailEnd === 'ribbon' ? 'none' : 'fin') : plan.tailEnd, [, b, c] = s.tail, w = plan.tailWide ?? 0.3, rows = [], follow = code(B.tuft), n = [9, 5, 3][q];
     if (kind === 'fluke' || kind === 'fin') {
       // Two swept lobes, thick at the leading edge, with a notch between them.
-      const flat = kind === 'fluke', x0 = b[0] + (c[0] - b[0]) * 0.3, col = plan.marks === 'back' ? dark : plan.coat;
+      const flat = kind === 'fluke', x0 = b[0] + w * 0.1, col = plan.marks === 'back' ? dark : plan.coat;
       for (let i = -n; i <= n; i++) { const u = i / n, v = Math.abs(u), row = []; for (let j = 0; j <= 4; j++) { const t = j / 4, chord = w * (0.4 * (1 - v) ** 0.7 + 0.03) * (v < 0.12 ? 0.8 + v * 1.6 : 1), x = x0 - w * 0.62 * v ** 1.25 - chord * t + 0.02, off = u * w * (flat ? 0.62 : u < 0 ? 0.52 : 0.66); row.push({ p: flat ? [x, c[1], off] : [x, c[1] + off, 0], code: follow, col: mix(col, dark, 0.3 * t), thin: 0.15 + Math.sin(Math.PI * Math.min(1, t * 0.9 + 0.12)) * (1.1 - v) }); } rows.push(row); }
       sheet(rows, 0.011, coverOf(plan, 0)); return;
     }
@@ -106,14 +111,14 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
     let open = [set.open[0], set.open[1], set.open[2] * side]; const over = open[0] * way[0] + open[1] * way[1] + open[2] * way[2]; open = unit(open.map((v, i) => v - over * way[i]));
     const across = [way[1] * open[2] - way[2] * open[1], way[2] * open[0] - way[0] * open[2], way[0] * open[1] - way[1] * open[0]], rows = [18, 6][q], turns = [14, 5][q], bone = code(side < 0 ? B.earLeft : B.earRight), leaf = [];
     for (let i = 0; i <= rows; i++) {
-      const u = i / rows, half = set.broad * L * (0.42 + 0.58 * Math.sin(Math.PI * Math.min(1, 0.12 + u * 0.95)) ** 0.8) * Math.sqrt(Math.max(0, 1 - u ** set.point)), span = 2.75 - 1.75 * clamp(u * 1.5), R = half / Math.max(0.5, Math.sin(Math.min(span, Math.PI / 2))), thin = Math.min(R * 0.45, L * (0.05 - 0.028 * u)), ring = [];
+      const u = i / rows, half = set.broad * L * (0.42 + 0.58 * Math.sin(Math.PI * Math.min(1, 0.12 + u * 0.95)) ** 0.8) * Math.sqrt(Math.max(0, 1 - u ** set.point)), span = set.wide ? 2.3 - 1.45 * clamp(u * 2.4) : 2.75 - 1.75 * clamp(u * 1.5), R = half / Math.max(0.5, Math.sin(Math.min(span, Math.PI / 2))), thin = Math.min(R * 0.45, L * (0.05 - 0.028 * u)), ring = [];
       const put = (r, a, v) => { const o = R * 0.35 - r * Math.cos(a), w = r * Math.sin(a), up = (u - 0.1) * L - 0.05 * L * Math.abs(v) * u; ring.push({ p: from.map((c, n) => c + way[n] * up + open[n] * (o + set.bow * L * u * u) + across[n] * w), inner: r < R }); };
       for (let j = 0; j <= turns; j++) { const v = (j / turns) * 2 - 1; put(R, v * span, v); }
       for (let j = turns; j >= 0; j--) { const v = (j / turns) * 2 - 1; put(R - thin, v * span * 0.96, v); }
       ring.push(ring[0]); leaf.push(ring);
     }
     // Each point takes the mean slope of the faces round it, except across the thin edge between outside and lining.
-    const lining = mix(coat.under, [0.3, 0.16, 0.13], 0.45), first = m.v.length, faces = [];
+    const lining = mix(coat.under, mul([0.3, 0.16, 0.13], 0.25 + 0.75 * clamp(coat.under[0] * 4)), 0.45), first = m.v.length, faces = [];
     for (const ring of leaf) for (const o of ring) o.n = [0, 0, 0];
     for (let i = 0; i < rows; i++) for (let j = 0; j + 1 < leaf[i].length; j++) {
       const c = [leaf[i][j], leaf[i][j + 1], leaf[i + 1][j], leaf[i + 1][j + 1]], e = c[1].p.map((v, n) => v - c[0].p[n] + c[3].p[n] - c[2].p[n]), f = c[2].p.map((v, n) => v - c[0].p[n] + c[3].p[n] - c[1].p[n]);
@@ -154,14 +159,14 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
     }
     // Sculpted upper and lower fleshy eyelids tightly framing the eye opening so it looks deeply set and intense.
     if (q === 0 && !e.stalk) {
-      const lidCol = mix(coat.colour(e.at, 0), [0.025, 0.02, 0.018], 0.45), rimCol = [0.016, 0.012, 0.01];
+      const lidCol = mix(coat.colour(e.at, 0), [0.025, 0.02, 0.018], 0.16), rimCol = [0.016, 0.012, 0.01];
       const lid = (isUpper) => {
         const segs = 16, rows = [];
         for (let i = 0; i <= segs; i++) {
           const t = (i / segs) * 2 - 1, arch = Math.sqrt(Math.max(0, 1 - t * t));
           // Hooded upper lid shades the top of the iris; lower lid cups tightly beneath.
           const openY = isUpper ? 0.24 + 0.34 * arch : -0.34 - 0.24 * arch;
-          const outerY = isUpper ? openY + 0.56 * (0.45 + 0.55 * arch) : openY - 0.44 * (0.45 + 0.55 * arch);
+          const outerY = isUpper ? openY + 0.36 * (0.45 + 0.55 * arch) : openY - 0.3 * (0.45 + 0.55 * arch);
           const row = [];
           for (let j = 0; j <= 2; j++) {
             const w = j / 2, yv = openY + (outerY - openY) * w, xv = t * 1.02;
@@ -185,8 +190,8 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
     const ivory = [0.62, 0.56, 0.42];
     if (head === 'canine' || head === 'feline') {
       // The long teeth, plus delicate curved vibrissae (whiskers) on the muzzle pads.
-      tube(B.head, [{ p: at(0.86, -0.24, side * 0.15), r: k * 0.055 }, { p: at(0.87, -0.42, side * 0.16), r: k * 0.03 }, { p: at(0.85, -0.52, side * 0.16), r: 0.001 }], 6, ivory);
-      tube(B.jaw, [{ p: at(0.92, -0.42, side * 0.14), r: k * 0.045 }, { p: at(0.93, -0.24, side * 0.15), r: 0.001 }], 6, ivory);
+      tube(B.head, [{ p: at(0.86, -0.24, side * 0.15), r: k * 0.055 }, { p: at(0.865, -0.33, side * 0.14), r: k * 0.03 }, { p: at(0.85, -0.42, side * 0.13), r: 0.001 }], 6, ivory);
+      tube(B.jaw, [{ p: at(0.86, -0.42, side * 0.11), r: k * 0.04 }, { p: at(0.875, -0.26, side * 0.11), r: 0.001 }], 6, ivory);
       const whisk = [0.78, 0.75, 0.7];
       for (let w = 0; w < 5; w++) {
         const f = 0.78 + (w % 3) * 0.06, upW = -0.14 - Math.floor(w / 3) * 0.1, len = k * (head === 'feline' ? 1.15 : 0.65) * (0.8 + 0.15 * (w % 3));
@@ -198,18 +203,27 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
         ], 4, whisk);
       }
     }
+    if (head === 'crocodile') {
+      // Teeth show with the mouth shut, upper and lower ones side by side. The fourth lower tooth is the longest and fits a notch behind the nose.
+      const wide = (f) => 0.8 - (f - 0.34) * 0.62 + 0.07 * clamp((f - 0.84) * 12);
+      for (let i = 0; i < 15; i++) {
+        const f = 0.33 + i * 0.044, big = 0.13 + 0.07 * Math.sin(i * 1.9), z = side * wide(f) * 0.93;
+        tube(B.head, [{ p: at(f, -0.19, z), r: k * 0.042 }, { p: at(f, -0.26 - big, z * 1.03), r: 0.001 }], 5, ivory);
+        const low = i === 12 ? 0.26 : 0.12; tube(B.jaw, [{ p: at(f + 0.022, -0.33, z * 0.93), r: k * 0.038 }, { p: at(f + 0.022, -0.25 + low, z * 0.99), r: 0.001 }], 5, ivory);
+      }
+    }
     if (head === 'reptile') for (let i = 0; i < 9; i++) { const f = 0.5 + i * 0.053, z = side * (0.5 - (f - 0.5) * 0.42), long = 0.16 + 0.07 * Math.sin(i * 2.1); tube(B.head, [{ p: at(f, -0.17, z), r: k * 0.034 }, { p: at(f - 0.008, -0.2 - long, z), r: 0.001 }], 5, ivory); }
     if (plan.tusks > 0) { const t = plan.tusks; tube(B.head, [{ p: at(0.72, -0.25, side * 0.3), r: 0.02 }, { p: at(0.95, -0.7, side * 0.5).map((v, i) => v + (i === 0 ? t * 0.25 : 0)), r: 0.018 }, { p: at(1.0, -0.6, side * 0.55).map((v, i) => v + (i === 0 ? t * 0.8 : i === 1 ? t * 0.15 : 0)), r: 0.002 }], 9, ivory); }
   }
 
   /** Horns grow from the bone of the skull. Each starts inside it, so its root is always closed by skin. */
   function horns(side) {
-    const lines = hornLines(plan, s), root = lines[0].points[1], h = plan.horn, col = (p) => mix([0.17, 0.135, 0.1], [0.055, 0.045, 0.038], clamp(Math.hypot(p[0] - root[0], p[1] - root[1], Math.abs(p[2]) - root[2]) / h));
-    for (const { points, thick: r, ringed, middle } of lines) {
+    const lines = hornLines(plan, s), root = lines[0].points[1], h = plan.horn, col = (p) => mix(mul([0.17, 0.135, 0.1], plan.horns === 'wide' ? 0.5 : 1), [0.055, 0.045, 0.038], clamp(Math.hypot(p[0] - root[0], p[1] - root[1], Math.abs(p[2]) - root[2]) / h));
+    for (const { points, thick: r, ringed, middle, blunt } of lines) {
       if (middle && side < 0) continue;
       const path = [], n = q === 0 ? 40 : 7;
-      for (let i = 0; i <= n; i++) { const u = i / n, f = Math.min(points.length - 1.001, u * (points.length - 1)), j = Math.floor(f), p = bow(points, j, f - j); path.push({ p: [p[0], p[1], p[2] * side], r: r * (1 - u) ** 0.7 * (ringed && q === 0 && u > 0.12 && u < 0.72 && i % 2 ? 1.12 : 1) + 0.0012 }); }
-      tube(B.head, path, q === 0 ? 12 : 4, col);
+      for (let i = 0; i <= n; i++) { const u = i / n, f = Math.min(points.length - 1.001, u * (points.length - 1)), j = Math.floor(f), p = bow(points, j, f - j); path.push({ p: [p[0], p[1], p[2] * side], r: r * (blunt ? 1.1 * Math.sqrt(Math.max(0, 1 - u ** 10)) : (1 - u) ** 0.7) * (ringed && q === 0 && u > 0.12 && u < 0.72 && i % 2 ? 1.12 : 1) + 0.0012 }); }
+      tube(B.head, path, q === 0 ? 12 : 4, blunt ? (p, t) => mix(plan.coat, [0.03, 0.022, 0.018], clamp((t - 0.62) * 5)) : col, blunt ? coated(0.15) : BARE);
     }
   }
 
@@ -218,8 +232,8 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
     const horny = [0.05, 0.04, 0.035];
     s.legs.forEach((leg, i) => {
       const J = leg.at, t = plan.leg, bone = BONES.length + i * LEG_BONES + 4;
-      if (feet === 'paw' && !cat) for (const w of [-1.5, -0.52, 0.52, 1.5]) { const z = leg.z + w * 0.0178 * t, x = J[5][0] - (Math.abs(w) > 1 ? 0.018 : 0); tube(bone, [{ p: [x - 0.012, 0.018, z], r: 0.006 }, { p: [x + 0.008, 0.012, z], r: 0.004 }, { p: [x + 0.018, 0.002, z], r: 0.0008 }], 5, horny); }
-      if (feet === 'talon') for (const [turn, long] of [[-0.42, 0.85], [0, 1], [0.42, 0.85], [Math.PI, 0.5]]) { const L = (plan.foot + 0.05 * t) * long, x = J[4][0] - 0.01, on = (l, y) => [x + Math.cos(turn) * l, y, leg.z + Math.sin(turn) * l]; tube(turn > 3 ? bone - 1 : bone, [{ p: on(L - 0.01, 0.013), r: 0.0095 * t }, { p: on(L + 0.02 * t, 0.014), r: 0.006 * t }, { p: on(L + 0.04 * t, 0.001), r: 0.001 }], 6, horny); }
+      if (feet === 'paw' && !cat) for (const o of toesOf(plan, leg)) { const on = (l, y) => [o.tip[0] + o.way[0] * l, y, o.tip[2] + o.way[2] * l], r = o.r / 0.0162; tube(bone, [{ p: on(0.002, o.tip[1] + 0.003), r: 0.0062 * r ** 0.6 }, { p: on(0.014 * r, o.tip[1] + 0.001), r: 0.0044 * r ** 0.6 }, { p: on(0.027 * r, 0.002), r: 0.0008 }], 5, horny); }
+      if (feet === 'talon') for (const o of toesOf(plan, leg)) { const on = (l, y) => [o.tip[0] + o.way[0] * l, y, o.tip[2] + o.way[2] * l]; tube(o.back ? bone - 1 : bone, [{ p: on(-0.008, 0.013), r: o.r * 0.66 }, { p: on(0.018 * t, 0.014), r: o.r * 0.44 }, { p: on(0.036 * t, 0.001), r: 0.001 }], 6, horny); }
       if (feet === 'pad') for (const w of [-1, 0, 1]) { const first = m.v.length; ball(m, [J[4][0] + 0.036 * t - 0.008 * Math.abs(w), 0.018, leg.z + w * 0.021 * t], [0.012 * t, 0.015 * t, 0.011 * t], [0.2, 0.17, 0.13], BARE, code(bone), 5, 7); place(first); }
     });
   }
@@ -291,7 +305,7 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
       }
       rows.push(row);
     }
-    sheet(rows, fin ? 0.012 * Math.sqrt(w) : 0.0016, fin ? coverOf(plan, 0) : HIDE);
+    sheet(rows, fin ? 0.009 * Math.sqrt(w) : 0.0016, fin ? coverOf(plan, 0) : HIDE);
     // The long fingers that hold the sheet open.
     if (!fin && q < 2) for (let f = 0; f < 3; f++) { const u = spanAt[2] + 0.02 + f * 0.13, o = front(u), c = chord * Math.max(0.02, 1 - (0.62 + f * 0.13) ** 2.4); tube(bones[2], [{ p: J[2], r: w * 0.014 }, { p: [o.p[0] - c * 0.35, o.p[1], o.p[2]], r: w * 0.009 }, { p: [o.p[0] - c * 0.94, o.p[1] - 0.004, o.p[2] + side * 0.03 * w], r: 0.002 }], q === 0 ? 7 : 4, mul(plan.coat, 0.7), HIDE); }
   }
@@ -314,11 +328,19 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
       sheet(rows, 0.008, coverOf(plan, 0)); return;
     }
     // The line of the back from the crown of the head to the root of the tail, on the skin.
-    const n = [64, 30, 14][q], path = [s.poll, s.spine[2], s.spine[1], s.spine[0], [plan.length * 0.3, plan.back], [0, plan.back], [-plan.length * 0.3, plan.croup], s.dock, ...(plan.tailThick && kind !== 'sail' ? s.tail.slice(0, 2) : [])].map((p) => [p[0], p[1], 0]);
+    const n = [64, 30, 14][q], path = [s.poll, s.spine[2], s.spine[1], ...(plan.swim ? [s.spine[0]] : []), [plan.length * 0.3, plan.back], [0, plan.back], [-plan.length * 0.3, plan.croup], s.dock, ...(plan.tailThick && kind !== 'sail' ? s.tail.slice(0, 2) : [])].map((p) => [p[0], p[1], 0]);
     for (let i = 0; i <= n; i++) { const f = Math.min(path.length - 1.001, (i / n) * (path.length - 1)), j = Math.floor(f), p = bow(path, j, f - j), ahead = bow(path, j, Math.min(1, f - j + 0.05)), d = unit([ahead[0] - p[0], ahead[1] - p[1], 0]); let up = [-d[1], d[0], 0]; if (up[1] < 0) up = up.map((v) => -v); if (Math.abs(d[1]) > 0.9) up = [-1, 0, 0]; let t = skin.distance(p[0] - up[0] * 0.12, p[1] - up[1] * 0.12, 0) < 0 ? -0.12 : 0; while (t < 0.4 && skin.distance(p[0] + up[0] * t, p[1] + up[1] * t, 0) < 0) t += 0.006; line.push({ p: p.map((v, a) => v + up[a] * (t - 0.012)), up, u: i / n }); }
     const swell = (u) => (kind === 'mane' ? clamp(u * 12) * clamp((0.5 - u) * 6) : kind === 'sail' ? Math.sin(Math.PI * clamp((u - 0.3) / 0.62)) ** 0.7 : Math.sin(Math.PI * clamp(0.04 + u * 0.94)) ** 0.6), rooted = line.map((o) => ({ ...o, code: bind(o.p), high: tall * swell(o.u) }));
     if (kind === 'sail') sheet(rooted.filter((o) => o.high > 0.01).map((o, i) => [0, 0.25, 0.5, 0.75, 1].map((t) => ({ p: o.p.map((v, a) => v + o.up[a] * o.high * t * (1 - 0.05 * (i & 1) * t)), code: o.code, col: mix(plan.coat, colour, t * 0.8 + (i & 1) * 0.2) }))), 0.006, HIDE);
-    else if (kind === 'mane') { if (q < 2) for (const side of [-1, 0, 1]) sheet(rooted.filter((o) => o.high > 0.01).map((o, i) => [0, 0.5, 1].map((t) => ({ p: [o.p[0] + o.up[0] * o.high * t * (0.9 + 0.2 * Math.sin(i * 7.7)), o.p[1] + o.up[1] * o.high * t * (0.9 + 0.2 * Math.sin(i * 5.1)), side * 0.012 * (1 + t * 1.6)], code: o.code, col: mix(plan.coat, dark, 0.5 + 0.4 * t) }))), 0.004, FURRED); }
+    else if (kind === 'mane') {
+      // A brush of short stiff hair that stands up along the neck and keeps the pattern of the skin it grows from.
+      const many = q < 2 ? [260, 70][q] : 0;
+      for (let i = 0; i < many; i++) {
+        const own = Math.abs(Math.sin(i * 91.7) * 4375.85) % 1, f = (i / many) * (rooted.length - 1.001) * 0.52, a = Math.floor(f), o = rooted[a], next = rooted[a + 1], w = f - a, z = ((i % 5) - 2) * 0.0045, high = mixed(o.high, next.high, w) * (0.86 + 0.26 * own); if (high < 0.008) continue;
+        const p = o.p.map((v, e) => mixed(v, next.p[e], w)), along = unit(next.p.map((v, e) => v - o.p[e])), hue = coat.colour([p[0], p[1], 0], 0), wide = (tall * 0.13 + 0.004) * [1, 2.6][q], lean = 0.12 + 0.16 * (own - 0.5);
+        sheet([0, 0.35, 0.7, 1].map((t) => [-1, 0, 1].map((v) => ({ p: p.map((c, e) => c + o.up[e] * high * t + along[e] * (v * wide * (1 - 0.35 * t) - lean * high * t) + (e === 2 ? z * (1 + t) : 0)), uv: [v, t * 0.72], n: unit([o.up[0] * 0.5, o.up[1] * 0.5, z * 90]), code: o.code, col: mix(mul(hue, 0.55 + 0.45 * t), dark, 0.9 * clamp((t - 0.72) * 5)) }))), 0.0012, HAIR_CARD);
+      }
+    }
     else rooted.forEach((o, i) => {
       if (o.high < 0.02 || i % (kind === 'plates' ? 4 : 3) || o.u < 0.05) return;
       if (kind === 'spines') tube(() => o.code, [0, 0.38, 0.75, 1].map((t) => ({ p: o.p.map((v, a) => v + (o.up[a] * (1 - 0.15 * t) - (a === 0 ? 0.55 * t * t : 0)) * o.high * t), r: Math.max(0.0012, 0.085 * tall * (1 - t ** 1.3) + 0.0015) })), q === 0 ? 8 : 4, (p, t) => mix(colour, dark, t * 0.85));
@@ -326,25 +348,21 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
     });
   }
 
-  /** Locks of a mane: layered, flowing, combed hair cards using transferred scalp normals and feathered local-UV strand cutouts. */
+  /** Locks of long hair wherever the coat asks for them: a lion's mane, a wolf's ruff, the beard and shaggy front of a bison. */
   function locks() {
-    const every = [1, 4][q], wanted = [960, 160][q], able = skin.points.filter((p) => coat.mane(p[0], p[1], Math.abs(p[2])) > 0.2), step = Math.max(every, able.length / wanted), rows = [6, 3][q];
-    for (let f = 0; f < able.length; f += step) {
-      const p = able[Math.floor(f)], own = Math.abs(Math.sin(p[0] * 911 + p[1] * 577 + p[2] * 353) * 4375.85) % 1, e = 0.014, d = (a) => skin.distance(p[0] + (a === 0 ? e : 0), p[1] + (a === 1 ? e : 0), p[2] + (a === 2 ? e : 0)) - skin.distance(p[0] - (a === 0 ? e : 0), p[1] - (a === 1 ? e : 0), p[2] - (a === 2 ? e : 0));
-      const out = unit([d(0), d(1), d(2)]), low = clamp((s.poll[1] - p[1]) * 2.8), faceNear = clamp((p[0] - (s.poll[0] - 0.16)) * 6), mAmt = coat.mane(p[0], p[1], Math.abs(p[2]));
-      // Sweep smoothly back along the neck and drape downward with gravity rather than sticking straight out.
-      const way = unit([out[0] * 0.16 - 0.92, out[1] * 0.22 - 0.34 - 0.56 * low + 0.2 * faceNear * Math.max(0, out[1]), out[2] * 0.26]);
-      const across = unit(cross(way, out));
-      const long = (0.095 + 0.09 * own + 0.06 * low) * (0.55 + 0.48 * mAmt) * (1 - 0.36 * faceNear);
-      const wide = (q ? 0.028 : 0.019) + 0.009 * own, held = bind(p), shade = coat.maneHair(p[0], p[1], Math.abs(p[2])), strip = [];
+    const able = [], big = coat.locks; let sum = 0; for (const p of skin.points) { const o = big.at(p[0], p[1], Math.abs(p[2])); if (o[0] > 0.12) { sum += o[0]; able.push([p, o, sum]); } }
+    if (!able.length) return;
+    const wanted = Math.min(able.length, [big.many, big.many / 6][q]), rows = [big.long > 0.1 ? 6 : 4, 3][q]; let next = 0;
+    for (const [p, [amount, length], reached] of able) {
+      if (reached < next) continue; next += sum / wanted;
+      const own = Math.abs(Math.sin(p[0] * 911 + p[1] * 577 + p[2] * 353) * 4375.85) % 1, e = 0.014, d = (a) => skin.distance(p[0] + (a === 0 ? e : 0), p[1] + (a === 1 ? e : 0), p[2] + (a === 2 ? e : 0)) - skin.distance(p[0] - (a === 0 ? e : 0), p[1] - (a === 1 ? e : 0), p[2] - (a === 2 ? e : 0));
+      const out = unit([d(0), d(1), d(2)]), face = clamp((p[0] - (s.poll[0] - 0.16)) * 6), fall = big.fall * clamp(0.35 + (s.poll[1] - p[1]) * 2.2);
+      // Hair leaves the skin along its slope, is swept back, and hangs the more the longer it is.
+      const way = unit([out[0] * 0.45 - 0.8 * (1 - 0.45 * face), out[1] * 0.45 - 0.2 - 0.75 * fall, out[2] * 0.55]), across = unit(cross(way, out)), long = length * (0.7 + 0.6 * own) * (0.5 + 0.5 * amount), wide = long * (q ? 0.2 : 0.115) + 0.006, held = bind(p), shade = big.colour(p[0], p[1], Math.abs(p[2])), strip = [];
       for (let i = 0; i <= rows; i++) {
-        const t = i / rows, w = wide * Math.sin(Math.PI * Math.min(1, 0.14 + t * 0.82)) * (1 - 0.55 * t ** 2.2) + 0.002;
-        const lift = long * (0.14 + 0.08 * faceNear) * Math.sin(Math.PI * Math.min(1, t * 0.85));
-        const mid = p.map((v, a) => v - out[a] * 0.016 + way[a] * long * t + out[a] * lift - (a === 1 ? long * 0.4 * t * t : 0) + across[a] * long * 0.11 * Math.sin(t * 3.4 + own * 6.28));
-        // Smooth root-to-tip AO & subtle lock tone variation with transferred smooth scalp normal `out` and local card UVs.
-        const col = mul(shade, (0.64 + 0.46 * Math.sqrt(t)) * (0.93 + 0.14 * own));
-        const ao = 0.52 + 0.48 * Math.sqrt(t);
-        strip.push([-1, 0, 1].map((v) => ({ p: mid.map((c, a) => c + across[a] * v * w - out[a] * Math.abs(v) * w * 0.22), n: out, uv: [v, t], shade: ao, code: held, col: v ? col : mul(col, 0.92), thin: 1 - 0.72 * t })));
+        const t = i / rows, w = wide * Math.sin(Math.PI * Math.min(1, 0.2 + t * 0.76)) * (1 - 0.45 * t ** 2.2) + 0.0015, lift = long * big.puff * Math.sin(Math.PI * Math.min(1, t * 0.8));
+        const mid = p.map((v, a) => v - out[a] * 0.01 + way[a] * long * t + out[a] * lift - (a === 1 ? long * 0.45 * big.fall * t * t : 0) + across[a] * long * 0.1 * Math.sin(t * 3.2 + own * 6.28)), col = mul(shade, (0.55 + 0.5 * Math.sqrt(t)) * (0.82 + 0.36 * own));
+        strip.push([-1, 0, 1].map((v) => ({ p: mid.map((c, a) => c + across[a] * v * w - out[a] * Math.abs(v) * w * 0.25), n: out, uv: [v, t], shade: 0.45 + 0.55 * Math.sqrt(t), code: held, col, thin: 1 - 0.72 * t })));
       }
       sheet(strip, 0.001, HAIR_CARD, 0.9);
     }
@@ -366,7 +384,7 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
       if (plan.fins) fins();
       if (plan.crest && plan.crest !== 'none') crest();
       if (q === 2) return;
-      if (coat.mane) locks();
+      if (coat.locks) locks();
       for (const side of [-1, 1]) {
         if (plan.ears > 0) ear(side);
         if (q === 0) mouth(side);

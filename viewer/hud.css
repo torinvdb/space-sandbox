@@ -1,102 +1,74 @@
-/* The studio's terminal look for the full-screen viewers: system, planet and ground.
-   Loaded after each page's own styles, and only touches their panels and text. */
-:root {
-  --cyan: #5ff0ff;
-  --amber: #ffb040;
-  --ink: #cdf7ff;
-  --dim: #6fa5b1;
-  --line: rgba(95, 240, 255, 0.18);
-  --bracket: rgba(95, 240, 255, 0.75);
-  --mono: ui-monospace, 'SF Mono', 'JetBrains Mono', 'Cascadia Mono', Menlo, Consolas, monospace;
-}
-html, body { font: 12px/1.45 var(--mono); color: var(--ink); }
-body::after { content: ''; position: fixed; inset: 0; z-index: 50; pointer-events: none;
-  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 3px); }
-body::before { content: ''; position: fixed; inset: 10px; z-index: 49; pointer-events: none;
-  background:
-    linear-gradient(var(--bracket), var(--bracket)) top left / 28px 1px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) top left / 1px 28px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) top right / 28px 1px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) top right / 1px 28px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) bottom left / 28px 1px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) bottom left / 1px 28px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) bottom right / 28px 1px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) bottom right / 1px 28px no-repeat; }
-#panel, .card {
-  border-radius: 0 !important; border: 1px solid var(--line) !important;
-  background:
-    linear-gradient(var(--bracket), var(--bracket)) top left / 10px 1px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) top left / 1px 10px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) top right / 10px 1px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) top right / 1px 10px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) bottom left / 10px 1px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) bottom left / 1px 10px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) bottom right / 10px 1px no-repeat,
-    linear-gradient(var(--bracket), var(--bracket)) bottom right / 1px 10px no-repeat,
-    rgba(2, 14, 20, 0.78) !important;
-  box-shadow: 0 0 24px rgba(95, 240, 255, 0.08);
-}
-#panel { top: 22px !important; left: 22px !important; }
-#info { top: 22px !important; right: 22px !important; }
-h1, #panel h1 { font-size: 12px !important; font-weight: 600 !important; letter-spacing: 0.2em; text-transform: uppercase; color: var(--ink); }
-label { font-size: 10px !important; letter-spacing: 0.16em; text-transform: uppercase; color: var(--dim) !important; }
-a, a.studio-link { color: var(--cyan) !important; text-decoration: none; }
-a:hover { text-shadow: 0 0 8px rgba(95, 240, 255, 0.6); }
-button { border-radius: 0 !important; background: rgba(95, 240, 255, 0.06) !important; border: 1px solid rgba(95, 240, 255, 0.36) !important; color: var(--ink) !important;
-  font: 10px var(--mono) !important; letter-spacing: 0.14em; text-transform: uppercase; padding: 5px 9px !important; }
-button:hover { background: rgba(95, 240, 255, 0.18) !important; text-shadow: 0 0 8px rgba(95, 240, 255, 0.7); }
-select { border-radius: 0; background: rgba(0, 10, 14, 0.8); color: var(--ink); border: 1px solid rgba(95, 240, 255, 0.3); font: 11px var(--mono); padding: 3px 4px; }
-input[type=range] { accent-color: var(--cyan); }
-input[type=checkbox] { accent-color: var(--cyan); }
-td:first-child { color: var(--dim) !important; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; }
-td { color: var(--cyan); }
-#note { font: 10px var(--mono) !important; letter-spacing: 0.14em; text-transform: uppercase; color: rgba(160, 230, 245, 0.7) !important; left: 24px !important; bottom: 22px !important; }
-.label { font: 10px var(--mono) !important; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink) !important; border-left: 1px solid rgba(95, 240, 255, 0.6); padding-left: 5px; }
-.label.moon { color: var(--dim) !important; border-left-color: rgba(95, 240, 255, 0.25); }
-.label.selected { color: var(--amber) !important; border-left-color: var(--amber); }
-#clock { color: var(--cyan) !important; }
-
-/* Places on the globe. */
-#labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
-#labels .place, #labels .spot { position: absolute; white-space: nowrap; }
-#labels .place { pointer-events: auto; cursor: pointer; background: rgba(2, 14, 20, 0.72) !important; border: 1px solid rgba(95, 240, 255, 0.4) !important; padding: 4px 8px !important; transform: translate(12px, -50%); text-shadow: none; }
-#labels .place::before { content: ''; position: absolute; left: -16px; top: 50%; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; background: var(--amber); }
-#labels .place:hover, #labels .place:focus-visible { border-color: var(--amber) !important; }
-#labels .spot { width: 22px; height: 22px; padding: 0; border: 2px solid var(--amber); border-radius: 50%; transform: translate(-50%, -50%); }
+/* The look of the full-screen viewers: system, planet, ground, creatures and deep space.
+   The same colours and shapes as the studio. */
+:root { --panel: rgba(17, 21, 29, 0.86); --solid: #11151d; --inset: rgba(255, 255, 255, 0.05); --ink: #f2f5f9; --dim: #a2acba; --line: rgba(255, 255, 255, 0.1); --line-strong: rgba(255, 255, 255, 0.2); --accent: #7fdcea; --warm: #f2b866; }
+* { box-sizing: border-box; }
 [hidden] { display: none !important; }
-:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+html, body { margin: 0; height: 100%; background: #000; color: #d5dbe4; font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; overflow: hidden; }
+canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+canvas#view:active { cursor: grabbing; }
+a { color: var(--accent); text-decoration: none; }
+:focus-visible { outline: 2px solid var(--warm); outline-offset: 2px; }
 
-/* Inside the studio: no frame or scan lines, and the time bar keeps clear of the panels. */
-.embedded body::before, .embedded body::after { display: none; }
+#panel, .card { position: fixed; padding: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; backdrop-filter: blur(16px); max-height: calc(100vh - 28px); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+#panel { top: 14px; left: 14px; width: 250px; }
+#info { top: 14px; right: 14px; width: 280px; }
+h1 { margin: 0 0 10px; font-size: 16px; font-weight: 650; color: var(--ink); }
+h1::first-letter { text-transform: uppercase; }
+h1 a { color: var(--dim); font-weight: 400; }
+h1 a:hover { color: var(--ink); }
+.links { display: flex; gap: 14px; margin-bottom: 8px; }
+details { margin-top: 6px; border-top: 1px solid var(--line); }
+summary { padding: 9px 0 5px; cursor: pointer; color: var(--ink); font-weight: 600; }
+label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 9px 0 3px; color: var(--dim); }
+label:has(input[type=checkbox]) { justify-content: flex-start; cursor: pointer; }
+output { color: var(--ink); font-variant-numeric: tabular-nums; }
+input[type=range], select, input[type=text] { width: 100%; margin: 0; }
+input[type=range], input[type=checkbox] { accent-color: var(--accent); }
+input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
+select, input[type=text] { min-height: 32px; padding: 4px 8px; font: inherit; color: var(--ink); background: #1c222d; border: 1px solid var(--line-strong); border-radius: 8px; }
+input[type=color] { width: 100%; height: 30px; padding: 2px; background: none; border: 1px solid var(--line-strong); border-radius: 8px; }
+button { min-height: 32px; padding: 4px 12px; font: inherit; color: var(--ink); background: none; border: 1px solid var(--line-strong); border-radius: 8px; cursor: pointer; }
+button:hover:not(:disabled) { background: var(--inset); }
+button:disabled { opacity: 0.4; cursor: default; }
+button.primary { background: var(--accent); border-color: transparent; color: #06161a; font-weight: 600; }
+.row { display: flex; gap: 8px; margin-top: 10px; }
+.row > button { flex: 1; }
+table { width: 100%; border-collapse: collapse; }
+td { padding: 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink); text-align: right; }
+td:first-child { padding-right: 10px; color: var(--dim); text-align: left; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+pre { margin: 8px 0; font: 13px/1.5 inherit; font-family: inherit; color: var(--dim); white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+pre:empty { display: none; }
+#lifeChart { width: 100%; display: block; }
+#lifeLog { margin: 6px 0; padding: 0; list-style: none; font-size: 13px; color: var(--dim); }
+#note { margin: 0; padding-bottom: 4px; font-size: 13px; color: var(--dim); }
+#fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.4s; }
+#error { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center; padding: 40px; text-align: center; font-size: 16px; }
+
+/* Names in the scene. */
+#labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.label { position: absolute; padding-left: 5px; font-size: 13px; color: #dfe5ed; text-shadow: 0 1px 3px #000; transform: translate(8px, -50%); white-space: nowrap; pointer-events: auto; cursor: pointer; }
+.label.moon { color: var(--dim); font-size: 12px; }
+.label.selected { color: var(--warm); }
+#labels .place, #labels .spot { position: absolute; white-space: nowrap; }
+#labels .place { min-height: 0; pointer-events: auto; background: var(--panel); padding: 4px 10px; transform: translate(12px, -50%); }
+#labels .place::before { content: ''; position: absolute; left: -16px; top: 50%; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; background: var(--warm); }
+#labels .place:hover, #labels .place:focus-visible { border-color: var(--warm); }
+#labels .spot { width: 22px; height: 22px; min-height: 0; padding: 0; border: 2px solid var(--warm); border-radius: 50%; transform: translate(-50%, -50%); }
+
+/* The time bar. Inside the studio it keeps clear of the panels. */
+.timeline { position: fixed; left: calc(14px + var(--left, 0px)); right: calc(14px + var(--right, 0px)); bottom: 14px; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; backdrop-filter: blur(16px); }
 .embedded.bare #labels, .embedded.bare .timeline { display: none; }
-.embedded .timeline { background: rgba(2, 14, 20, 0.92); left: calc(14px + var(--left, 0px)); right: calc(14px + var(--right, 0px)); bottom: 14px; border-radius: 9px; flex-wrap: wrap; gap: 8px 16px; }
-.embedded .timeline .tl-date { width: auto; min-width: 150px; }
-.embedded .timeline .tl-track { flex: 1 1 300px; }
-
-/* The time bar. */
-.timeline { position: fixed; left: 22px; right: 22px; bottom: 20px; z-index: 20; display: flex; align-items: center; gap: 16px; padding: 8px 14px;
-  background: rgba(2, 14, 20, 0.82); border: 1px solid var(--line); }
 .timeline .tl-controls { display: flex; gap: 4px; }
-.timeline #play { min-width: 62px; }
-.timeline .tl-date { width: 210px; line-height: 1.35; }
-.timeline .tl-date strong { display: block; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.timeline .tl-note { display: block; font-size: 10px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.timeline .tl-track { position: relative; flex: 1; height: 34px; cursor: pointer; touch-action: none; border-bottom: 1px solid rgba(95, 240, 255, 0.4); }
-.timeline .tl-track:focus-visible, .timeline button:focus-visible, .timeline select:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
-.timeline .tl-years span { position: absolute; bottom: 2px; padding-left: 4px; font-size: 10px; color: var(--dim); border-left: 1px solid rgba(95, 240, 255, 0.25); height: 12px; pointer-events: none; }
-.timeline .tl-now { position: absolute; top: 0; bottom: -4px; width: 2px; margin-left: -1px; background: var(--cyan); box-shadow: 0 0 8px var(--cyan); pointer-events: none; }
-.timeline .tl-mark { position: absolute; top: 3px; width: 9px; height: 9px; margin-left: -5px; padding: 0 !important; border: 1px solid var(--amber) !important; background: rgba(255, 176, 64, 0.55) !important; transform: rotate(45deg); cursor: pointer; }
-.timeline .tl-mark.shower { top: 6px; width: 2px; height: 10px; margin-left: -1px; border: 0 !important; background: rgba(160, 230, 245, 0.75) !important; transform: none; }
-.timeline .tl-mark:hover { box-shadow: 0 0 8px var(--amber); }
+.timeline #play { min-width: 68px; }
+.timeline .tl-date { min-width: 130px; line-height: 1.3; }
+.timeline .tl-date strong { display: block; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.timeline .tl-note { display: block; max-width: 220px; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.timeline .tl-track { position: relative; flex: 1 1 240px; height: 32px; cursor: pointer; touch-action: none; border-bottom: 1px solid var(--line-strong); }
+.timeline .tl-years span { position: absolute; bottom: 1px; height: 12px; padding-left: 4px; font-size: 11px; line-height: 12px; color: var(--dim); border-left: 1px solid var(--line-strong); pointer-events: none; }
+.timeline .tl-now { position: absolute; top: 0; bottom: -4px; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+.timeline .tl-mark { position: absolute; top: 4px; width: 8px; height: 8px; min-height: 0; margin-left: -4px; padding: 0; border: 0; border-radius: 1px; background: var(--warm); transform: rotate(45deg); cursor: pointer; }
+.timeline .tl-mark.shower { top: 5px; width: 2px; height: 10px; margin-left: -1px; background: #b8c3d1; transform: none; }
 .timeline .tl-pick { margin: 0; white-space: nowrap; }
-.timeline .tl-pick select { width: auto; margin-left: 6px; }
-.timeline ~ #note, #note:has(~ .timeline) { bottom: 82px !important; }
-@media (max-width: 900px) {
-  .timeline { flex-wrap: wrap; gap: 8px; }
-  .timeline .tl-track { order: 9; flex-basis: 100%; }
-  .timeline .tl-date { width: auto; flex: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  body::after { display: none; }
-}
+.timeline .tl-pick select { width: auto; }
+@media (max-width: 900px) { .timeline .tl-track { order: 9; flex-basis: 100%; } }

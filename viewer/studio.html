@@ -4,81 +4,69 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Space Sandbox</title>
+<link rel="icon" href="mark.svg">
 <link rel="stylesheet" href="studio.css">
 </head>
 <body>
 <canvas id="sky"></canvas>
-<div class="nebula"></div>
 <div id="app">
   <header>
-    <a aria-label="Space Sandbox library" class="brand" href="#/">
-      <svg viewBox="0 0 32 32" aria-hidden="true">
-        <circle cx="16" cy="13" r="6.5" fill="none" stroke="#5ff0ff" stroke-width="1.4"/>
-        <ellipse cx="16" cy="13" rx="6.5" ry="2.4" fill="none" stroke="#5ff0ff" stroke-opacity="0.6"/>
-        <line x1="16" y1="6.5" x2="16" y2="19.5" stroke="#5ff0ff" stroke-opacity="0.6"/>
-        <ellipse cx="16" cy="26" rx="13" ry="3.2" fill="none" stroke="#5ff0ff" stroke-opacity="0.8"/>
-        <path d="M11 25 L13.5 20 H18.5 L21 25" fill="none" stroke="#ffb040" stroke-opacity="0.8"/>
-      </svg>
-      Space Sandbox <small>Holo studio</small>
-    </a>
-    <nav aria-label="Studio">
-      <a href="#/" data-nav="library" data-glyph="library">Library</a>
-      <a href="#/new/system" data-nav="system" data-glyph="system">New system</a>
-      <a href="#/new/planet" data-nav="planet" data-glyph="planet">New planet</a>
-      <a href="#/elements" data-nav="elements" data-glyph="elements">Elements</a>
-      <a href="creature.html" data-glyph="creature">Creatures</a>
+    <a class="brand" aria-label="Space Sandbox" href="#/"><img src="mark.svg" alt="" width="28" height="28"><span>Space Sandbox</span></a>
+    <nav aria-label="Pages">
+      <a href="#/" data-nav="library">Library</a>
+      <a href="creature.html">Creatures</a>
+      <a href="#/elements" data-nav="elements">Elements</a>
     </nav>
-    <div class="spacer"></div>
-    <label class="theme-choice" data-glyph="theme" title="Choose the studio colour scheme"><select id="theme" aria-label="Studio theme">
-      <option value="visor">Visor</option><option value="observatory">Observatory</option><option value="archive">Archive</option>
-    </select></label>
-    <button id="find" data-glyph="find" class="btn find" title="Find a place or a command" aria-haspopup="dialog"><span>Find</span><kbd>/</kbd></button>
-    <button id="clean" data-glyph="still" title="The scene alone, with a frame and a shutter (C)" class="btn" hidden><span>Camera</span></button>
-    <button class="btn" id="fileButton" data-glyph="file" title="Open or save an editable project" aria-haspopup="dialog">File</button>
-    <button class="btn" id="exportButton" data-glyph="export" title="Prepare a still, map or turntable" aria-haspopup="dialog" disabled>Export</button>
-    <button class="btn quiet" id="jobsButton" data-glyph="bake" title="Check bake progress" aria-controls="jobs" aria-expanded="false" type="button"><span id="jobsDot"></span><span id="jobsLabel">Bakes</span></button>
+    <div id="trail" role="navigation" aria-label="You are here"></div>
+    <span id="sceneStatus" role="status"></span>
+    <button class="btn quiet" id="jobsButton" aria-controls="jobs" aria-expanded="false" type="button" hidden><span id="jobsDot"></span><span id="jobsLabel">Bakes</span></button>
+    <div class="tray">
+      <button class="btn icon" id="find" data-glyph="find" title="Find (/)" aria-label="Find" aria-haspopup="dialog"></button>
+      <button class="btn icon" id="clean" data-glyph="still" title="Camera (C)" aria-label="Camera" hidden></button>
+      <button class="btn icon" id="panels" data-glyph="panels" title="Panels (\)" aria-label="Panels" aria-pressed="true" hidden></button>
+      <button class="btn icon" id="helpButton" data-glyph="help" title="Controls (?)" aria-label="Controls" aria-haspopup="dialog"></button>
+      <div class="menu"><button type="button" class="btn icon" data-glyph="theme" data-menu aria-expanded="false" title="Theme" aria-label="Theme"></button><div class="menu-list" id="themes" role="menu"></div></div>
+    </div>
+    <div class="menu"><button type="button" class="btn" data-menu aria-expanded="false">File</button><div class="menu-list">
+      <button type="button" class="menu-item" id="openProject">Open project</button>
+      <button type="button" class="menu-item" id="saveProject">Save project</button>
+      <button type="button" class="menu-item" id="exportButton">Export picture, map or video</button>
+      <input id="upload" type="file" accept=".json,application/json" hidden>
+    </div></div>
+    <div class="menu"><button type="button" class="btn primary" data-menu aria-expanded="false">New</button><div class="menu-list">
+      <a class="menu-item" href="#/new/system">Star system</a>
+      <a class="menu-item" href="#/new/planet">Planet</a>
+      <a class="menu-item" href="creature.html">Creature</a>
+    </div></div>
   </header>
-  <div id="trailbar"><div id="trail"></div><span id="sceneStatus" role="status"></span><div id="panelToggles" hidden><button class="btn quiet" id="toggleLeft" aria-pressed="true" title="Show or hide the left panel">Left panel</button><button class="btn quiet" id="toggleRight" aria-pressed="true" title="Show or hide the right panel">Right panel</button></div></div>
   <main id="view" tabindex="-1"></main>
-  <footer><span class="prompt" id="prompt">/</span><span id="counts"></span><span class="spacer"></span><span>No network. Everything runs on this machine.</span></footer>
 </div>
 <dialog id="files" aria-labelledby="fileTitle">
-  <div class="head"><h1 id="fileTitle">File</h1><button class="btn" id="closeFile">Close</button></div>
-  <section id="projects">
-    <h2>Editable project</h2>
-    <p id="projectName"></p>
-    <div class="actions">
-      <button class="btn primary" id="saveProject" data-glyph="save" title="Save editable JSON">Save project</button>
-      <button class="btn" id="openProject" data-glyph="open" title="Import a project or recipe as a separate draft">Open project</button>
-      <input id="upload" type="file" accept=".json,application/json" hidden>
-    </div>
-    <p>Open a project or recipe JSON as a separate draft. Your library changes only when you bake. Limit 256 KiB.</p>
-    <p>Save the system to keep its hierarchy. Saving a body creates a standalone planet. Regions and baked data are excluded.</p>
-  </section>
-  <section id="outputs" hidden>
-    <h2 id="scope"></h2>
-    <div class="form">
-      <div class="field"><label for="product"><span id="outputGlyph"></span>Output</label><select id="product"></select></div>
-      <div class="field"><label for="resolution">Resolution</label><select id="resolution"></select></div>
-    </div>
-    <p id="formatInfo"></p>
-    <canvas id="proof" hidden></canvas>
-    <progress id="progress" max="1" hidden></progress>
-    <div class="actions">
-      <button class="btn primary" id="generate">Prepare export</button>
-      <button class="btn" id="cancelExport" hidden>Cancel</button>
-      <button class="btn primary" id="download" data-glyph="download" title="Keep the prepared output" hidden><span>Download</span></button>
-    </div>
-  </section>
+  <div class="title"><h1 id="fileTitle">Export</h1><button class="btn quiet" id="closeFile">Close</button></div>
+  <div class="form">
+    <div class="field"><label for="product">What</label><select id="product"></select></div>
+    <div class="field"><label for="resolution">Size</label><select id="resolution"></select></div>
+  </div>
+  <p class="dim" id="formatInfo"></p>
+  <canvas id="proof" hidden></canvas>
+  <progress id="progress" max="1" hidden></progress>
+  <div class="actions">
+    <button class="btn primary" id="generate">Export</button>
+    <button class="btn" id="cancelExport" hidden>Cancel</button>
+    <button class="btn primary" id="download" hidden><span>Download</span></button>
+  </div>
   <div class="actions" id="directory" hidden>
-    <button class="btn" id="folder" data-glyph="open" title="Choose where to write files"><span>Choose folder</span></button><button class="btn" id="forget" hidden>Use downloads</button>
+    <button class="btn quiet" id="folder"><span>Choose folder</span></button><button class="btn quiet" id="forget" hidden>Use downloads</button>
   </div>
   <p id="fileStatus" role="status"></p>
 </dialog>
+<dialog id="help" aria-labelledby="helpTitle">
+  <div class="title"><h1 id="helpTitle">Controls</h1><button class="btn quiet" id="closeHelp">Close</button></div>
+  <div id="helpList"></div>
+</dialog>
 <div id="camera" role="toolbar" aria-label="Camera" hidden></div>
 <dialog id="palette" aria-label="Find"></dialog>
-<div id="boot"><pre id="bootText"></pre></div>
-<div id="jobs" class="panel"></div>
+<div id="jobs"></div>
 <div class="tip" id="tip"></div>
 <div id="toast" role="status"></div>
 <script type="module" src="studio.js"></script>

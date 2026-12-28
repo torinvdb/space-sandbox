@@ -38,6 +38,7 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - Worlds in a system bake at 128 cells per face edge by default, so one cell is 50 to 100 km. Bake the system with `--size 256` for finer coasts and rivers.
 - Turtles, rays, sharks, octopuses, reef fish, crabs, insects and jellyfish follow fixed paths. Grazers, predators, birds and schooling fish near the eye move by themselves, but they do not steer round trees or rocks.
 - A kill seen on the ground is real to the slow simulation, which removes the animal and feeds the pack. The slow simulation also makes its own kills, which are not acted out.
+- Body and head outlines are drawn by hand from anatomy books, not measured from scans. Random creatures borrow the nearest of these outlines.
 - Animals have the outer shape of muscle over bone, not a layer of simulated muscle. Skin does not slide, and fat, moult and antler growth are left out. Only the nearest six carry layered fur.
 - Skin follows at most three bones using Dual-Quaternion Skinning to preserve joint volume, though simulated muscle bulge and sliding fascia are not yet modelled.
 - Limb proportions are measured for nine species. The other animals, and every random one, take theirs from a scale between a slow heavy animal and a runner. Horns and coat patterns are drawn from the planet's seed and can sit on a body that has other horns on Earth.

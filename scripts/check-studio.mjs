@@ -1,4 +1,4 @@
-// Optional browser check. Uses an installed Playwright and a local sunlike demo with desert.
+// Optional browser check. Uses an installed Playwright and a local sunlike demo.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -19,11 +19,11 @@ async function check(root, width, height, bake = false) {
   page.on('response', (r) => { if (r.status() >= 400) errors.push(r.url()); });
   const find = (selector) => page.locator(selector).first();
   const click = (selector) => find(selector).click();
-  const back = () => click('#trail .back');
+  const row = (selector) => find(`.body-row[href${selector}]`);
   const layout = async (label) => {
     const result = await page.evaluate(() => {
       const shown = (el) => el.getClientRects().length > 0;
-      const panels = [...document.querySelectorAll('html, main, .side, .tools, .col, header')].filter(shown);
+      const panels = [...document.querySelectorAll('html, main, .side, .tools, .col, header, dialog[open]')].filter(shown);
       const text = [...document.querySelectorAll('label, button, summary, a, .k, .chip')].filter(shown);
       return {
         overflow: panels.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className || el.tagName),
@@ -41,14 +41,14 @@ async function check(root, width, height, bake = false) {
     await page.waitForFunction(() => window.__studioReady);
     await layout('library');
     if (bake) {
-      await click('[data-nav=planet]');
+      await page.goto(`http://127.0.0.1:${port}/#/new/planet`);
       await find('#f-id').fill('studio-check');
       const seed = await find('#f-seed').inputValue();
       await click('#dice');
       assert.notEqual(await find('#f-seed').inputValue(), seed);
       await find('#size').selectOption('128');
-      await back();
-      await click('.hero a');
+      await click('[data-nav=library]');
+      await page.getByText('Continue editing').click();
       assert.equal(await find('#size').inputValue(), '128');
       assert.equal(await find('#f-id').inputValue(), 'studio-check');
       await find('#physics .keystats').waitFor();
@@ -60,36 +60,38 @@ async function check(root, width, height, bake = false) {
       return;
     }
 
+    await page.keyboard.press('?');
+    await find('#help[open]').waitFor();
+    await layout('controls');
+    await click('#closeHelp');
     await click('a[href="#/system/sunlike"]');
-    await find('#bodyPick').selectOption('f');
-    await find('a[href="#/planet/sunlike%2Fworlds%2Ff"]').waitFor();
+    await row('$="/sunlike/f"').click();
+    const world = 'a[href="#/planet/sunlike%2Fworlds%2Ff"]';
+    await find(world).waitFor();
     await layout('system');
-    const tab = find('[role=tab]');
+    const tab = find('.side [role=tab]');
     await tab.press('ArrowRight');
     assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-selected')), 'true');
     assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
     await click('.tools [data-menu]');
     await page.keyboard.press('Escape');
     assert.equal(await find('.tools [data-menu]').getAttribute('aria-expanded'), 'false');
-    await click('a[href="#/planet/sunlike%2Fworlds%2Ff"]');
+    await click(world);
     await find('#placeKm').waitFor({ state: 'attached' });
     await layout('body');
     await click('.tools summary');
     await find('#placeKm').selectOption('2');
-    await click('a[href$="/desert"]');
-    await find('#ground-hour').waitFor();
+    await row('*="/region/"').click();
+    await find('#view-hour').waitFor();
     await layout('region');
-    const hour = find('#ground-hour');
+    const hour = find('#view-hour');
     await hour.press('ArrowRight');
     assert.equal(await hour.inputValue(), await page.frameLocator('#stageHost iframe').locator('#hour').inputValue());
-    await click('#enter');
-    await page.keyboard.press('Escape');
-    assert.equal(await page.evaluate(() => document.activeElement.id), 'enter');
-    await back();
+    await page.goBack();
     assert.equal(await find('#placeKm').inputValue(), '2');
-    await back();
-    assert.equal(await find('#bodyPick').inputValue(), 'f');
-    await click('.tools a[href^="#/new/system"]');
+    await page.goBack();
+    assert.match(await find('.body-row[aria-current]').getAttribute('href'), /\/f$/);
+    await page.goto(`http://127.0.0.1:${port}/#/new/system`);
     await find('#bodyPanel .keystats').waitFor();
     await layout('system editor');
     const mass = find('#f-starMass');
@@ -97,14 +99,17 @@ async function check(root, width, height, bake = false) {
     await mass.press('ArrowRight');
     const changed = await mass.inputValue();
     assert.notEqual(original, changed);
-    await back();
-    await back();
-    await click('.hero a');
+    await click('[data-nav=library]');
+    const draft = page.getByText('Continue editing');
+    await draft.click();
     assert.equal(await mass.inputValue(), changed);
     await page.goBack();
-    await find('.hero a').waitFor();
+    await draft.waitFor();
     await page.goForward();
     assert.equal(await mass.inputValue(), changed);
+    await page.goto(`http://127.0.0.1:${port}/#/elements`);
+    await find('.ptable').waitFor();
+    await layout('elements');
     console.log(width, 'Region controls, keyboard, Back, Continue and history passed', original, changed);
   } finally {
     await page.close();
@@ -113,8 +118,11 @@ async function check(root, width, height, bake = false) {
 }
 
 try {
-  for (const [w, h] of [[1440, 900], [390, 844]]) await check('out', w, h);
-  await check(scratch, 390, 844, true);
+  // Name parts to run only those: desktop, phone, bake.
+  const parts = process.argv.slice(2), runs = (part) => !parts.length || parts.includes(part);
+  if (runs('desktop')) await check('out', 1440, 900);
+  if (runs('phone')) await check('out', 390, 844);
+  if (runs('bake')) await check(scratch, 390, 844, true);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

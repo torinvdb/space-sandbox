@@ -54,12 +54,13 @@ export function gaitAt(speed, shoulderM, { rotary = false, pronk = 0, pairs = 2 
  * plan.wings ({ span, kind }) and plan.swim add arms, wings or fins, and a body that swims.
  */
 export function skeleton(plan) {
-  const h = plan.length / 2, g = plan.girth, hunter = !!plan.hunter, pairs = plan.pairs ?? 2, side = g * 0.5 * (plan.stance ?? 1), [rh, mh, tf, mf] = plan.bones;
+  const h = plan.length / 2, g = plan.girth, hunter = !!plan.hunter, pairs = plan.pairs ?? 2, side = g * 0.5 * (plan.stance ?? 1) * Math.max(1, (plan.broad ?? 0.84) / 0.9), [rh, mh, tf, mf] = plan.bones;
   // Standing angles of each bone, down its length, from straight ahead.
   const lean = hunter ? { fore: [-128, -84, -82], hind: [-68, -128, -84] } : { fore: [-131, -89, -90], hind: [-66, -127, -88] };
   // On two legs the thigh points forward, so that the feet come under the weight of the body (Hutchinson and Gatesy 2000).
   if (pairs === 1) lean.hind = [-34, -116, -74];
-  const pastern = plan.pastern, slant = (hunter ? -24 : -55) * DEG, sole = plan.sole, fetlock = sole - pastern * Math.sin(slant);
+  if (plan.lean) Object.assign(lean, plan.lean);
+  const pastern = plan.pastern, slant = (hunter ? -36 : -55) * DEG, sole = plan.sole, fetlock = sole - pastern * Math.sin(slant);
   const chain = (top, ratios, degrees) => {
     const w = degrees.map((d) => d * DEG), one = (top[1] - fetlock) / -ratios.reduce((sum, r, i) => sum + r * Math.sin(w[i]), 0), at = [top];
     ratios.forEach((r, i) => { const p = at[i]; at.push([p[0] + one * r * Math.cos(w[i]), p[1] + one * r * Math.sin(w[i])]); });
@@ -85,7 +86,7 @@ export function skeleton(plan) {
   const poll = spine[3], nod = plan.nod, nose = [poll[0] + plan.muzzle * Math.cos(nod), poll[1] + plan.muzzle * Math.sin(nod)];
   const along = (f, up) => [poll[0] + (nose[0] - poll[0]) * f - Math.sin(nod) * up, poll[1] + (nose[1] - poll[1]) * f + Math.cos(nod) * up];
   // A tail with muscle in it is held out behind and sags a little. Others hang.
-  const strong = plan.tailThick > 0 || plan.swim, dock = [-h * 0.98, plan.swim ? plan.back - g : plan.croup - g * (strong ? 0.5 : 0.28)], drop = hunter ? 0.5 : 0.14;
+  const strong = plan.tailThick > 0 || plan.swim, dock = [-h * (strong ? 0.98 : 0.92), plan.swim ? plan.back - g : plan.croup - g * (strong ? 0.5 : 0.46)], drop = hunter ? 0.5 : 0.14;
   return {
     plan, pairs, legs, arms, neckAt, spine, bends, poll, nose, dock, nod, rise, along,
     tail: strong ? [0.36, 0.7, 1].map((u) => [dock[0] - plan.tail * u, dock[1] - (plan.swim ? 0 : Math.min(0.16 * plan.tail, dock[1] * 0.55) * u ** 0.8)]) : [[dock[0] - drop * plan.tail * 0.6, dock[1] - plan.tail * 0.36], [dock[0] - drop * plan.tail, dock[1] - plan.tail * 0.72], [dock[0] - drop * plan.tail * 1.3, dock[1] - plan.tail]],
@@ -99,6 +100,8 @@ export function skeleton(plan) {
 /** Shoulder, elbow, wrist and tip of the right wing or fin, spread. */
 function wingAt(plan) {
   const { span, at = plan.swim ? 0.45 : 0.42, up = plan.swim ? -plan.girth * 1.25 : -0.09 } = plan.wings, x = (plan.length / 2) * at, y = plan.back + up, z = plan.girth * (plan.broad ?? 0.8) * (plan.swim ? 0.6 : 0.86), w = span / 2;
+  // A fin sweeps back and droops as it goes out.
+  if (plan.swim) return [[x, y, z], [x - 0.08 * w, y - 0.07 * w, z + w * 0.24], [x - 0.3 * w, y - 0.18 * w, z + w * 0.52], [x - 0.7 * w, y - 0.3 * w, z + w * 0.82]];
   return [[x, y, z], [x + 0.03 * w, y, z + w * 0.26], [x + 0.1 * w, y, z + w * 0.58], [x - 0.12 * w, y, z + w]];
 }
 
@@ -315,16 +318,20 @@ export function pose(s, a, gait, out, o = 0) {
     for (let k = 0; k < LEG_BONES; k++) hang(at + k, k ? at + k - 1 : B.chest, [arm.at[k][0], arm.at[k][1], arm.z], turns[k], k ? 0 : Math.sign(arm.z) * 0.12);
   });
   if (s.wing) {
-    // A folded wing Z-folds compactly high against the upper flank (arm back, forearm forward-up, hand tucked back)
-    // so even a wide bat/dragon wing stays cleanly above the legs and ground. In flight the hand trails the arm.
-    const open = Math.max(a.spread ?? 0, fly, swim), shut = 1 - open, up2 = Math.sin(TAU * (a.flap ?? 0)), late = Math.sin(TAU * (a.flap ?? 0) - 0.9), big = swim ? 0.3 : 0.75 * fly + 0.06 * (a.spread ?? 0);
-    const skinWing = plan.wings.kind === 'skin';
+    // A folded wing lies along the flank in a Z: arm back, forearm forward, hand back. Its sheet gathers toward the bones.
+    const open = Math.max(a.spread ?? 0, fly, swim), shut = 1 - open, up2 = Math.sin(TAU * (a.flap ?? 0)), late = Math.sin(TAU * (a.flap ?? 0) - 0.9), big = swim ? 0.3 : 0.75 * fly + 0.06 * (a.spread ?? 0), skinWing = plan.wings.kind === 'skin', plume = !skinWing && !swim;
     for (const [i, out] of [-1, 1].entries()) {
       const at = WINGS + i * WING_BONES, J = s.wing.map(([x, y, z]) => [x, y, z * out]);
-      hang(at, B.chest, J[0], (skinWing ? -0.14 : 1.05) * shut, out * ((skinWing ? 1.16 : 1.38) * shut - 0.12 * open), out * (-big * up2 - 0.1 * open + (skinWing ? -0.48 : 0.12) * shut));
-      const k = mix(skinWing ? 0.34 : 0.52, 1, open); M[at] = M[at].map((v, e) => (e % 3 === 2 ? v * k : v));
-      hang(at + 1, at, J[1], (skinWing ? -0.06 : 0.0) * shut, out * ((skinWing ? -0.32 : -0.45) * shut), out * (-big * 0.45 * late + (skinWing ? -0.22 : 0) * shut));
-      hang(at + 2, at + 1, J[2], (skinWing ? -0.08 : 0.0) * shut, out * ((skinWing ? 0.42 : 0.48) * shut + 0.25 * fly * Math.max(0, late)), out * (-big * 0.6 * late + (skinWing ? 0.28 : 0) * shut));
+      if (plume) {
+        hang(at, B.chest, J[0], 1.05 * shut, out * (1.38 * shut - 0.12 * open), out * (-big * up2 - 0.1 * open + 0.12 * shut));
+        const k = mix(0.52, 1, open); M[at] = M[at].map((v, e) => (e % 3 === 2 ? v * k : v));
+      } else hang(at, B.chest, J[0], 0.12 * shut, out * (1.42 * shut - (swim ? 0 : 0.12) * open), out * (-big * up2 - (swim ? 0 : 0.1) * open - 0.1 * shut));
+      hang(at + 1, at, J[1], 0, out * (skinWing ? -2.72 : -0.45) * shut, out * -big * 0.45 * late + (skinWing ? out * 0.1 * shut : 0));
+      hang(at + 2, at + 1, J[2], 0, out * ((skinWing ? 2.86 : 0.48) * shut + 0.25 * fly * Math.max(0, late)), out * -big * 0.6 * late);
+      if (skinWing && shut > 0) {
+        const k = mix(0.16, 1, open);
+        for (let b = 0; b < 3; b++) { const m = M[at + b], x = J[b][0] - R[at + b][0]; M[at + b] = m.map((v, e) => (e % 3 === 0 ? v * k : v)); P[at + b] = P[at + b].map((v, e) => v + m[e * 3] * x * (1 - k)); }
+      }
     }
   }
   // Breathing swells the ribs from side to side.

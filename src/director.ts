@@ -8,7 +8,6 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from '
 import { createRequire } from 'node:module';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { LOGO_DURATION, LOGO_VIEWBOX, spaceSandboxLogoDefs, spaceSandboxLogoFrame } from './brand-logo.ts';
 import { startViewer } from './serve.ts';
 import { buildTrailerWav } from './soundtrack.ts';
 
@@ -374,54 +373,24 @@ async function bundleBrandIntro(sourcePath: string): Promise<string | null> {
   return res.outputFiles[0].text;
 }
 
-/** Prepares a page on the local origin to render the built-in Space Sandbox animated vector logo to raw RGBA. */
+/** Prepares a page that draws the built-in logo (viewer/logo.js) and posts each frame as raw RGBA. */
 async function prepareSpaceSandboxLogoPage(page: any, port: number, width: number, height: number, bg = '#080f1c') {
-  const fontCss = loadBrandFontCss();
-  const defs = spaceSandboxLogoDefs(fontCss);
   await page.setViewportSize({ width, height });
   await page.goto(`http://127.0.0.1:${port}/api/systems`);
-  await page.setContent(`<!doctype html><html><head><style>
-    ${fontCss}
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: ${width}px; height: ${height}px; overflow: hidden; background: ${bg}; display: flex; align-items: center; justify-content: center; }
-    svg { display: block; }
-  </style></head><body><svg id="brand" xmlns="http://www.w3.org/2000/svg"></svg></body></html>`);
-  await page.evaluate(() => document.fonts.ready);
-  await page.evaluate(({ w, h, bgColor, box, defsMarkup }: { w: number; h: number; bgColor: string; box: number[]; defsMarkup: string }) => {
-    const maxW = Math.round(w * 0.90);
-    const maxH = Math.round(h * 0.62);
-    const aspect = box[2] / box[3];
-    let svgW = maxW;
-    let svgH = Math.round(svgW / aspect);
-    if (svgH > maxH) { svgH = maxH; svgW = Math.round(svgH * aspect); }
-    const svg = document.getElementById('brand')!;
-    svg.setAttribute('viewBox', box.join(' '));
-    svg.setAttribute('width', String(svgW));
-    svg.setAttribute('height', String(svgH));
-    svg.innerHTML = `${defsMarkup}<g data-frame=""></g>`;
-    const layer = svg.querySelector('[data-frame]')!;
-    const off = new OffscreenCanvas(w, h);
-    const ctx = off.getContext('2d', { willReadFrequently: true })!;
-    const dx = Math.round((w - svgW) * 0.5);
-    const dy = Math.round((h - svgH) * 0.5);
-    (window as any).__renderLogoMarkup = async (frameMarkup: string, streamUrl: string) => {
-      layer.innerHTML = frameMarkup;
-      const markup = new XMLSerializer().serializeToString(svg);
-      const blob = new Blob([markup], { type: 'image/svg+xml;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      try {
-        const img = new Image();
-        await new Promise<void>((ok, no) => { img.onload = () => ok(); img.onerror = no; img.src = url; });
-        ctx.fillStyle = bgColor;
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, dx, dy, svgW, svgH);
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-      const data = ctx.getImageData(0, 0, w, h).data;
-      await fetch(streamUrl, { method: 'POST', body: data });
+  await page.setContent(`<!doctype html><html><head><style>${loadBrandFontCss()}</style></head><body></body></html>`);
+  await page.evaluate(async ({ w, h, bgColor, module }: { w: number; h: number; bgColor: string; module: string }) => {
+    await document.fonts.load('800 40px Orbitron');
+    const { createLogo, LOGO_DURATION } = await import(module);
+    const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const background = [1, 3, 5].map((i) => parseInt(bgColor.slice(i, i + 2), 16) / 255);
+    const draw = createLogo(canvas, { background, scale: 0.86 });
+    const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })!;
+    (window as any).__drawLogo = async (seconds: number, url: string, finished = false) => {
+      draw(finished ? Math.min(LOGO_DURATION, seconds) : seconds);
+      ctx.drawImage(canvas, 0, 0);
+      await fetch(url, { method: 'POST', body: ctx.getImageData(0, 0, w, h).data });
     };
-  }, { w: width, h: height, bgColor: bg, box: [...LOGO_VIEWBOX], defsMarkup: defs });
+  }, { w: width, h: height, bgColor: bg, module: '/logo.js' });
 }
 
 /** Prepares a page on the local origin to render deterministic vector brand intro frames directly to raw RGBA. */
@@ -593,8 +562,7 @@ export async function runDirector(storyboardPath: string, opts: FilmOptions = {}
           if (!shot.source || shot.source === 'space-sandbox') {
             await prepareSpaceSandboxLogoPage(scenePage, port, width, height, shot.background ?? '#080f1c');
             const waitBuf = new Promise<Uint8Array>((r) => { frameResolve = r; });
-            const markup = spaceSandboxLogoFrame(Math.min(LOGO_DURATION, shot.duration * 0.85));
-            await scenePage.evaluate(({ m, u }: { m: string; u: string }) => (window as any).__renderLogoMarkup(m, u), { m: markup, u: streamUrl });
+            await scenePage.evaluate(({ t, u }: { t: number; u: string }) => (window as any).__drawLogo(t, u, true), { t: shot.duration * 0.85, u: streamUrl });
             frame = new Uint8Array(await waitBuf);
             postProcessFrame(frame, width, height, null, 0, 1, letterbox);
           } else {
@@ -735,8 +703,7 @@ export async function runDirector(storyboardPath: string, opts: FilmOptions = {}
         let frame: Uint8Array;
         if (shot.kind === 'brandIntro' && brandMode === 'builtin') {
           const waitBuf = new Promise<Uint8Array>((r) => { frameResolve = r; });
-          const markup = spaceSandboxLogoFrame(sec);
-          await scenePage.evaluate(({ m, urlStr }: { m: string; urlStr: string }) => (window as any).__renderLogoMarkup(m, urlStr), { m: markup, urlStr: streamUrl });
+          await scenePage.evaluate(({ t, urlStr }: { t: number; urlStr: string }) => (window as any).__drawLogo(t, urlStr), { t: sec, urlStr: streamUrl });
           frame = new Uint8Array(await waitBuf);
         } else if (shot.kind === 'brandIntro' && brandMode === 'external') {
           const waitBuf = new Promise<Uint8Array>((r) => { frameResolve = r; });

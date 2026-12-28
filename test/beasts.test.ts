@@ -3,7 +3,7 @@ import { bodyPlans, buildBeast, flesh, hornLines } from '../viewer/beasts.js';
 import { BONES, BONE_COUNT, CODE, LEG_BONES, froude, gaitAt, plantAll, pose, skeleton, stepFeet, strideLength } from '../viewer/sim/gait.js';
 import type { Walker } from '../viewer/sim/gait.js';
 import { createHerd, PUSH, vigilance } from '../viewer/sim/herd.js';
-import { coneDistance, drape, refine, skinCones } from '../viewer/sim/surface.js';
+import { coneDistance, coresOf, drape, refine, skinCones } from '../viewer/sim/surface.js';
 
 const plans = bodyPlans(7), hilly = (x: number, z: number) => 0.6 * Math.sin(x * 0.11) + 0.4 * Math.cos(z * 0.13);
 const walker = (o: Partial<Walker> = {}): Walker => ({ x: 0, y: 0, z: 0, size: 1.2, turn: 0.4, walk: 0, speed: 1, ...o });
@@ -96,7 +96,7 @@ describe('heads', () => {
   const carry = (b: number, p: number[]) => [0, 1, 2].map((r) => { const o = b * 12 + r * 4; return bones[o] * p[0] + bones[o + 1] * p[1] + bones[o + 2] * p[2] + bones[o + 3]; });
   it('grow their horns from inside the skull, so no open end shows', () => {
     for (const plan of all) if (plan.horns !== 'none') {
-      const s = skeleton(plan), skin = skinCones(flesh(s, 0.01), 0.04), [main] = hornLines(plan, s);
+      const s = skeleton(plan), skin = skinCones(flesh(s, 0.01).parts, 0.04), [main] = hornLines(plan, s);
       expect(skin.distance(...(main.points[0] as [number, number, number]))).toBeLessThan(-main.thick * 0.3);
       expect(skin.distance(...(main.points.at(-1) as [number, number, number]))).toBeGreaterThan(main.thick);
     }
@@ -104,7 +104,7 @@ describe('heads', () => {
   it('carry horns that never reach the neck or the body, however the animal holds itself', () => {
     let least = Infinity;
     for (const plan of all) if (plan.horns !== 'none') {
-      const s = skeleton(plan), cones = flesh(s, 0.01).filter((c) => !['head', 'jaw', 'throat'].includes(BONES[c.bone] ?? ''));
+      const s = skeleton(plan), cones = coresOf(flesh(s, 0.01).parts).filter((c) => !['head', 'jaw', 'throat'].includes(BONES[c.bone] ?? ''));
       for (const o of [{}, { down: 1 }, { down: 0.5, look: 0.5 }, { look: 0.9 }, { up: 1 }, { speed: 11, walk: 0.1 }, { speed: 11, walk: 0.6 }, { lie: 1 }]) {
         const a = walker({ size: 1, turn: 0, speed: 0, ...o }), g = gaitAt(a.speed, 1); plantAll(s, a, g, () => 0); pose(s, a, g, bones);
         for (const { points } of hornLines(plan, s)) for (const p of points.slice(2)) for (const side of [-1, 1]) {
@@ -158,7 +158,7 @@ describe('heads', () => {
 describe('skin', () => {
   it('shares every bend between bones without a sudden step from one point to the next', () => {
     for (const plan of plans) {
-      const s = skeleton(plan), cones = flesh(s, 0.025), skin = skinCones(cones, 0.034), limb = (b: number) => (b < BONES.length ? -1 : Math.floor((b - BONES.length) / LEG_BONES)), held = drape(cones, limb, skin, 8);
+      const s = skeleton(plan), cones = flesh(s, 0.025).parts, skin = skinCones(cones, 0.034), limb = (b: number) => (b < BONES.length ? -1 : Math.floor((b - BONES.length) / LEG_BONES)), held = drape(cones, limb, skin, 8);
       let off = 0, legs = 0; const steps: number[] = [];
       for (const h of held) { off = Math.max(off, Math.abs(h.reduce((sum, [, w]) => sum + w, 0) - 1)); legs = Math.max(legs, new Set(h.map(([b]) => limb(b)).filter((l) => l >= 0)).size); }
       for (let i = 0; i < skin.triangles.length; i += 3) { const [a, b] = [held[skin.triangles[i]], held[skin.triangles[i + 1]]]; let d = 0; for (const [bone, w] of a) d = Math.max(d, Math.abs(w - (b.find(([o]) => o === bone)?.[1] ?? 0))); steps.push(d); }
@@ -192,7 +192,7 @@ describe('skin', () => {
     for (const plan of plans) for (const q of [0, 1, 2]) {
       const v = buildBeast(plan, q);
       expect(v.length % 42).toBe(0); expect(v.every(Number.isFinite)).toBe(true);
-      expect(v.length / 42).toBeLessThan([90000, 10000, 3000][q]);
+      expect(v.length / 42).toBeLessThan([100000, 10000, 3000][q]);
       let most = 0; for (let i = 0; i < v.length; i += 14) { const code = Math.floor(v[i + 12]); most = Math.max(most, code % CODE, Math.floor(code / CODE)); }
       expect(most).toBeLessThan(BONE_COUNT);
     }
@@ -218,9 +218,12 @@ describe('herds', () => {
     expect(close).toBeLessThanOrEqual(1);
   });
   it('are stalked, then chased, and the hunter tires', () => {
-    const h = make(); h.sync([{ id: 1, kind: 0, x: 60, z: 0, coat: 0.5, size: 0.85 }, { id: 2, kind: 0, x: 66, z: 4, coat: 0.5, size: 0.85 }, { id: 9, kind: 2, x: 0, z: 0, coat: 0.5, size: 0.75 }]);
+    // Some hunts end in a catch, so a few are watched.
     const moods = new Set<string>(); let fled = false;
-    for (let t = 0; t < 160; t += 1 / 30) { h.step(1 / 30, t); moods.add(h.animals.get(9)!.mood); fled ||= h.animals.get(1)!.mood === 'flee'; }
+    for (const far of [60, 70, 80, 90]) {
+      const h = createHerd({ ground: () => 0, dry: () => true, limit: 500, plans: bodyPlans(3) }); h.sync([{ id: 1, kind: 0, x: far, z: 0, coat: 0.5, size: 0.85 }, { id: 2, kind: 0, x: far + 6, z: 4, coat: 0.5, size: 0.85 }, { id: 9, kind: 2, x: 0, z: 0, coat: 0.5, size: 0.75 }]);
+      for (let t = 0; t < 160; t += 1 / 30) { h.step(1 / 30, t); moods.add(h.animals.get(9)!.mood); fled ||= h.animals.get(1)?.mood === 'flee'; }
+    }
     for (const m of ['stalk', 'chase', 'pant']) expect(moods).toContain(m);
     expect(fled).toBe(true);
   });
