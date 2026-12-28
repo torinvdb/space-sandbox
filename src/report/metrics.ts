@@ -4,6 +4,7 @@
 
 import { makeGrid } from '../core/grid.ts';
 import { BIOMES, SEABEDS, type Globe } from '../core/globe.ts';
+import { LANDFORMS } from '../core/landforms.ts';
 
 export interface Metrics {
   cells: number;
@@ -20,6 +21,8 @@ export interface Metrics {
   biomeShare: Record<string, number>;
   /** Share of the sea floor in each seabed kind. */
   seabedShare: Record<string, number>;
+  /** Share of the land in each landform class. */
+  landformShare: Record<string, number>;
   /** Number of plates that own at least one cell, and the share held by the largest. */
   plates: { count: number; largestShare: number };
   /** Share of the surface that is lake, and the largest river basin in square km. */
@@ -51,9 +54,13 @@ export function measureGlobe(globe: Globe, hasSea: boolean, radiusKm = 6371): Me
   const biomeCount = new Array<number>(BIOMES.length).fill(0);
   const seabedCount = new Array<number>(SEABEDS.length).fill(0);
   const plateCount = new Array<number>(256).fill(0);
+  const landformArea = new Array<number>(LANDFORMS.length).fill(0);
+  let landArea = 0;
   const landHeights: number[] = [];
+  const grid = makeGrid(n);
   for (let i = 0; i < cells; i++) {
     const h = height[i];
+    if (globe.landform[i]) { landformArea[globe.landform[i]] += grid.area[i]; landArea += grid.area[i]; }
     const isLand = !hasSea || region[i] > 0;
     if (isLand) { land++; landSum += h; rLand += rain[i]; landHeights.push(h); } else seaSum += h;
     if (h < hMin) hMin = h; if (h > hMax) hMax = h; hSum += h;
@@ -76,10 +83,11 @@ export function measureGlobe(globe: Globe, hasSea: boolean, radiusKm = 6371): Me
   const seabedShare: Record<string, number> = {};
   const seaCells = cells - seabedCount[0];
   SEABEDS.forEach((name, k) => { if (k > 0 && seabedCount[k]) seabedShare[name] = round(seabedCount[k] / seaCells); });
+  const landformShare: Record<string, number> = {};
+  LANDFORMS.forEach((name, k) => { if (k > 0 && landformArea[k]) landformShare[name] = round(landformArea[k] / landArea); });
   const used = plateCount.filter((c) => c > 0);
   const sea = cells - land;
   // Land masses.
-  const grid = makeGrid(n);
   const surfaceKm2 = 4 * Math.PI * radiusKm * radiusKm;
   const acc = new Map<number, { a: number; x: number; y: number; z: number; top: number; t: number; r: number; b: number[] }>();
   let lakeArea = 0, maxFlow = 0;
@@ -119,6 +127,7 @@ export function measureGlobe(globe: Globe, hasSea: boolean, radiusKm = 6371): Me
     rainMm: { min: rMin, max: rMax, landMean: round(land ? rLand / land : 0, 1) },
     biomeShare,
     seabedShare,
+    landformShare,
     plates: { count: used.length, largestShare: round(Math.max(...used) / cells) },
   };
 }

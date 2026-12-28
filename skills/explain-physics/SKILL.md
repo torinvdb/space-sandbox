@@ -36,7 +36,8 @@ For a single planet, `out/<id>/metrics.json` has the surface numbers: sea share,
    - A gas stays if escape speed is at least six times its thermal speed at the exobase.
    - A giant's heavy element mass follows the measured mass relation. Rings sit inside the Roche limit.
 3. For an element, the periodic table data is in `src/core/elements.ts`, with its sources in the file header.
-4. For a what-if, change one thing with `edits` (`skills/build-star-system`), bake, and compare the two entries.
+4. For ice ages, run `space-sandbox history <planet dir>` and read `history.json`: temperature, ice and sea level every thousand years.
+5. For a what-if, change one thing with `edits` (`skills/build-star-system`), bake, and compare the two entries.
 
 ## How real it is
 

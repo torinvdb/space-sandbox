@@ -6,6 +6,7 @@
 //   climate    heat, seasons, wind, rain and rain shadows    climate.ts
 //   deltas     big rivers build land where they meet the sea
 //   biomes     what grows where
+//   landforms  what shaped each place: ice, rivers, wind, fire landforms.ts
 //   regions    each land mass gets a number                  regions.ts
 //
 // Determinism rule for src/core: only + - * / sqrt floor abs min max round and
@@ -19,6 +20,7 @@ import { drainageArea, erode, flood } from './erosion.ts';
 import { makeGrid } from './grid.ts';
 import { hash3, seedFromString } from './hash.ts';
 import { fbm, smoothstep } from './noise.ts';
+import { classifyLandforms, volcanoOf } from './landforms.ts';
 import { labelLand } from './regions.ts';
 import { buildTectonics } from './tectonics.ts';
 
@@ -56,6 +58,8 @@ export interface Globe {
   region: Uint16Array;
   /** Index into SEABEDS. */
   seabed: Uint8Array;
+  /** Index into LANDFORMS. */
+  landform: Uint8Array;
 }
 
 /** Value below which the given share of samples fall. A fixed histogram keeps it exact. */
@@ -107,11 +111,14 @@ export function bakeGlobe(recipe: Recipe, n: number): Globe {
   }
   const sinkLevel = hasSea ? 0 : null;
 
+  let silt: Float64Array = new Float64Array(cells);
   if (hasAir) {
     const thin = recipe.atmosphere === 'thin' ? 0.35 : 1;
-    erode(grid, h, tect.uplift, sink, {
+    silt = erode(grid, h, tect.uplift, sink, {
       radiusM, k: 2.5e-7 * (0.25 + 1.5 * recipe.wetness) * thin, dt: 200e3,
-      steps: 24, restSteps: Math.round(recipe.age * 24), sinkLevel,
+      steps: 24, restSteps: Math.round(recipe.age * 24), sinkLevel, settle: 0.8,
+      // Rock under its own weight flows, so mountains stop near 10 km on Earth and higher where gravity is weaker (Weisskopf 1975).
+      ceiling: 11000 * Math.min(3, 6371 / recipe.radiusKm) * Math.sqrt(recipe.reliefKm / 6),
     });
     // Shallow hollows left by ice and by slow sagging of the crust. These hold lakes.
     for (let c = 0; c < cells; c++) {
@@ -123,31 +130,41 @@ export function bakeGlobe(recipe: Recipe, n: number): Globe {
     }
   }
 
+  // Volcanoes are younger than the valleys. One is far narrower than a cell, so it lifts the cell's mean by its share.
+  for (let c = 0; c < cells; c++) {
+    if (tect.volcano[c] !== 1 || sink[c]) continue;
+    const v = volcanoOf(seed, c, false), cellM2 = grid.area[c] * radiusM * radiusM;
+    h[c] += Math.min(v.height * 0.4, (v.height * v.reach * v.reach * 0.55) / cellM2);
+  }
+
   const drain = flood(grid, h, sink, sinkLevel);
   const area = drainageArea(grid, drain, sink, radiusM);
 
-  // Deltas: where a big river reaches the sea, its silt builds a fan of low land
-  // out over the shallow shelf. Bigger rivers build wider fans.
+  // Deltas: silt has piled up at river mouths since the seas stopped rising, about 7,000
+  // years ago (Stanley and Warne 1994). A share of it stays by the mouth, and fills the
+  // shallow water there from the shore outward until it is used up.
   const delta = new Uint8Array(cells);
   if (hasSea && hasAir) {
-    for (let c = 0; c < cells; c++) {
+    const cellM2 = (4 * Math.PI * radiusM * radiusM) / cells;
+    for (let i = drain.orderLength - 1; i >= 0; i--) {
+      const c = drain.order[i];
       if (sink[c]) continue;
       const sizeKm = Math.sqrt(area[c] / 1e6);
-      if (sizeKm < 260) continue;
-      let mouth = false;
-      for (let k = 0; k < 8; k++) if (sink[grid.nb[c * 8 + k]]) mouth = true;
-      if (!mouth) continue;
+      if (sizeKm < 260 || !sink[drain.recv[c]]) continue;
       delta[c] = 1;
+      let left = silt[drain.recv[c]] * 7000 * 0.6;
       // On a coarse grid one cell is already wider than any real delta.
-      const rings = n < 128 ? 0 : sizeKm > 700 ? 2 : 1;
       let front = [c];
-      for (let ring = 0; ring < rings; ring++) {
+      for (let ring = 0; ring < 6 && left > cellM2 * 4 && front.length; ring++) {
         const next: number[] = [];
         for (const f of front) for (let k = 0; k < 8; k++) {
           const t = grid.nb[f * 8 + k];
-          // Only the shallow shelf fills in, and only some of it, so the fan has lobes.
           if (!sink[t] || delta[t] || h[t] < -260) continue;
-          if (hash3(seed ^ 0xde17a, t, ring, 0) % 100 > 70 - ring * 20) continue;
+          // Not every bay fills, so the fan has lobes.
+          if (hash3(seed ^ 0xde17a, t, ring, 0) % 100 > 72) continue;
+          const need = (Math.max(6, -h[t]) + 3) * grid.area[t] * radiusM * radiusM;
+          if (need > left * 1.5) { h[t] += (left / need) * -h[t] * 0.5; continue; }
+          left -= need;
           delta[t] = 1;
           sink[t] = 0;
           h[t] = 2 + (hash3(seed ^ 0xde17a, t, 7, 1) % 4);
@@ -219,7 +236,8 @@ export function bakeGlobe(recipe: Recipe, n: number): Globe {
   }
   const region = labelLand(grid, landMask);
   const seabed = buildSeabed(grid, height, temp, biome, flow, tect.plate, landMask, seed);
-  return { n, height, temp, swing, rain, biome, plate: tect.plate, flow, region, seabed };
+  const landform = classifyLandforms({ grid, radiusKm: recipe.radiusKm, h, sink, hasSea, hasAir, temp: climate.temp, swing: climate.swing, rain: climate.rain, biome, flow, delta, volcano: tect.volcano, opening: tect.opening });
+  return { n, height, temp, swing, rain, biome, plate: tect.plate, flow, region, seabed, landform };
 }
 
 /**

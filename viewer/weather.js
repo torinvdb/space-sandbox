@@ -81,16 +81,3 @@ export function stepWeather(s, t, dt, { wind, rain, heading = 0.6, seed = 0, siz
     air: s.air, water: s.water, cloud: s.cloud,
   };
 }
-
-/**
- * Weather that changes by itself: fronts pass every few minutes, bringing cloud,
- * then rain and stronger wind, then clearing. Returns slider values from 0 to 1.
- */
-export function weatherAt(t, seed = 0) {
-  const front = Math.sin((2 * Math.PI * t) / 420 + seed) + 0.45 * Math.sin((2 * Math.PI * t) / 173 + seed * 2.3);
-  const p = clamp((front + 1.45) / 2.9);
-  const clouds = clamp(0.1 + 0.95 * p);
-  const rain = clamp((p - 0.62) / 0.3);
-  const wind = clamp(0.12 + 0.35 * p + 0.25 * rain + 0.08 * Math.sin(t / 19 + seed));
-  return { clouds, rain, wind };
-}

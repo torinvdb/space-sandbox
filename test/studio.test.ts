@@ -75,6 +75,14 @@ describe('studio', () => {
     expect((await post('/api/studio/delete', { path: 'little' })).status).toBe(200);
     expect(existsSync(join(root, 'little'))).toBe(false);
   });
+  it('serves the creature maker and says no to a creature it cannot place', async () => {
+    const page = await fetch(base + '/creature.html');
+    expect(page.status).toBe(200);
+    expect((await get('/api/creatures?planet=nowhere')).body).toEqual({});
+    const bad = await post('/api/studio/creature/place', { planet: 'nowhere', creature: {} });
+    expect(bad.status).toBe(400);
+    expect(bad.body.errors[0]).toMatch(/nowhere/);
+  });
   it('refuses to delete anything that is not a system, planet or place', async () => {
     expect((await post('/api/studio/delete', { path: '..' })).status).toBe(400);
     expect((await post('/api/studio/delete', { path: '.studio' })).status).toBe(400);

@@ -1,10 +1,28 @@
 {
   "name": "space-sandbox",
-  "version": "0.0.1",
-  "description": "Star systems and planets you can fly down to and walk on. One recipe in, a whole world out.",
+  "version": "0.1.0",
+  "description": "Star systems, planets, living ecosystems, and anatomical creatures you can fly down to, sculpt, evolve, and export. One recipe in, a whole world out.",
   "license": "MIT",
   "type": "module",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/torinvdb/space-sandbox.git"
+  },
+  "homepage": "https://github.com/torinvdb/space-sandbox#readme",
+  "bugs": {
+    "url": "https://github.com/torinvdb/space-sandbox/issues"
+  },
+  "keywords": [
+    "space",
+    "procedural-generation",
+    "planets",
+    "terrain",
+    "webgpu",
+    "creatures",
+    "ecosystem",
+    "gltf",
+    "simulation"
+  ],
   "engines": {
     "node": ">=22"
   },

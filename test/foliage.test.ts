@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildPlant, PICK_STEP, TREE_FADE, treeLevels, VERTEX_FLOATS } from '../viewer/flora.js';
+import { buildPlant, LEAF_FADE, PICK_STEP, TREE_FADE, treeLevels, VERTEX_FLOATS } from '../viewer/flora.js';
 
 const stride = VERTEX_FLOATS;
 
@@ -18,12 +18,13 @@ describe('tree geometry', () => {
   it('keeps the same trunk and first fork when the crown becomes cards', () => {
     for (const kind of [0, 1, 2, 4, 5]) {
       const near = buildPlant(kind, 0, 0), cards = buildPlant(kind, 0, 1);
-      for (let segment = 0; segment < 10; segment++) {
-        const a = ringCentre(near, 16, segment), b = ringCentre(cards, 7, segment);
+      // The foot of the trunk takes 6 extra rings close up and 2 as cards.
+      for (let segment = 2; segment < 10; segment++) {
+        const a = ringCentre(near, 30, segment + 6), b = ringCentre(cards, 8, segment + 2);
         a.forEach((v, axis) => expect(v).toBeCloseTo(b[axis], 5));
       }
-      const branch = ringCentre(near.subarray(16 * 60 * stride), 8, 2);
-      const other = ringCentre(cards.subarray(7 * 60 * stride), 3, 2);
+      const branch = ringCentre(near.subarray(30 * 96 * stride), 8, 2);
+      const other = ringCentre(cards.subarray(8 * 72 * stride), 3, 2);
       branch.forEach((v, axis) => expect(v).toBeCloseTo(other[axis], 5));
     }
   });
@@ -51,8 +52,13 @@ describe('tree geometry', () => {
     expect(treeLevels(35)).toEqual([1]);
     expect(treeLevels(300)).toEqual([2]);
     for (let d = TREE_FADE[0] + 0.1; d < TREE_FADE[1]; d += 0.2) {
-      for (const offset of [-PICK_STEP, 0, PICK_STEP]) expect(treeLevels(d + offset)).toEqual([0, 1]);
+      for (const offset of [-PICK_STEP, 0, PICK_STEP]) expect(treeLevels(d + offset)).toEqual([3, 1]);
     }
+    for (let d = LEAF_FADE[0] + 0.1; d < LEAF_FADE[1]; d += 0.2) {
+      for (const offset of [-PICK_STEP, 0, PICK_STEP]) expect(treeLevels(d + offset)).toEqual([0, 3]);
+    }
+    // Past the first few metres a tree is drawn with far fewer triangles.
+    for (const kind of [0, 1, 2, 4, 5]) expect(buildPlant(kind, 0, 3).length).toBeLessThan(0.62 * buildPlant(kind, 0, 0).length);
     const vertices = buildPlant(0, 0, 0).length + buildPlant(0, 0, 1).length;
     expect(vertices / (3 * stride)).toBeLessThan(67394);
   });
@@ -61,6 +67,20 @@ describe('tree geometry', () => {
     const a = buildPlant(4, 1, 1);
     expect(a.every(Number.isFinite)).toBe(true);
     expect(Buffer.from(a.buffer).equals(Buffer.from(buildPlant(4, 1, 1).buffer))).toBe(true);
-    expect(ringCentre(a, 7, 9)).not.toEqual(ringCentre(buildPlant(4, 2, 1), 7, 9));
+    expect(ringCentre(a, 8, 9)).not.toEqual(ringCentre(buildPlant(4, 2, 1), 8, 9));
+  });
+
+  it('keeps every far crown on a limb', () => {
+    for (const kind of [0, 2, 4, 5]) for (let variant = 0; variant < 3; variant++) {
+      const v = buildPlant(kind, variant, 2), wood: number[][] = [], leaves: number[][] = [];
+      for (let i = 0; i < v.length; i += VERTEX_FLOATS) (v[i + 11] === -15 ? leaves : wood).push([v[i], v[i + 1], v[i + 2]]);
+      // A far leaf mass is 24 triangles in a row. Its middle must sit near the end of a limb, not in open air.
+      for (let i = 0; i < leaves.length; i += 72) {
+        const mass = leaves.slice(i, i + 72), middle = [0, 1, 2].map((k) => mass.reduce((sum, p) => sum + p[k], 0) / mass.length);
+        const size = Math.max(...mass.map((p) => Math.hypot(p[0] - middle[0], p[1] - middle[1], p[2] - middle[2])));
+        const gap = Math.min(...wood.map((p) => Math.hypot(p[0] - middle[0], p[1] - middle[1], p[2] - middle[2])));
+        expect(gap).toBeLessThan(size);
+      }
+    }
   });
 });

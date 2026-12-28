@@ -28,7 +28,7 @@ describe('globe', () => {
     // If this fails after an intended change to the generator, update the hash
     // and say so in the change description. If it fails on a new machine with
     // no code change, that is a determinism bug.
-    expect(hashGlobe(bakeGlobe(DEFAULTS, N)).height).toBe('9c7ec90ec672ef5318a7fad2b8233ef465ba25328dc64e4e32f2c3b14567e9ae');
+    expect(hashGlobe(bakeGlobe(DEFAULTS, N)).height).toBe('9e3b81d4e6e2e4c20f9dbc9ff0383e90d2454d423057d85cb20171dc77d197d6');
   });
   it('gives a different world for a different seed', () => {
     const other = { ...DEFAULTS, seed: 'another' };

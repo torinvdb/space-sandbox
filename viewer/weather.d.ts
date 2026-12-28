@@ -9,4 +9,3 @@ export interface Flow {
   air: [number, number]; water: [number, number]; cloud: [number, number];
 }
 export function stepWeather(s: object, t: number, dt: number, o: { wind: number; rain: number; heading?: number; seed?: number; size?: number; tideSpeed?: number }): Flow;
-export function weatherAt(t: number, seed?: number): { clouds: number; rain: number; wind: number };

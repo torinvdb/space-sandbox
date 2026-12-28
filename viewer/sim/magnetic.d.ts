@@ -1,0 +1,1 @@
+export function magneticField(o: { coreKm: number; coreDensity: number; radiusKm: number; dayHours: number; aAu?: number; windStrength?: number }): { moment: number; equatorMicrotesla: number; standoffRadii?: number; ovalLat: number };

@@ -1,4 +1,4 @@
-// A star system from a recipe: one star, its planets, their moons and rings.
+// A star system from a recipe: one star or a pair, the planets, their moons and rings.
 //
 // Units: masses in Earth masses (the star in Sun masses), distances in AU for
 // orbits and km for radii, angles in degrees, temperatures in kelvin.
@@ -11,14 +11,27 @@ import { DEFAULTS as PLANET_DEFAULTS, type Atmosphere, type Recipe } from '../re
 import { rand01, seedFromString } from './hash.ts';
 import { estimateAir, giantComposition, rockyBulk, rockyComposition, rocheLimit, type Bulk, type Composition } from './composition.ts';
 import { detExp } from './interior.ts';
+import { COMPANIONS, closestRoundBoth, warmingLight, widestRoundOne, type Companion, type CompanionKind } from './companion.ts';
+import { makeBelts, makeComets, type Belt, type Comet } from './smallbodies.ts';
+
+export const CENTRES = ['star', 'black hole'] as const;
+export type Centre = (typeof CENTRES)[number];
 
 export interface SystemRecipe {
   kind: 'system';
   id: string;
   description: string;
   seed: string;
-  /** Star mass in Sun masses, 0.08 to 8. 0 picks one from the seed. */
+  /** What the planets go round. */
+  centre: Centre;
+  /** Mass of the centre in Sun masses: 0.08 to 8 for a star, 3 to 40 for a black hole. 0 picks one from the seed. */
   starMass: number;
+  /** A second star: none, close (the planets go round both) or wide (it circles outside the planets). */
+  companion: CompanionKind;
+  /** Mass of the second star in Sun masses, at most the first star's. 0 picks one from the seed. */
+  companionMass: number;
+  /** Mean distance between the two stars in AU. 0 picks one that leaves room for the planets. */
+  companionAu: number;
   /** Number of planets, 1 to 12. 0 picks a number from the seed. */
   planets: number;
   /** Moon abundance, 0 (none) to 2 (twice the usual). */
@@ -27,6 +40,10 @@ export interface SystemRecipe {
   habitable: boolean;
   /** Star metallicity [Fe/H] in dex, -1 to 0.5. Metal-rich stars form more giant planets. */
   metallicity: number;
+  /** Number of bright comets, 0 to 8. */
+  comets: number;
+  /** Debris in the belts, 0 (none) to 2 (twice the solar system's). */
+  belts: number;
   /** Changes to single bodies, by id: mass, layer shares, orbit. Everything else follows from the physics. */
   edits: Record<string, BodyEdit>;
 }
@@ -50,11 +67,11 @@ export const EDIT_RANGES: Record<keyof BodyEdit, [number, number]> = {
 
 export const SYSTEM_DEFAULTS: SystemRecipe = {
   kind: 'system', id: 'system', description: '', seed: 'first-light',
-  starMass: 0, planets: 0, moons: 1, habitable: true, metallicity: 0, edits: {},
+  centre: 'star', starMass: 0, companion: 'none', companionMass: 0, companionAu: 0, planets: 0, moons: 1, habitable: true, metallicity: 0, comets: 3, belts: 1, edits: {},
 };
 
 export const SYSTEM_RANGES: Record<string, [number, number]> = {
-  starMass: [0, 8], planets: [0, 12], moons: [0, 2], metallicity: [-1, 0.5],
+  starMass: [0, 40], companionMass: [0, 8], companionAu: [0, 10000], planets: [0, 12], moons: [0, 2], metallicity: [-1, 0.5], comets: [0, 8], belts: [0, 2],
 };
 
 export type BodyKind = 'rocky' | 'gas giant' | 'ice giant';
@@ -65,10 +82,28 @@ export interface Star {
   luminosity: number;
   radiusKm: number;
   temperatureK: number;
-  /** Harvard class letter, O to M. */
+  /** Harvard class letter, O to M, or BH for a black hole. */
   spectralClass: string;
   /** [Fe/H] in dex. */
   metallicity?: number;
+  /** Set for a black hole. The radius is then that of the event horizon. */
+  blackHole?: BlackHole;
+}
+
+export interface BlackHole {
+  /** Radius of the event horizon, 2GM/c^2, in km. */
+  horizonKm: number;
+  /** Radius of the dark disc a distant viewer sees, sqrt(27)/2 horizon radii. */
+  shadowKm: number;
+  /** The last stable circular orbit, 3 horizon radii: the inner edge of the gas disc. */
+  discInnerKm: number;
+  discOuterKm: number;
+  /** Hottest part of the disc. */
+  discPeakK: number;
+  /** Gas falling in, in Earth masses a year. */
+  feedEarthPerYear: number;
+  /** Tilt of the disc from the plane of the planets. */
+  discTiltDeg: number;
 }
 
 export interface Orbit {
@@ -115,9 +150,13 @@ export interface StarSystem {
   formatVersion: 1;
   recipe: SystemRecipe;
   star: Star;
+  /** The second star, or null. Files baked before pairs existed have no such field. */
+  companion: Companion | null;
   /** Habitable zone and frost line in AU. */
   zones: { habitableInner: number; habitableOuter: number; frostLine: number };
   bodies: Body[];
+  comets: Comet[];
+  belts: Belt[];
 }
 
 const EARTH_RADIUS_KM = 6371;
@@ -147,6 +186,33 @@ export function makeStar(massSun: number): Star {
   return { massSun: m, luminosity, radiusKm: Math.round(radius * SUN_RADIUS_KM), temperatureK: Math.round(temperatureK), spectralClass };
 }
 
+/**
+ * A quiet black hole with a thin gas disc, as in an old X-ray binary. The disc
+ * is the only light, so its feeding rate is set by the light wanted: half a Sun
+ * for each Sun mass, about 1/60,000 of the most the hole could give off.
+ */
+export function makeBlackHole(massSun: number, tilt: number): Star {
+  const luminosity = 0.5 * massSun;
+  const horizonKm = 2.95325 * massSun;
+  // A thin disc around a hole that does not spin turns 5.72 percent of the falling mass to light.
+  const watts = luminosity * 3.828e26;
+  const feedKgPerS = watts / (0.0572 * 8.98755e16);
+  // Shakura and Sunyaev (1973): T^4 = 3GM m' / (8 pi sigma r^3) (1 - sqrt(r_in / r)), hottest at 49/36 r_in, where T is 0.488 T*.
+  const inner = 3 * horizonKm * 1000;
+  const star4 = (3 * 1.32712e20 * massSun * feedKgPerS) / (8 * 3.14159265 * 5.670374e-8 * inner * inner * inner);
+  const discPeakK = 0.488 * quarter(star4);
+  return {
+    massSun, luminosity, radiusKm: Math.round(horizonKm * 100) / 100,
+    // Past about 40,000 K a body's visible colour no longer changes.
+    temperatureK: Math.round(Math.min(discPeakK, 40000)), spectralClass: 'BH',
+    blackHole: {
+      horizonKm: Math.round(horizonKm * 100) / 100, shadowKm: Math.round(horizonKm * 2.598076 * 100) / 100,
+      discInnerKm: Math.round(horizonKm * 300) / 100, discOuterKm: Math.round(horizonKm * 1400) / 100,
+      discPeakK: Math.round(discPeakK), feedEarthPerYear: Math.round((feedKgPerS * 3.15576e7 / 5.9722e24) * 1e9) / 1e9,
+      discTiltDeg: Math.round(tilt * 10) / 10,
+    },
+  };
+}
 
 /** Giant radii flatten out near Jupiter's size whatever the mass. */
 function giantRadiusKm(massEarth: number): number {
@@ -255,13 +321,53 @@ function mutualHill(a1: number, m1: number, a2: number, m2: number, starEarth: n
   return ((a1 + a2) / 2) * cbrt((m1 + m2) / (3 * starEarth));
 }
 
+/** Mass of the second star: from the recipe, or 0.3 to 0.95 of the first. */
+function pairMass(asked: number, first: number, draw: number): number {
+  return Math.min(first, Math.max(0.08, asked > 0 ? asked : Math.round(first * (0.3 + 0.65 * draw) * 100) / 100));
+}
+
+const pairOrbit = (a: number, e: number, tilt: number, draws: number[]): Orbit => ({
+  a: Math.round(a * 1e5) / 1e5, e: Math.round(e * 1000) / 1000, inclinationDeg: Math.round(tilt * 100) / 100,
+  nodeDeg: Math.round(360 * draws[1]), periapsisDeg: Math.round(360 * draws[2]), meanAnomalyDeg: Math.round(360 * draws[3]),
+});
+
+/** Two stars in the middle, close enough to leave the habitable zone stable unless the recipe says otherwise. */
+function placeClose(askedAu: number, star: Star, partner: Star, sqrtL: number, draws: number[]): Companion {
+  const e = 0.3 * draws[0] * draws[1], mu = partner.massSun / (star.massSun + partner.massSun);
+  // Closer than about three times their radii the two would trade gas.
+  const touching = (3 * (star.radiusKm + partner.radiusKm)) / AU_KM / (1 - e);
+  const orbit = pairOrbit(Math.max(askedAu > 0 ? askedAu : (0.1 + 0.12 * draws[3]) * sqrtL, touching), e, 0.6 * draws[2], draws);
+  return { ...partner, mode: 'close', orbit, stableAu: Math.round(orbit.a * closestRoundBoth(mu, orbit.e) * 1e4) / 1e4 };
+}
+
+/** The second star far out, where the outermost planet still has a stable orbit unless the recipe says otherwise. */
+function placeWide(askedAu: number, star: Star, partner: Star, outermostAu: number, draws: number[]): Companion {
+  const e = 0.15 + 0.4 * draws[0], mu = partner.massSun / (star.massSun + partner.massSun), reach = widestRoundOne(mu, e);
+  const orbit = pairOrbit(askedAu > 0 ? askedAu : (outermostAu / reach) * (1.3 + 1.2 * draws[1]), e, 25 * draws[2], draws);
+  return { ...partner, mode: 'wide', orbit, stableAu: Math.round(orbit.a * widestRoundOne(mu, orbit.e) * 1e4) / 1e4 };
+}
+
+/** Comets that dive between a close pair, or swing out past the reach of a wide one, are soon thrown out. */
+function cometLasts(comet: Comet, companion: Companion | null): boolean {
+  if (!companion) return true;
+  return companion.mode === 'close' ? comet.perihelionAu > companion.stableAu * 0.5 : comet.orbit.a * (1 + comet.orbit.e) < companion.stableAu;
+}
+
 export function buildSystem(recipe: SystemRecipe): StarSystem {
   const seed = seedFromString(recipe.seed) ^ 0x5157;
   const r = (index: number, ch: number) => rand01(seed, index, ch);
   // Most stars are small. Draw the mass so dwarfs come up more than bright stars.
-  const massSun = recipe.starMass > 0 ? recipe.starMass : Math.round((0.35 + 1.1 * r(0, 1) * r(0, 2) + 0.25 * r(0, 3)) * 100) / 100;
-  const star = { ...makeStar(massSun), metallicity: recipe.metallicity };
-  const sqrtL = Math.sqrt(star.luminosity);
+  const hole = recipe.centre === 'black hole';
+  const massSun = recipe.starMass > 0 ? recipe.starMass : hole ? Math.round((5 + 10 * r(0, 1)) * 10) / 10
+    : Math.round((0.35 + 1.1 * r(0, 1) * r(0, 2) + 0.25 * r(0, 3)) * 100) / 100;
+  const star: Star = { ...(hole ? makeBlackHole(massSun, 4 + 14 * r(0, 2)) : makeStar(massSun)), metallicity: recipe.metallicity };
+  const second = recipe.companion !== 'none' && !hole;
+  const close = second && recipe.companion === 'close';
+  const partner = second ? { ...makeStar(pairMass(recipe.companionMass, massSun, r(0, 70))), metallicity: recipe.metallicity } : null;
+  /** Mass and light the planets go round. */
+  const centralSun = massSun + (close ? partner!.massSun : 0);
+  const centralLight = star.luminosity + (close ? partner!.luminosity : 0);
+  const sqrtL = Math.sqrt(centralLight);
   const zones = {
     habitableInner: Math.round(0.95 * sqrtL * 1000) / 1000,
     habitableOuter: Math.round(1.37 * sqrtL * 1000) / 1000,
@@ -272,11 +378,15 @@ export function buildSystem(recipe: SystemRecipe): StarSystem {
   // Spacing: each orbit a jittered 1.5 to 2.3 times the last, as in compact
   // multi-planet systems.
   const a: number[] = [];
-  let at = (0.06 + 0.12 * r(0, 5)) * sqrtL;
+  let companion: Companion | null = close ? placeClose(recipe.companionAu, star, partner!, sqrtL, [r(0, 71), r(0, 72), r(0, 73), r(0, 74)]) : null;
+  // Nothing lasts closer to a pair than the stable limit, so the first orbit starts outside it.
+  const nearest = companion ? companion.stableAu * 1.15 : 0;
+  let at = Math.max((0.06 + 0.12 * r(0, 5)) * sqrtL, nearest);
   for (let i = 0; i < count; i++) { a.push(at); at *= 1.5 + 0.8 * r(i, 6); }
   let habitableIndex = -1, habitableAt = 0;
-  if (recipe.habitable) {
-    const centre = (zones.habitableInner + zones.habitableOuter) / 2;
+  const zoneCentre = (zones.habitableInner + zones.habitableOuter) / 2;
+  if (recipe.habitable && zoneCentre > nearest) {
+    const centre = zoneCentre;
     // The planet nearest the zone centre, by ratio, is moved to it.
     let best = 0, bestGap = Infinity;
     for (let i = 0; i < count; i++) {
@@ -285,11 +395,13 @@ export function buildSystem(recipe: SystemRecipe): StarSystem {
     }
     // Put it where a standard atmosphere gives a mean of 10 to 22 C.
     const wantK = 283 + 12 * r(0, 7) - GREENHOUSE_K.standard;
-    const k = (278.6 * quarter(star.luminosity) * quarter(0.7)) / wantK;
+    const k = (278.6 * quarter(centralLight) * quarter(0.7)) / wantK;
     const scale = (k * k) / a[best];
     for (let i = 0; i < count; i++) a[i] *= scale;
     habitableIndex = best;
     habitableAt = a[best];
+    // Orbits that this moved inside the limit of a pair go to the outer edge instead.
+    while (a[0] < nearest && habitableIndex > 0) { a.shift(); a.push(a[a.length - 1] * (1.5 + 0.8 * r(habitableIndex, 6))); habitableIndex--; }
   }
 
   // Giant planets form more often around metal-rich stars: P ~ 10^(2 [Fe/H]) (Fischer & Valenti 2005).
@@ -320,7 +432,7 @@ export function buildSystem(recipe: SystemRecipe): StarSystem {
   }
 
   // Push orbits apart until each pair is at least 9 mutual Hill radii apart.
-  const starEarth = massSun * EARTH_PER_SUN_MASS;
+  const starEarth = centralSun * EARTH_PER_SUN_MASS;
   for (let i = 1; i < count; i++) {
     const need = a[i - 1] + 9 * mutualHill(a[i - 1], masses[i - 1], a[i], masses[i], starEarth);
     if (a[i] < need) { const push = need / a[i]; for (let k = i; k < count; k++) a[k] *= push; }
@@ -329,16 +441,23 @@ export function buildSystem(recipe: SystemRecipe): StarSystem {
   // factor puts it back and keeps the Hill spacing, which grows with distance.
   if (habitableIndex >= 0) { const back = habitableAt / a[habitableIndex]; for (let i = 0; i < count; i++) a[i] *= back; }
   for (let i = 0; i < count; i++) { const set = edits[LETTERS[i]]?.a; if (set !== undefined) a[i] = set; }
+  if (second && !close) {
+    companion = placeWide(recipe.companionAu, star, partner!, a[count - 1], [r(0, 71), r(0, 72), r(0, 73), r(0, 74)]);
+    // A second star nearer than the planets need strips the outer ones away. The first always finds room.
+    a[0] = Math.min(a[0], companion.stableAu * 0.8);
+  }
+  const lasting = companion?.mode === 'wide' ? Math.max(1, a.filter((x) => x <= companion!.stableAu).length) : count;
 
   const bodies: Body[] = [];
   const moonScale = recipe.moons;
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < lasting; i++) {
     const id = LETTERS[i];
     const kind = kinds[i];
     const m = masses[i];
     const rocky = kind === 'rocky';
     const albedo = rocky ? 0.3 : 0.4;
-    const eqK = equilibriumK(star.luminosity, a[i], albedo);
+    const light = warmingLight(star, companion, a[i]);
+    const eqK = equilibriumK(light, a[i], albedo);
     const edit = edits[id];
     const tilt = edit?.axialTiltDeg ?? (r(i, 11) < 0.15 ? 40 + 50 * r(i, 12) : 30 * r(i, 12));
     const planet: Body = {
@@ -393,7 +512,7 @@ export function buildSystem(recipe: SystemRecipe): StarSystem {
       const targetKm = rocky ? 400 + 1500 * r(mi, 40) : 250 + 2400 * r(mi, 40) * r(mi, 41);
       const rr = (targetKm * 1000) / EARTH_RADIUS_M;
       const moonMass = moonEdit?.massEarth ?? Math.round(rr * rr * rr * ((icy ? 1900 : 3300) / 5514) * 100000) / 100000;
-      const moonEq = equilibriumK(star.luminosity, a[i], 0.3);
+      const moonEq = equilibriumK(light, a[i], 0.3);
       const moon: Body = {
         id: moonId, name: `${recipe.id} ${id} ${ROMAN[k]}`, parent: id, kind: 'rocky',
         massEarth: moonMass, radiusKm: 0,
@@ -414,7 +533,13 @@ export function buildSystem(recipe: SystemRecipe): StarSystem {
       ma *= 1.5 + 0.9 * r(mi, 50);
     }
   }
-  return { formatVersion: 1, recipe, star, zones, bodies };
+  const planets = bodies.filter((b) => b.parent === 'star').sort((p, q) => p.orbit.a - q.orbit.a);
+  // Showers go to the first world with a sea, or failing that to the first with air to burn meteors in.
+  const home = planets.find((p) => p.world && p.world.oceanFraction > 0 && p.surfaceK > 263 && p.surfaceK < 310) ?? planets.find((p) => p.world && p.atmosphere !== 'none');
+  return {
+    formatVersion: 1, recipe, star, companion, zones, bodies,
+    comets: makeComets(recipe.comets, seed, planets, sqrtL, home).filter((c) => cometLasts(c, companion)), belts: makeBelts(recipe.belts, seed, planets),
+  };
 }
 
 /** Checks a parsed system recipe and fills defaults. Never throws. */
@@ -455,7 +580,18 @@ export function validateSystemRecipe(input: unknown): { recipe: SystemRecipe | n
     if ((e.iron ?? 0) + (e.water ?? 0) > 0.98) errors.push(`"edits.${id}": iron and water together leave no room for rock.`);
   }
   if (typeof out.id === 'string' && !/^[a-z0-9][a-z0-9-]{0,47}$/.test(out.id)) errors.push('"id" must be lowercase letters, digits and hyphens, at most 48 characters.');
-  if (typeof out.planets === 'number' && !Number.isInteger(out.planets)) errors.push('"planets" must be a whole number.');
-  if (typeof out.starMass === 'number' && out.starMass > 0 && out.starMass < 0.08) errors.push('"starMass" below 0.08 is a brown dwarf, not a star. Use 0.08 to 8, or 0 to pick one.');
+  for (const key of ['planets', 'comets']) if (typeof out[key] === 'number' && !Number.isInteger(out[key])) errors.push(`"${key}" must be a whole number.`);
+  if (typeof out.centre === 'string' && !(CENTRES as readonly string[]).includes(out.centre)) errors.push(`"centre" is "${out.centre}". Choose one of: ${CENTRES.join(', ')}.`);
+  const mass = typeof out.starMass === 'number' ? out.starMass : 0;
+  if (out.centre === 'black hole' && mass > 0 && mass < 3) errors.push('"starMass" below 3 is too light for a black hole. Use 3 to 40, or 0 to pick one.');
+  if (out.centre === 'star' && mass > 8) errors.push('"starMass" above 8 burns out before planets settle. Use 0.08 to 8, 0 to pick one, or set "centre" to "black hole".');
+  if (out.centre === 'star' && mass > 0 && mass < 0.08) errors.push('"starMass" below 0.08 is a brown dwarf, not a star. Use 0.08 to 8, or 0 to pick one.');
+  if (typeof out.companion === 'string') {
+    if (!(COMPANIONS as readonly string[]).includes(out.companion)) errors.push(`"companion" is "${out.companion}". Choose one of: ${COMPANIONS.join(', ')}.`);
+    else if (out.companion !== 'none' && out.centre === 'black hole') errors.push('"companion" needs a star at the centre. Set "centre" to "star" or "companion" to "none".');
+  }
+  const second = typeof out.companionMass === 'number' ? out.companionMass : 0;
+  if (second > 0 && second < 0.08) errors.push('"companionMass" below 0.08 is a brown dwarf, not a star. Use 0.08 or more, or 0 to pick one.');
+  if (second > 0 && mass > 0 && second > mass) errors.push('"companionMass" is more than "starMass". Give the heavier star as "starMass".');
   return { recipe: errors.length ? null : (out as unknown as SystemRecipe), errors, defaulted };
 }

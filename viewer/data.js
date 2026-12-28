@@ -1,4 +1,7 @@
+import { cellOfDirection } from './cubesphere.js';
 import { mineralTints } from './materials.js';
+import { toHalf } from './half.js';
+import { weatherMaps } from './sim/globalweather.js';
 // Loads a baked planet and turns its maps into two cube textures for the viewer.
 //   colour   rgba8: surface colour, alpha 1 for water, 0.5 for ice, 0.25 for molten rock, 0 for land
 //   shape    rgba16float: ground slope as a world-space vector, alpha is rain from 0 to 1
@@ -9,16 +12,18 @@ import { mineralTints } from './materials.js';
 // height inside a biome; coasts follow a ragged line; rivers are drawn as lines
 // from cell to cell; and the slope map gains relief finer than a cell.
 
-const LAND = [
+export { cellOfDirection };
+
+export const LAND = [
   [20, 60, 110], [236, 240, 245], [150, 148, 128], [58, 88, 62], [62, 110, 56], [128, 150, 78],
   [206, 178, 128], [170, 158, 86], [36, 96, 44], [128, 118, 108], [178, 166, 112], [40, 96, 150],
   [72, 104, 70], [30, 82, 52], [226, 222, 210], [222, 184, 120], [138, 140, 110], [140, 138, 86],
   [118, 86, 64], [52, 26, 20],
 ];
 // Sea floor seen through shallow water, mixed over the depth colour. Index into the seabed list.
-const SEABED = [null, null, null, [70, 200, 196], [50, 96, 80], [72, 150, 118], null, [3, 10, 34], null, null];
-const SEABED_MIX = [0, 0, 0, 0.6, 0.45, 0.45, 0, 0.5, 0, 0];
-const RIVER = [46, 98, 150];
+const SEABED = [null, null, null, [62, 152, 150], [40, 84, 78], [58, 122, 104], null, [3, 10, 34], null, null];
+const SEABED_MIX = [0, 0, 0, 0.45, 0.4, 0.4, 0, 0.5, 0, 0];
+const RIVER = [30, 58, 78];
 const SILT = [120, 122, 92];
 
 const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -36,27 +41,6 @@ function faceDirection(face, u, v) {
   }
   const inv = 1 / Math.hypot(x, y, z);
   return [x * inv, y * inv, z * inv];
-}
-
-export function cellOfDirection(n, x, y, z) {
-  const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
-  let face, u, v;
-  if (ax >= ay && ax >= az) { if (x > 0) { face = 0; u = -z / ax; v = y / ax; } else { face = 1; u = z / ax; v = y / ax; } }
-  else if (ay >= az) { if (y > 0) { face = 2; u = x / ay; v = -z / ay; } else { face = 3; u = x / ay; v = z / ay; } }
-  else if (z > 0) { face = 4; u = x / az; v = y / az; } else { face = 5; u = -x / az; v = y / az; }
-  const i = Math.min(n - 1, Math.max(0, Math.floor((u + 1) * 0.5 * n)));
-  const j = Math.min(n - 1, Math.max(0, Math.floor((v + 1) * 0.5 * n)));
-  return face * n * n + j * n + i;
-}
-
-const halfBuffer = new Float32Array(1), halfBits = new Uint32Array(halfBuffer.buffer);
-function toHalf(value) {
-  halfBuffer[0] = value;
-  const x = halfBits[0], sign = (x >>> 16) & 0x8000;
-  let exp = ((x >>> 23) & 0xff) - 112, frac = x & 0x7fffff;
-  if (exp <= 0) return sign;
-  if (exp >= 31) return sign | 0x7c00;
-  return sign | (exp << 10) | (frac >>> 13);
 }
 
 // Value noise on a lattice, for ragged coasts. Display only, so ordinary maths is fine.
@@ -81,10 +65,11 @@ async function loadMap(base, entry, Type) {
 
 const isWater = (kind) => kind === 0 || kind === 11;
 
-export function colourOf(maps, recipe, c, drawRivers, tint) {
+/** snow: false leaves out the yearly mean snow on cold land, for views that lay it by season. */
+export function colourOf(maps, recipe, c, drawRivers, tint, snow = true) {
   const h = maps.height[c], kind = maps.biome[c];
   if (kind === 0) {
-    const sea = mix([58, 150, 172], [4, 16, 48], Math.sqrt(clamp01(-h / 4000)));
+    const sea = mix([44, 112, 132], [4, 16, 44], Math.sqrt(clamp01(-h / 3000)));
     const bed = maps.seabed[c];
     return SEABED[bed] ? mix(sea, SEABED[bed], SEABED_MIX[bed]) : sea;
   }
@@ -94,7 +79,7 @@ export function colourOf(maps, recipe, c, drawRivers, tint) {
   else if (kind === 18) col = mix([96, 70, 56], [160, 120, 88], clamp01((h + recipe.reliefKm * 400) / (recipe.reliefKm * 1200)));
   else if (kind !== 1 && kind !== 14) {
     col = mix(col, [124, 112, 100], clamp01((h - 2200) / 2500) * 0.8);
-    if (maps.temp[c] < -300) col = mix(col, [236, 240, 245], clamp01((-300 - maps.temp[c]) / 600));
+    if (snow && maps.temp[c] < -300) col = mix(col, [236, 240, 245], clamp01((-300 - maps.temp[c]) / 600));
   }
   // Restrict the tint to exposed minerals and dry soil.
   const mineral = kind === 9 || kind === 18 ? tint.rock : kind === 6 || kind === 15 ? tint.sand : null;
@@ -121,6 +106,7 @@ export async function loadPlanet(device, id, detail = 1, elements) {
     height: await loadMap(base, m.height, Int16Array), temp: await loadMap(base, m.temp, Int16Array),
     rain: await loadMap(base, m.rain, Uint16Array), biome: await loadMap(base, m.biome, Uint8Array),
     flow: await loadMap(base, m.flow, Uint16Array),
+    swing: m.swing ? await loadMap(base, m.swing, Int16Array) : new Int16Array(6 * n * n),
     // Planets baked before the sea floor map existed have none.
     seabed: m.seabed ? await loadMap(base, m.seabed, Uint8Array) : new Uint8Array(6 * n * n),
   };
@@ -131,12 +117,23 @@ export async function loadPlanet(device, id, detail = 1, elements) {
   const S0 = n * Math.min(Math.max(1, Math.min(8, Math.floor(detail))), 2);
   const shape = device.createTexture({ size: [S0, S0, 6], format: 'rgba16float', dimension: '2d', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
 
+  // Mean temperature and half the summer to winter gap, in C, for snow and sea ice; where rock is molten; height in metres.
+  const climate = device.createTexture({ size: [n, n, 6], format: 'rgba16float', dimension: '2d', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  for (let face = 0; face < 6; face++) {
+    const row = new Uint16Array(n * n * 4);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const c = face * n * n + j * n + i, o = ((n - 1 - j) * n + i) * 4;
+      row[o] = toHalf(maps.temp[c] / 100); row[o + 1] = toHalf(maps.swing[c] / 100); row[o + 2] = maps.biome[c] === 19 ? 0x3c00 : 0; row[o + 3] = toHalf(maps.height[c]);
+    }
+    device.queue.writeTexture({ texture: climate, origin: [0, 0, face] }, row, { bytesPerRow: n * 8, rowsPerImage: n }, [n, n, 1]);
+  }
+
   // Per cell: colour, and whether it is water.
   const cells = 6 * n * n;
   const cellCol = new Float32Array(cells * 3), wet = new Float32Array(cells);
   const scale = 6371 / recipe.radiusKm;
   for (let c = 0; c < cells; c++) {
-    const col = colourOf(maps, recipe, c, D === 1, tint);
+    const col = colourOf(maps, recipe, c, D === 1, tint, false);
     cellCol[c * 3] = col[0]; cellCol[c * 3 + 1] = col[1]; cellCol[c * 3 + 2] = col[2];
     wet[c] = isWater(maps.biome[c]) ? 1 : 0;
   }
@@ -275,7 +272,7 @@ export async function loadPlanet(device, id, detail = 1, elements) {
           if (maps.flow[t] > best || (wet[t] && maps.flow[c] >= best)) { best = maps.flow[t]; down = t; di = a; dj = b; }
         }
         if (down < 0) continue;
-        const width = Math.min(2.4, 0.45 + (big - 140) / 450) * (D / 4);
+        const width = Math.min(1.9, 0.25 + (big - 140) / 800) * (D / 4);
         // Bend the segment through a point pushed sideways by noise, so rivers meander.
         const x0 = (i + 0.5) * D, y0 = (j + 0.5) * D, x1 = (i + di + 0.5) * D, y1 = (j + dj + 0.5) * D;
         const side = (noise(i * 0.7 + face * 31, j * 0.7, 3.3) - 0.5) * D * 0.9;
@@ -318,5 +315,5 @@ export async function loadPlanet(device, id, detail = 1, elements) {
     device.queue.writeTexture({ texture: colour, origin: [0, 0, face] }, rgba, { bytesPerRow: N * 4, rowsPerImage: N }, [N, N, 1]);
     device.queue.writeTexture({ texture: shape, origin: [0, 0, face] }, half, { bytesPerRow: S * 8, rowsPerImage: S }, [S, S, 1]);
   }
-  return { recipe, colour, shape, n };
+  return { recipe, colour, shape, climate, n, maps, weather: weatherMaps(maps, (x, y, z) => cellOfDirection(n, x, y, z), (c) => isWater(maps.biome[c])) };
 }

@@ -37,21 +37,25 @@
 <div id="labels"></div>
 <div id="panel" class="card">
   <h1><a class="studio-link" href="./" title="Back to the studio">Studio</a> / Star system</h1>
-  <div class="row"><a class="studio-link" id="holoLink" href="./" title="The same system on the holo table">Switch to holo view</a></div>
+  <div class="row"><a class="studio-link" id="holoLink" href="./" title="The same system on the holo table">Switch to holo view</a> <a class="studio-link" href="cosmos.html" title="The stars around, the galaxy and the galaxies beyond">Deep space</a></div>
   <script>document.getElementById('holoLink').addEventListener('click', (e) => { const v = new URLSearchParams(location.search).get('system'); if (v) { e.currentTarget.href = './#/system/' + v; localStorage.setItem('view', 'holo'); } });</script>
   <label for="system">System</label><select id="system"></select>
-  <div class="row"><button id="play">Pause</button><span id="clock"></span></div>
-  <label for="speed">Speed: <span id="speedText"></span></label><input id="speed" type="range" min="0" max="100" value="45">
   <label for="mode">Motion</label>
   <select id="mode"><option value="rails">Kepler orbits</option><option value="gravity">N-body gravity</option></select>
   <label for="boost">Smallest body size on screen</label><input id="boost" type="range" min="0" max="16" value="5">
+  <label for="detail">Detail</label><select id="detail"><option value="full">Full</option><option value="balanced">Balanced</option><option value="fast">Fast</option></select>
   <label for="exposure">Exposure</label><input id="exposure" type="range" min="20" max="400" value="100">
   <label><input id="orbits" type="checkbox" checked> Orbits and trails</label>
   <label><input id="names" type="checkbox" checked> Names</label>
-  <div class="row"><button id="throw" title="Add a rogue planet near the selected body, moving across its orbit. Switches to gravity.">Throw a planet</button><button id="reset">Reset</button></div>
+  <label><input id="comets" type="checkbox" checked> Comets</label>
+  <label><input id="belts" type="checkbox" checked> Belts</label>
+  <div class="row"><button id="throw" title="Add a rogue planet near the selected body, moving across its orbit. Switches to gravity.">Throw a planet</button></div>
+  <div class="row"><button id="throwHole" title="Add a black hole of ten Sun masses beyond the planets, moving inward. Switches to gravity.">Throw a black hole</button></div>
+  <div class="row"><button id="reset">Reset</button></div>
 </div>
 <div id="info" class="card"></div>
-<div id="note">Click a body to follow it. Drag to turn, scroll to zoom. Enter flies to the selected world. Space pauses. Esc returns to the star.</div>
+<div id="note">Click a body to follow it. Drag to turn, scroll to zoom. Enter flies to the selected world. Esc returns to the centre.</div>
+<div id="time"></div>
 <div id="fade"></div>
 <div id="error"></div>
 <script type="module" src="system.js"></script>

@@ -7,6 +7,7 @@
 // carve the mountains from it in erosion.ts.
 
 import type { Recipe } from '../recipe.ts';
+import { cellOfDirection } from './cubesphere.ts';
 import type { Grid } from './grid.ts';
 import { rand01 } from './hash.ts';
 import { fbm, ridged, smoothstep } from './noise.ts';
@@ -25,6 +26,10 @@ export interface Tectonics {
   /** 0 is ocean crust, 1 is continental crust. */
   land: Float64Array;
   plate: Uint8Array;
+  /** How fast the crust pulls apart, 0 to 1. */
+  opening: Float64Array;
+  /** 0 none, 1 steep cone, 2 shield. */
+  volcano: Uint8Array;
 }
 
 export function makePlates(recipe: Recipe, seed: number): Plate[] {
@@ -150,6 +155,8 @@ export function buildTectonics(recipe: Recipe, grid: Grid, seed: number): Tecton
     const crest = ridged(seed + 21, px * 8, py * 8, pz * 8, 5);
     h += (1 - isLand) * opening * 1900; // mid-ocean ridge
     h -= isLand * opening * 700; // rift valley
+    // Crust thickened by collision stands high over a wide belt: Tibet, the Altiplano.
+    h += isLand * relief * 2300 * smoothstep(0.06, 0.5, closing) * smoothstep(0.02, 0.2, shape);
     h += (1 - isLand) * closing * (4300 * crest * crest * relief - 1500); // island arcs beside trenches
     for (let s = 0; s < spots.length; s += 5) {
       const dd = 1 - (px * spots[s] + py * spots[s + 1] + pz * spots[s + 2]);
@@ -161,8 +168,21 @@ export function buildTectonics(recipe: Recipe, grid: Grid, seed: number): Tecton
     // Mountains rise where plates close on land, plus a slow swell everywhere on land.
     // Belts break into separate ranges with lower passes between them.
     const range = 0.35 + 1.1 * smoothstep(-0.25, 0.35, fbm(seed + 35, px * 5, py * 5, pz * 5, 3));
-    const rise = closing * range * (0.5 + 0.5 * crest) * 1.5e-3 + 0.12e-3 * (0.6 + fbm(seed + 34, px * 2, py * 2, pz * 2, 3));
+    const rise = closing * range * (0.5 + 0.5 * crest) * 2.4e-3 + 0.32e-3 * (0.6 + fbm(seed + 34, px * 2, py * 2, pz * 2, 3));
     uplift[c] = isLand * rise * relief;
   }
-  return { base, uplift, land, plate };
+
+  // Cones stand in a line behind each trench, about 80 km apart as in the Cascades and Japan.
+  // A shield sits on each hot spot.
+  const volcano = new Uint8Array(cells);
+  if (active > 0) {
+    for (let c = 0; c < cells; c++) {
+      const shape = shapeOf[c] - coast, sizeKm2 = grid.area[c] * recipe.radiusKm * recipe.radiusKm;
+      const arc = smoothstep(0.12, 0.35, closeOf[c]) * smoothstep(-0.12, -0.02, shape) * (1 - smoothstep(0.08, 0.2, shape));
+      const rift = 0.4 * smoothstep(0.3, 0.6, openOf[c]) * land[c];
+      if (rand01(seed, c, 41) < ((arc + rift) * active * sizeKm2) / 9000) volcano[c] = 1;
+    }
+    for (let s = 0; s < spots.length; s += 5) volcano[cellOfDirection(grid.n, spots[s], spots[s + 1], spots[s + 2])] = 2;
+  }
+  return { base, uplift, land, plate, opening: openOf, volcano };
 }

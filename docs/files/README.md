@@ -61,7 +61,7 @@ Holo and prepare another still. No automatic substitution takes place.
 
 Visor, Observatory and Archive change the studio chrome. The choice persists
 locally across visits. Terrain and export palettes are independent of the theme.
-Clean view leaves a Return to studio button and retains the current stage.
+Camera mode hides the panels and saves the scene as a PNG in the shape you choose.
 Reduced motion disables the Holo clock. Explicit movie exports still rotate.
 
 ## Checks

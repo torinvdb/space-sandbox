@@ -26,17 +26,19 @@
       <a href="#/new/system" data-nav="system" data-glyph="system">New system</a>
       <a href="#/new/planet" data-nav="planet" data-glyph="planet">New planet</a>
       <a href="#/elements" data-nav="elements" data-glyph="elements">Elements</a>
+      <a href="creature.html" data-glyph="creature">Creatures</a>
     </nav>
     <div class="spacer"></div>
     <label class="theme-choice" data-glyph="theme" title="Choose the studio colour scheme"><select id="theme" aria-label="Studio theme">
       <option value="visor">Visor</option><option value="observatory">Observatory</option><option value="archive">Archive</option>
     </select></label>
-    <button id="clean" data-glyph="clean" title="Toggle studio controls. Escape returns to the studio." class="btn" aria-pressed="false" hidden><span>Clean view</span></button>
+    <button id="find" data-glyph="find" class="btn find" title="Find a place or a command" aria-haspopup="dialog"><span>Find</span><kbd>/</kbd></button>
+    <button id="clean" data-glyph="still" title="The scene alone, with a frame and a shutter (C)" class="btn" hidden><span>Camera</span></button>
     <button class="btn" id="fileButton" data-glyph="file" title="Open or save an editable project" aria-haspopup="dialog">File</button>
     <button class="btn" id="exportButton" data-glyph="export" title="Prepare a still, map or turntable" aria-haspopup="dialog" disabled>Export</button>
     <button class="btn quiet" id="jobsButton" data-glyph="bake" title="Check bake progress" aria-controls="jobs" aria-expanded="false" type="button"><span id="jobsDot"></span><span id="jobsLabel">Bakes</span></button>
   </header>
-  <div id="trail"></div>
+  <div id="trailbar"><div id="trail"></div><span id="sceneStatus" role="status"></span><div id="panelToggles" hidden><button class="btn quiet" id="toggleLeft" aria-pressed="true" title="Show or hide the left panel">Left panel</button><button class="btn quiet" id="toggleRight" aria-pressed="true" title="Show or hide the right panel">Right panel</button></div></div>
   <main id="view" tabindex="-1"></main>
   <footer><span class="prompt" id="prompt">/</span><span id="counts"></span><span class="spacer"></span><span>No network. Everything runs on this machine.</span></footer>
 </div>
@@ -73,6 +75,8 @@
   </div>
   <p id="fileStatus" role="status"></p>
 </dialog>
+<div id="camera" role="toolbar" aria-label="Camera" hidden></div>
+<dialog id="palette" aria-label="Find"></dialog>
 <div id="boot"><pre id="bootText"></pre></div>
 <div id="jobs" class="panel"></div>
 <div class="tip" id="tip"></div>

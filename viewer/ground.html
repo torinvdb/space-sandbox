@@ -6,12 +6,17 @@
 <title>Ground view</title>
 <style>
   html, body { margin: 0; height: 100%; background: #05060a; color: #dfe4ee; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
-  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
   #panel { position: fixed; top: 12px; left: 12px; width: 230px; padding: 12px 14px; background: rgba(12, 15, 24, 0.78); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; backdrop-filter: blur(6px); }
   #panel h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
   label { display: block; margin: 8px 0 2px; font-size: 12px; color: #aab3c5; }
   input[type=range], select { width: 100%; }
   a { color: #9fc0ff; }
+  #facts { margin: 8px 0; font: 11px/1.5 ui-monospace, monospace; color: #aab3c5; white-space: pre-wrap; }
+  #panel { max-height: calc(100vh - 50px); overflow-y: auto; }
+  #lifeFacts { margin: 6px 0; font: 11px/1.5 ui-monospace, monospace; color: #aab3c5; white-space: pre-wrap; }
+  #lifeChart { width: 100%; display: block; }
+  #lifeLog { margin: 6px 0; padding: 0; list-style: none; font: 11px/1.45 ui-monospace, monospace; color: #aab3c5; }
   #note { position: fixed; bottom: 12px; left: 12px; font-size: 12px; color: #c5ccda; text-shadow: 0 1px 2px #000; }
   #error { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: 40px; text-align: center; font-size: 16px; }
 </style>
@@ -24,13 +29,34 @@
   <div class="row"><a class="studio-link" id="holoLink" href="./" title="The same planet on the holo table">Switch to holo view</a></div>
   <script>document.getElementById('holoLink').addEventListener('click', (e) => { const v = new URLSearchParams(location.search).get('planet'); if (v) { e.currentTarget.href = './#/planet/' + v; localStorage.setItem('view', 'holo'); } });</script>
   <label for="region">Place</label><select id="region"></select>
-  <label for="hour">Time of day</label><input id="hour" type="range" min="4" max="20" step="0.05" value="10">
+  <label for="hour">Time of day</label><input id="hour" type="range" min="0" max="24" step="0.05" value="10">
+  <label for="month">Time of year: <output id="monthName">July</output></label><input id="month" type="range" min="0.5" max="12.5" step="0.1" value="7.5">
+  <div id="life">
+    <label for="speed">Speed of time</label><select id="speed"></select>
+    <pre id="lifeFacts" aria-live="off"></pre>
+    <canvas id="lifeChart" width="420" height="120" aria-label="Trees and animals over the years" hidden></canvas>
+    <label for="warming">Climate change: <output id="warmingName">none</output></label><input id="warming" type="range" min="-8" max="8" step="0.5" value="0">
+    <button id="burn" type="button">Start a fire ahead</button>
+    <ol id="lifeLog"></ol>
+  </div>
+  <pre id="facts" aria-live="off"></pre>
+  <label><input id="auto" type="checkbox"> Weather runs by itself</label>
+  <label for="pace">Weather speed, hours a second</label><input id="pace" type="range" min="0" max="2" step="0.05" value="0.1">
   <label for="clouds">Clouds</label><input id="clouds" type="range" min="0" max="100" value="35">
+  <label for="ceiling">Cloud height</label><input id="ceiling" type="range" min="0" max="100" value="85">
+  <label for="bank">Cloud in the valleys</label><input id="bank" type="range" min="0" max="100" value="0">
+  <label for="cirrus">High streaks of cloud</label><input id="cirrus" type="range" min="0" max="100" value="35">
   <label for="rain">Rain and storm</label><input id="rain" type="range" min="0" max="100" value="0">
   <label for="wind">Wind</label><input id="wind" type="range" min="0" max="100" value="25">
-  <label><input id="auto" type="checkbox"> Weather changes by itself</label>
+  <label for="swell">Swell at sea</label><input id="swell" type="range" min="0" max="50" value="14">
   <label for="haze">Haze</label><input id="haze" type="range" min="0" max="100" value="30">
   <label for="mist">Ground mist</label><input id="mist" type="range" min="0" max="100" value="0">
+  <label for="shower">Meteors at night</label><select id="shower"><option value="-1">Strays only, 8 an hour</option></select>
+  <select id="meteors" aria-label="Meteor rate"><option value="1">At their real rate</option><option value="20">20 times as many</option><option value="200">Meteor storm, 200 times</option></select>
+  <label for="aurora">Aurora</label><input id="aurora" type="range" min="0" max="100" value="50">
+  <label><input id="sound" type="checkbox"> Sound: wind, rain, surf and thunder</label>
+  <label for="detail">Detail</label><select id="detail"><option value="full">Full</option><option value="balanced">Balanced</option><option value="fast">Fast</option></select>
+  <label for="lens">Lens, degrees across the height</label><input id="lens" type="range" min="12" max="95" value="62">
   <label for="exposure">Exposure</label><input id="exposure" type="range" min="20" max="300" value="100">
   <label><input id="walk" type="checkbox" checked> Walk on the ground</label>
   <label><a id="back" href="./">Back to the planet</a></label>

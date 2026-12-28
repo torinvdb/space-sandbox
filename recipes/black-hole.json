@@ -1,0 +1,8 @@
+{
+  "kind": "system",
+  "id": "black-hole",
+  "description": "Nine planets round a quiet black hole of ten Suns. A thin gas disc is the only light, and one world is far enough out to hold a sea.",
+  "seed": "willow-2",
+  "centre": "black hole",
+  "starMass": 10
+}

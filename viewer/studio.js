@@ -1,9 +1,14 @@
 import { icon, terrainIcon } from './icons.js';
 import { setupFiles } from './files.js';
+import { createScenes } from './scenes.js';
+import { mirror, mirrorControls } from './inspector.js';
+import { createPalette } from './palette.js';
+import { createCamera } from './camera.js';
 // The studio: a library of everything baked, editors for star systems and
 // planets with live previews on the holo table, and the physics of every world.
 // Plain JavaScript, no libraries. Talks to the local server under /api/studio.
 
+import { SUN_EARTH_MASSES, centreMass } from './sim/orbit.js';
 import { createHolo, loadHoloMap } from './holo.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -26,23 +31,6 @@ theme.onchange = () => {
   setTheme(theme.value);
   localStorage.setItem('studio-theme', theme.value);
 };
-
-const clean = $('#clean');
-function cleanView(on) {
-  document.body.classList.toggle('clean', on);
-  $('#clean span').textContent = on ? 'Return to studio' : 'Clean view';
-  clean.setAttribute('aria-pressed', on);
-  if (on) $('#jobs').classList.remove('open');
-  const labels = $('#stageHost iframe')?.contentDocument?.getElementById('labels');
-  if (labels) labels.hidden = on;
-}
-clean.onclick = () => cleanView(!document.body.classList.contains('clean'));
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && document.body.classList.contains('clean')) {
-    cleanView(false);
-    clean.focus();
-  }
-});
 
 async function api(path, body) {
   const res = await fetch(`api/studio/${path}`, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -147,13 +135,13 @@ const periodDays = (a, centralSunMasses) => 365.25 * Math.sqrt((a ** 3) / centra
 
 function bodyCounts(system) {
   const planets = system.bodies.filter((b) => b.parent === 'star').length;
-  return `<div class="totals"><div>Planets <b>${planets}</b></div><div>Moons <b>${system.bodies.length - planets}</b></div></div>`;
+  return `<div class="totals"><div>Planets <b>${planets}</b></div><div>Moons <b>${system.bodies.length - planets}</b></div>${system.comets?.length ? `<div>Comets <b>${system.comets.length}</b></div>` : ''}${system.belts?.length ? `<div>Belts <b>${system.belts.length}</b></div>` : ''}</div>`;
 }
 
 function systemScene(system, selected = null) {
   return {
     kind: 'system', system, selected,
-    starRgb: cssRgb(starColour(system.star.temperatureK)),
+    starRgb: cssRgb(starColour(system.star.temperatureK)), star2Rgb: system.companion ? cssRgb(starColour(system.companion.temperatureK)) : null,
     colours: Object.fromEntries(system.bodies.map((b) => [b.id, cssRgb(bodyColour(b))])),
   };
 }
@@ -183,8 +171,6 @@ async function holoPlanet(canvas, planetId, entry, opts = {}) {
   if (map) holo.set({ kind: 'planet', map, info: planetInfo(map.recipe, entry?.metrics, opts.body, opts.moons ?? 0, !opts.mini) });
   return holo;
 }
-
-const stageChrome = '<div class="frame"></div><div class="ruler l"></div><div class="ruler r"></div>';
 
 // ---- Holo or rendered ----------------------------------------------------------------
 // Every stage can show the hologram or the rendered view. The last choice is kept,
@@ -217,15 +203,202 @@ function viewSwitch({ holo, real, holoHint, realHint, noReal = '' }) {
   toggleView = () => { if (real) pick(mode === 'real' ? 'holo' : 'real'); };
 }
 
-addEventListener('keydown', (e) => {
-  if ($('#files').open || e.key.toLowerCase() !== 'v' || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('input, textarea, select')) return;
-  toggleView?.();
-});
+// ---- The scene -------------------------------------------------------------------------
+// System, planet and ground share one stage, which stays in place while the panels around
+// it change. That lets a flight carry on from one viewer into the next.
 
-function frameSrc(src, title) {
-  if (reduced.matches) src = src.replace('turn=1', 'turn=0') + '&t=0';
-  return `<iframe src="${esc(src)}" title="${esc(title)}"></iframe>`;
+let arrival = null;
+const clean = $('#clean');
+const scenes = createScenes({
+  onFrame(win, frame) {
+    fitFrame(frame);
+    win.addEventListener('keydown', shortcut);
+    mirrorAll();
+  },
+  onStatus: (text) => { $('#sceneStatus').textContent = text; },
+});
+function mirrorAll() {
+  const { frame } = scenes;
+  if (!frame?.contentDocument?.getElementById('panel')) return;
+  const side = $('.side');
+  if (side) mirrorControls(side, frame);
+  mirrorControls($('#camera'), frame);
 }
+/** Tells a viewer how much of its edges the panels cover, for its own time bar. */
+function fitFrame(frame = scenes.frame) {
+  const root = frame?.contentDocument?.documentElement;
+  if (!root) return;
+  const wide = innerWidth > 1000 && !camera.on;
+  const across = (el) => (wide && el?.offsetWidth ? el.offsetWidth + 14 : 0);
+  root.style.setProperty('--left', `${across($('.tools'))}px`);
+  root.style.setProperty('--right', `${across($('.side'))}px`);
+  root.classList.toggle('bare', camera.on);
+}
+addEventListener('resize', () => fitFrame());
+
+const camera = createCamera($('#camera'), {
+  icon,
+  name: () => location.hash.slice(2).replace(/[^a-z0-9]+/gi, '-') || 'space-sandbox',
+  async picture() {
+    if (scenes.view) return scenes.view.picture();
+    const canvas = $('#stageHost canvas');
+    if (!canvas) throw new Error('There is no scene to take a picture of.');
+    return new Promise((done, failed) => canvas.toBlob((b) => (b ? done(b) : failed(new Error('The picture came out empty.')))));
+  },
+  onChange(on) { if (on) $('#jobs').classList.remove('open'); else clean.focus(); fitFrame(); },
+});
+clean.onclick = () => camera.set(true);
+
+function setPanel(side, on) {
+  document.body.classList.toggle(`no-${side}`, !on);
+  $(side === 'left' ? '#toggleLeft' : '#toggleRight').setAttribute('aria-pressed', on);
+  localStorage.setItem(`panel-${side}`, on ? 'on' : 'off');
+  fitFrame();
+}
+for (const side of ['left', 'right']) {
+  $(side === 'left' ? '#toggleLeft' : '#toggleRight').onclick = () => setPanel(side, document.body.classList.contains(`no-${side}`));
+  if (localStorage.getItem(`panel-${side}`) === 'off') setPanel(side, false);
+}
+
+/** Puts a page on screen. When the page before had a stage too, that stage is kept as it is. */
+function mount(html) {
+  const box = document.createElement('template');
+  box.innerHTML = html;
+  const fresh = box.content.firstElementChild, old = $('#view > .split'), host = old && $('#stageHost', old);
+  view.className = 'full';
+  if (!host) { view.replaceChildren(fresh); return; }
+  const stage = host.parentElement;
+  for (const node of [...stage.children]) if (node !== host) node.remove();
+  for (const node of [...$('.stage', fresh).children]) if (node.id !== 'stageHost') stage.append(node);
+  for (const part of ['.tools', '.side']) $(part, old).replaceWith($(part, fresh));
+  mirrorAll();
+}
+/** An empty stage with a canvas for the holo table. */
+function holoCanvas() {
+  scenes.clear();
+  $('#stageHost').innerHTML = '<canvas class="holo"></canvas>';
+  return $('#stageHost canvas');
+}
+
+const planetKey = (id) => `planet:${id}`, systemKey = (id) => `system:${id}`;
+const query = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== null)).toString();
+
+function showSystem(id, bodyId) {
+  const from = scenes.key;
+  scenes.show({
+    key: systemKey(id), title: `Star system ${id}`,
+    src: `system.html?${query({ system: id, embed: 1, focus: bodyId, fly: bodyId && from === planetKey(`${id}/worlds/${bodyId}`) ? 'out' : null })}`,
+    leave: (old) => old.fly?.({ dist: 3.2, seconds: 0.9 }),
+    same: (v) => { if (bodyId) v.focus(bodyId); },
+  });
+}
+function showPlanet(id, entry) {
+  const from = scenes.key, place = from?.startsWith(`ground:${id}/`) ? entry.regions.find((r) => `ground:${id}/${r.name}` === from)?.centre : null;
+  const camera = arrival?.planet === id ? arrival.camera : null;
+  arrival = null;
+  const start = place ? { lon: (place.lonDeg * Math.PI) / 180, lat: (place.latDeg * Math.PI) / 180, dist: 1.03, sun: place.lonDeg } : camera ?? { turn: 1, dist: 2.6 };
+  scenes.show({
+    key: planetKey(id), title: `Planet ${id}`, src: `index.html?${query({ planet: id, embed: 1, ...start })}`,
+    leave: (old) => old.rise?.(2),
+    same: (v) => v.places(),
+    async enter(v) {
+      if (place) await v.fly({ dist: 2.6, seconds: 3.5 });
+      else if (camera) await v.fly({ dist: 2.6, seconds: 1.5 });
+    },
+  });
+}
+function showGround(id, region) {
+  const from = scenes.key, flying = from && !scenes.quiet();
+  scenes.show({
+    key: `ground:${id}/${region.name}`, title: `Ground, ${region.name}`,
+    src: `ground.html?${query({ planet: id, region: region.name, embed: 1, arrive: flying ? 1 : null })}`,
+    leave: (old) => {
+      if (old.rise) return old.rise(2);
+      // The planet turns to the place, waits for daylight there and comes down through the clouds.
+      if (old.landingState && from === planetKey(id) && region.centre) return old.fly({ lonDeg: region.centre.lonDeg, latDeg: region.centre.latDeg, dist: 1.03, seconds: 4.5, land: true });
+      return null;
+    },
+    enter: (v, clock) => { if (clock?.hour !== undefined) v.setClock(clock); return v.land(5); },
+  });
+}
+
+addEventListener('message', (e) => {
+  if (e.origin !== location.origin || e.data?.from !== 'space-sandbox' || e.source !== scenes.frame?.contentWindow) return;
+  const { type } = e.data, parts = location.hash.slice(2).split('/').map(decodeURIComponent);
+  if (type === 'arrive') { arrival = e.data; location.hash = `#/planet/${encodeURIComponent(e.data.planet)}`; }
+  if (type === 'place') location.hash = `#/region/${encodeURIComponent(scenes.key.slice(7))}/${encodeURIComponent(e.data.name)}`;
+  if (type === 'spot') onSpot?.(e.data.spot);
+  if (type === 'focus' && parts[0] === 'system' && e.data.id !== parts[2]) {
+    const bodies = store.library?.systems.find((s) => s.id === parts[1])?.system.bodies;
+    if (bodies?.some((b) => b.id === e.data.id)) location.hash = `#/system/${encodeURIComponent(parts[1])}/${encodeURIComponent(e.data.id)}`;
+  }
+});
+let onSpot = null;
+
+// ---- Keys and commands -----------------------------------------------------------------
+
+/** Sets one of the viewer's own controls, as a hand on it would. */
+function setControl(id, value) {
+  const el = scenes.frame?.contentDocument?.getElementById(id);
+  if (!el) return;
+  el.value = value;
+  el.dispatchEvent(new Event(el.matches('select') ? 'change' : 'input'));
+}
+function pressControl(id) { scenes.frame?.contentDocument?.getElementById(id)?.click(); }
+
+function commands() {
+  const items = [], go = (label, group, hash, words) => items.push({ label, group, words, run: () => { location.hash = hash; } });
+  const act = (label, run, keys, words, group = 'Command') => items.push({ label, group, keys, words, run });
+  const kind = scenes.view ? scenes.key.split(':')[0] : null;
+  if (kind === 'ground') {
+    for (const [name, hour] of [['Dawn', 6.2], ['Morning', 9], ['Noon', 12], ['Dusk', 18.1], ['Midnight', 0]]) act(`Time of day: ${name}`, () => setControl('hour', hour), '', 'hour light sun night', 'This place');
+    for (const [name, v] of [['Clear sky', [5, 0, 15]], ['Broken cloud', [45, 0, 30]], ['Steady rain', [85, 45, 35]], ['Thunderstorm', [100, 95, 75]]]) act(`Weather: ${name}`, () => { if (scenes.frame.contentDocument.getElementById('auto').checked) pressControl('auto'); ['clouds', 'rain', 'wind'].forEach((k, i) => setControl(k, v[i])); }, '', 'sky storm wind', 'This place');
+    for (const [name, days] of [['real time', 1 / 86400], ['a day a second', 1], ['a year a second', 365], ['a century a second', 36500]]) act(`Speed of time: ${name}`, () => setControl('speed', String(days)), '', 'life evolve grow faster', 'This place');
+    act('Start a fire ahead', () => pressControl('burn'), '', 'burn', 'This place');
+    act('Go back up to orbit', () => { location.hash = $('#trail .back').getAttribute('href'); }, '', 'planet leave rise', 'This place');
+  }
+  if (kind === 'planet') act('Play the last 400,000 years', () => pressControl('playPast'), '', 'ice age glacier past', 'This planet');
+  if (kind === 'system') { act('Throw a planet', () => pressControl('throw'), '', 'rogue gravity', 'This system'); act('Throw a black hole', () => pressControl('throwHole'), '', 'gravity chaos', 'This system'); act('Reset the orbits', () => pressControl('reset'), '', '', 'This system'); }
+  if ($('#stageHost')) act('Camera mode', () => camera.set(true), 'C', 'photo picture still clean');
+  if (toggleView) act('Switch between Holo and Rendered', () => toggleView(), 'V', 'view real hologram');
+  if ($('#stageHost')) act('Show or hide the side panels', togglePanels, '\\', 'hide clean full screen');
+  const lib = store.library;
+  for (const s of lib?.systems ?? []) {
+    go(s.id, 'Star system', `#/system/${encodeURIComponent(s.id)}`);
+    for (const b of s.system.bodies) go(b.name, b.parent === 'star' ? KIND_LABEL[b.kind] : 'Moon', `#/system/${encodeURIComponent(s.id)}/${encodeURIComponent(b.id)}`, `${b.kind} body`);
+  }
+  const worlds = [...(lib?.planets ?? []).map((p) => [p.id, p]), ...(lib?.systems ?? []).flatMap((s) => Object.entries(s.worlds).map(([k, w]) => [`${s.id}/worlds/${k}`, w]))];
+  for (const [id, w] of worlds) {
+    const name = id.replace('/worlds/', ' ');
+    go(id.includes('/') ? `${name}, surface` : name, 'World', `#/planet/${encodeURIComponent(id)}`, 'planet globe');
+    for (const r of w.regions) go(`${r.name.replace(/-/g, ' ')}, ${name}`, 'Place', `#/region/${encodeURIComponent(id)}/${encodeURIComponent(r.name)}`, `${r.setting?.biomeName ?? ''} ${r.setting?.landformName ?? ''} ground walk`);
+  }
+  go('Library', 'Page', '#/'); go('New star system', 'Page', '#/new/system', 'create make'); go('New planet', 'Page', '#/new/planet', 'create make'); go('Periodic table', 'Page', '#/elements', 'elements'); go('Creature maker', 'Page', 'creature.html', 'animal alien evolve breed');
+  act('Open or save a project', () => $('#fileButton').click(), '', 'file import'); if (activeProject) act('Export a picture, map or turntable', () => $('#exportButton').click(), '', 'png video');
+  for (const o of theme.options) act(`Theme: ${o.textContent}`, () => { theme.value = o.value; theme.onchange(); }, '', 'colour light dark contrast');
+  for (const e of store.elements) go(`${e.name} (${e.symbol})`, 'Element', `#/elements/${e.symbol}`, `${e.category} ${e.z}`);
+  return items;
+}
+const palette = createPalette($('#palette'), commands);
+$('#find').onclick = palette.open;
+function togglePanels() { const hide = !document.body.classList.contains('no-left') || !document.body.classList.contains('no-right'); setPanel('left', !hide); setPanel('right', !hide); }
+
+/** Keys that work on the studio page and inside every viewer. */
+function shortcut(e) {
+  if (document.querySelector('dialog[open]')) return;
+  const key = e.key.toLowerCase();
+  if ((e.metaKey || e.ctrlKey) && key === 'k') { e.preventDefault(); palette.open(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('input:not([type=range]):not([type=checkbox]), textarea, select')) return;
+  const inside = e.view !== window;
+  if (key === '/') { e.preventDefault(); palette.open(); }
+  else if (key === 'v') toggleView?.();
+  else if (key === 'c' && $('#stageHost')) camera.set(!camera.on);
+  else if (key === 'h' && camera.on) camera.toggleBar();
+  else if (key === '\\' && $('#stageHost')) togglePanels();
+  else if (key === 'escape' && camera.on) camera.set(false);
+  else if (key === 'escape' && inside) $('#enter, #mode button.on')?.focus();
+}
+addEventListener('keydown', shortcut);
 
 function trail(steps) {
   const all = [['Library', '#/'], ...steps];
@@ -357,7 +530,7 @@ function periodicTable(fractions = null, small = false) {
     const w = Math.max(0.08, Math.min(1, (Math.log10(f) + 4) / 3.7));
     return ` lit" style="--w:${w.toFixed(3)}`;
   };
-  const cell = (e) => `<div class="cell ${catClass(e.category)}${e.synthetic ? ' synthetic' : ''}${lit(e)}" data-el="${e.symbol}"><span class="z">${e.z}</span><span class="s">${e.symbol}</span></div>`;
+  const cell = (e) => `<div class="cell ${catClass(e.category)}${e.synthetic ? ' synthetic' : ''}${lit(e)}" data-el="${e.symbol}" role="img" aria-label="${esc(e.name)}${fractions?.[e.symbol] ? `, ${fractions[e.symbol] < 0.001 ? 'under 0.1' : fmt(fractions[e.symbol] * 100, 1)}%` : ''}" tabindex="${small ? -1 : 0}"><span class="z">${e.z}</span><span class="s">${e.symbol}</span></div>`;
   for (let p = 1; p <= 7; p++) for (let g = 1; g <= 18; g++) {
     const e = at[`${p}-${g}`];
     if (e) cells.push(cell(e));
@@ -376,7 +549,7 @@ function periodicTable(fractions = null, small = false) {
 /** Hover cards for any element symbol under the pointer. */
 function wireElementTips(root, fractions = null) {
   const tip = $('#tip');
-  root.addEventListener('pointermove', (ev) => {
+  const show = (ev) => {
     const el = ev.target.closest('[data-el]');
     if (!el) { tip.style.display = 'none'; return; }
     const e = bySymbol[el.dataset.el];
@@ -390,10 +563,13 @@ function wireElementTips(root, fractions = null) {
       ${f !== undefined ? `<div class="row"><span>Share of this body</span><span>${f < 0.001 ? sig(f * 100, 2) : fmt(f * 100, 3)}%</span></div>` : fractions ? '<div class="row"><span>Share of this body</span><span>trace</span></div>' : ''}
       ${e.synthetic ? '<div class="row"><span>Made in labs, not found in bulk</span><span></span></div>' : ''}`;
     tip.style.display = 'block';
-    const x = Math.min(ev.clientX + 16, innerWidth - tip.offsetWidth - 10), y = Math.min(ev.clientY + 16, innerHeight - tip.offsetHeight - 10);
+    const box = el.getBoundingClientRect(), [px, py] = ev.type === 'focusin' ? [box.right, box.bottom] : [ev.clientX, ev.clientY];
+    const x = Math.min(px + 16, innerWidth - tip.offsetWidth - 10), y = Math.min(py + 16, innerHeight - tip.offsetHeight - 10);
     tip.style.left = `${x}px`; tip.style.top = `${y}px`;
-  });
-  root.addEventListener('pointerleave', () => { tip.style.display = 'none'; });
+  };
+  root.addEventListener('pointermove', show);
+  root.addEventListener('focusin', show);
+  for (const type of ['pointerleave', 'focusout']) root.addEventListener(type, () => { tip.style.display = 'none'; });
 }
 
 function gasChips(atm, air) {
@@ -414,7 +590,7 @@ function bodyTabs(body, system) {
   const i = c.interior;
   const fractions = Object.fromEntries(c.elements);
   const parent = body.parent === 'star' ? null : system.bodies.find((b) => b.id === body.parent);
-  const centralMass = parent ? parent.massEarth / 332946 : system.star.massSun + body.massEarth / 332946;
+  const centralMass = parent ? parent.massEarth / 332946 : (centreMass(system) + body.massEarth) / SUN_EARTH_MASSES;
   const yearDays = periodDays(body.orbit.a, centralMass);
   return [
     { key: 'overview', label: 'Overview', html: `<details><summary>Physical properties</summary><div class="stats">
@@ -493,6 +669,9 @@ const STARTS = [
   { title: 'A red dwarf', text: 'A small, cool M star with tight orbits and tidally warmed worlds.', recipe: { starMass: 0.3, seed: 'ember' } },
   { title: 'A metal-rich star', text: 'Rich in heavy elements, so giant planets form more often.', recipe: { starMass: 1.2, metallicity: 0.35, seed: 'forge' } },
   { title: 'A hot white star', text: 'A bright A star: the habitable zone sits far out.', recipe: { starMass: 1.9, seed: 'glare' } },
+  { title: 'A black hole', text: 'Planets round a hole of ten Suns, lit by its disc of hot gas.', recipe: { centre: 'black hole', starMass: 10, seed: 'umbra' } },
+  { title: 'Two suns', text: 'A close pair of stars, with every planet going round both.', recipe: { starMass: 1, companion: 'close', companionMass: 0.7, seed: 'twins' } },
+  { title: 'A far companion', text: 'Planets keep to one star while a second circles far outside them.', recipe: { starMass: 1.1, companion: 'wide', companionMass: 0.6, seed: 'consort' } },
 ];
 
 async function libraryView() {
@@ -556,17 +735,30 @@ function bodyPicker(system, selected) {
 
 function starBlock(system) {
   const s = system.star;
+  const zones = `${stat('Habitable zone', `${fmt(system.zones.habitableInner, 2)}-${fmt(system.zones.habitableOuter, 2)}`, 'AU')}${stat('Frost line', fmt(system.zones.frostLine, 2), 'AU')}`;
+  if (s.blackHole) {
+    const h = s.blackHole;
+    return `<div class="stats">${stat('Kind', 'Black hole')}${stat('Mass', fmt(s.massSun, 2), 'Sun')}
+      ${stat('Horizon', fmt(h.horizonKm, 1), 'km')}${stat('Shadow', fmt(h.shadowKm, 1), 'km')}
+      ${stat('Gas disc', `${fmt(h.discInnerKm, 0)}-${fmt(h.discOuterKm, 0)}`, 'km')}${stat('Hottest gas', fmt(h.discPeakK, 0), 'K')}
+      ${stat('Luminosity', sig(s.luminosity, 3), 'Sun')}${stat('Gas falling in', sig(h.feedEarthPerYear * 1e6, 2), 'millionths of an Earth a year')}${zones}</div>
+      <p class="dim" style="font-size:12px">The disc shines mostly in X-rays. The pictures show it in visible colours, and the habitable zone counts its total light.</p>`;
+  }
+  const two = system.companion;
+  const pair = two ? `<div class="eyebrow" style="margin-top:14px">Second star</div><div class="stats">${stat('Class', two.spectralClass)}${stat('Mass', fmt(two.massSun, 2), 'Sun')}${stat('Luminosity', sig(two.luminosity, 3), 'Sun')}${stat('Surface', fmt(two.temperatureK, 0), 'K')}
+    ${stat('Distance', fmt(two.orbit.a, 2), 'AU')}${stat(two.mode === 'close' ? 'Planets last outside' : 'Planets last within', fmt(two.stableAu, 2), 'AU')}</div>` : '';
   return `<div class="stats">
     ${stat('Class', s.spectralClass)}${stat('Mass', fmt(s.massSun, 2), 'Sun')}
     ${stat('Luminosity', sig(s.luminosity, 3), 'Sun')}${stat('Surface', fmt(s.temperatureK, 0), 'K')}
     ${stat('Radius', fmt(s.radiusKm, 0), 'km')}${stat('Metallicity', `${s.metallicity >= 0 ? '+' : ''}${fmt(s.metallicity ?? 0, 2)}`, '[Fe/H]')}
-    ${stat('Habitable zone', `${fmt(system.zones.habitableInner, 2)}-${fmt(system.zones.habitableOuter, 2)}`, 'AU')}${stat('Frost line', fmt(system.zones.frostLine, 2), 'AU')}
-  </div>`;
+    ${zones}
+  </div>${pair}`;
 }
 
 function placesBlock(planetId, entry) {
   const regions = entry?.regions ?? [];
   const biomes = Object.entries(entry?.metrics?.biomeShare ?? {}).filter(([, v]) => v > 0.002).sort((a, b) => b[1] - a[1]);
+  const forms = Object.entries(entry?.metrics?.landformShare ?? {}).filter(([k, v]) => v > 0.0005 && k !== 'sea').sort((a, b) => b[1] - a[1]);
   const seabeds = Object.entries(entry?.metrics?.seabedShare ?? {}).filter(([k, v]) => v > 0.002 && k !== 'land').sort((a, b) => b[1] - a[1]);
   return `<section>
     <h2>${icon('region')}Regions</h2>
@@ -576,6 +768,7 @@ function placesBlock(planetId, entry) {
     <div class="form" style="margin-top:14px">
       <div class="field"><label for="placeKind">Terrain</label></div><div class="inline"><select id="placeKind" aria-label="Kind of place">
         ${biomes.length ? `<optgroup label="Land">${biomes.map(([k, v]) => `<option value="biome:${esc(k)}">${esc(k)}  ${pct(v, 0)}</option>`).join('')}</optgroup>` : ''}
+        ${forms.length ? `<optgroup label="Landform">${forms.map(([k, v]) => `<option value="landform:${esc(k)}">${esc(k)}  ${pct(v, v < 0.01 ? 1 : 0)}</option>`).join('')}</optgroup>` : ''}
         ${seabeds.length ? `<optgroup label="Sea floor">${seabeds.map(([k, v]) => `<option value="seabed:${esc(k)}">${esc(k)}  ${pct(v, 0)}</option>`).join('')}</optgroup>` : ''}
       </select><select aria-label="Region width" id="placeKm" style="flex:0 0 96px"><option value="2">2 km</option><option value="4" selected>4 km</option><option value="8">8 km</option></select></div>
       <button class="btn primary" id="bakePlace" ${biomes.length || seabeds.length ? '' : 'disabled'}>${icon('bake')}Bake this place</button>
@@ -591,7 +784,11 @@ function wirePlaces(planetId, done) {
     const key = `${planetId}:${field.id}`;
     const value = sessionStorage.getItem(key);
     if (Array.from(field.options).some((o) => o.value === value)) field.value = value;
-    field.onchange = () => sessionStorage.setItem(key, field.value);
+    field.onchange = () => {
+      sessionStorage.setItem(key, field.value);
+      // A volcano or a trough does not fit in 4 km.
+      if (/volcano|glacial|fjord|canyon/.test(field.value)) $('#placeKm').value = '8';
+    };
   }
   btn.addEventListener('click', async () => {
     const [kind, name] = $('#placeKind').value.split(':');
@@ -606,6 +803,7 @@ async function systemView(id, selected) {
   const entry = lib.systems.find((s) => s.id === id);
   if (!entry) { view.className = ''; view.innerHTML = `<p class="dim">No star system called ${esc(id)}. <a href="#/">Back to the library</a></p>`; return; }
   const { system, worlds } = entry;
+  const asked = selected;
   selected = selected ?? system.bodies.find((b) => b.world && b.world.oceanFraction > 0 && b.surfaceK > 263 && b.surfaceK < 310)?.id ?? system.bodies[0].id;
   const body = system.bodies.find((b) => b.id === selected);
   if (!body) throw new Error('Body unavailable in this system.');
@@ -617,8 +815,7 @@ async function systemView(id, selected) {
     globe: hasGlobe ? { id: planetId, recipe: worlds[body.id].recipe, elements: body.composition?.elements } : null,
   });
   trail([[id]]);
-  view.className = 'full';
-  view.innerHTML = `<div class="split">
+  mount(`<div class="split">
     <aside class="tools">
       <div class="eyebrow">${icon('system')}System</div><h1>${esc(id)}</h1>
       ${bodyCounts(system)}
@@ -626,33 +823,39 @@ async function systemView(id, selected) {
       <div class="field"><label for="bodyPick">Select body</label>${bodyPicker(system, selected)}</div>
       ${bodyList(id, system, selected, worlds)}
     </aside>
-    <div class="stage"><div id="stageHost"></div>${stageChrome}
+    <div class="stage"><div id="stageHost"></div>
       <div class="hint" id="hint"></div>${switchHtml}</div>
     <div class="side">
       <div class="block picker selected-body">
         <div class="eyebrow">${icon(body.parent === 'star' ? body.kind : 'moon')}${body.parent === 'star' ? KIND_LABEL[body.kind] : `Moon of ${esc(body.parent)}`}${system.recipe.edits?.[body.id] ? ' (edited)' : ''}</div>
         <h1 style="font-size:20px">${esc(body.name)}</h1>
         ${keyStats([['Mass', sig(body.massEarth, 3), 'Earths'], ['Radius', fmt(body.radiusKm, 0), 'km'], ['Gravity', body.composition ? fmt(body.composition.interior.gravity, 1) : '-', 'm/s²'], ['Surface', kToC(body.surfaceK), '°C']])}
-        <div class="actions" style="margin-top:12px">${hasGlobe ? `<a class="btn primary" href="#/planet/${encodeURIComponent(planetId)}">${icon('planet')}Open world</a>` : ''}<a class="btn" href="#/new/system?from=${encodeURIComponent(id)}&body=${encodeURIComponent(body.id)}">${icon('edit')}Edit body</a>${menu('More', `<a class="menu-item" href="system.html?system=${encodeURIComponent(id)}&focus=${encodeURIComponent(body.id)}">Fly to it in the rendered view</a>${hasGlobe ? `<a class="menu-item" href="index.html?planet=${encodeURIComponent(planetId)}">Rendered globe full screen</a>` : ''}`)}</div>
+        <div class="actions" style="margin-top:12px">${hasGlobe ? `<a class="btn primary" id="openWorld" href="#/planet/${encodeURIComponent(planetId)}">${icon('planet')}Open world</a>` : ''}<a class="btn" href="#/new/system?from=${encodeURIComponent(id)}&body=${encodeURIComponent(body.id)}">${icon('edit')}Edit body</a>${menu('More', `<a class="menu-item" href="system.html?system=${encodeURIComponent(id)}&focus=${encodeURIComponent(body.id)}">Fly to it in the rendered view</a>${hasGlobe ? `<a class="menu-item" href="index.html?planet=${encodeURIComponent(planetId)}">Rendered globe full screen</a>` : ''}`)}</div>
       </div>
       ${tabs('system-side', [
         ...bodyTabs(body, system),
         { key: 'system', label: 'System', html: section(icon('star') + 'Star', starBlock(system)) },
+        { key: 'view', label: 'View', html: section('Motion', mirror('mode throw throwHole reset')) + section('Show', mirror('orbits names comets belts boost')) + section('Picture', mirror('detail exposure')) },
       ])}
-    </div></div>`;
+    </div></div>`);
   const pick = (bodyId) => { location.hash = `#/system/${encodeURIComponent(id)}/${encodeURIComponent(bodyId)}`; };
   $('#bodyPick').addEventListener('change', (e) => pick(e.target.value));
   const showMap = () => {
-    $('#stageHost').innerHTML = '<canvas class="holo"></canvas>';
-    const holo = createHolo($('#stageHost canvas'));
+    const holo = createHolo(holoCanvas());
     holo.set(systemScene(system, body.parent === 'star' ? body.id : body.parent));
     holo.onPick = pick;
   };
   viewSwitch({
     holo: showMap,
-    real: () => { $('#stageHost').innerHTML = frameSrc(`system.html?system=${encodeURIComponent(id)}&ui=labels&focus=${encodeURIComponent(body.parent === 'star' ? body.id : body.parent)}`, 'Star system'); },
+    real: () => showSystem(id, asked),
     holoHint: 'Drag to turn. Scroll to zoom. Select a planet or press V to render.',
-    realHint: 'True scale. Drag to turn, scroll to zoom or press V for Holo.',
+    realHint: 'True scale. Select a body to go to it, then press Enter to fly down.',
+  });
+  $('#openWorld')?.addEventListener('click', (e) => {
+    // Fly there when the rendered system is on screen. The viewer reports when it arrives.
+    if (scenes.key !== systemKey(id) || !scenes.view || scenes.quiet()) return;
+    e.preventDefault();
+    scenes.view.fly(body.id);
   });
   wireElementTips($('.side'), Object.fromEntries(body.composition?.elements ?? []));
   $('#del').addEventListener('click', async () => {
@@ -716,15 +919,15 @@ async function planetView(id, regionName) {
     return regionView(id, entry, regionName);
   }
   trail([...path, [title]]);
-  view.className = 'full';
-  view.innerHTML = `<div class="split">
+  mount(`<div class="split">
     <aside class="tools">
+      <section id="spot" hidden></section>
       ${placesBlock(id, entry)}
       <div class="actions">${systemId ? '' : `<a class="btn primary" href="#/new/planet?from=${encodeURIComponent(id)}">${icon('edit')}Edit planet</a>`}
       ${menu('More', `<a class="menu-item" href="index.html?planet=${encodeURIComponent(id)}">Open rendered globe full screen</a>${systemId ? '' : '<button type="button" class="menu-item danger" id="del">Delete this planet</button>'}`)}</div>
       <p class="dim">${esc(r.description)}</p>
     </aside>
-    <div class="stage"><div id="stageHost"></div>${stageChrome}
+    <div class="stage"><div id="stageHost"></div>
       <div class="hint" id="hint"></div>${switchHtml}</div>
     <div class="side">
       <div class="block picker">
@@ -733,21 +936,23 @@ async function planetView(id, regionName) {
       </div>
       ${tabs('planet-side', [
         { key: 'surface', label: 'Surface', html: surfacePane(entry) },
+        { key: 'view', label: 'Sky and time', html: section('Weather', mirror('facts clouds pace spin aurora')) + section('Ice ages', mirror('ago playPast pastFacts')) + section('Light and air', mirror('sun season air airHeight')) + section('Picture', mirror('relief detail exposure')) },
         ...(sysBody?.composition ? bodyTabs(sysBody, sysSystem).filter((t) => t.key !== 'overview') : []),
         { key: 'recipe', label: 'Recipe', html: section('Recipe', `<div class="stats">${Object.entries(FIELD_INFO).map(([k, [name, unit]]) => stat(name, k === 'oceanFraction' || k === 'continentalShare' ? pct(r[k], 0) : fmt(r[k], 2), unit)).join('')}${stat('Atmosphere', AIR_LABEL[r.atmosphere])}${stat('Seed', esc(r.seed))}</div>`) },
       ])}
-    </div></div>`;
+    </div></div>`);
   const sysEntry = systemId ? lib.systems.find((s) => s.id === systemId) : null;
   const body = sysEntry?.system.bodies.find((b) => b.id === id.split('/worlds/')[1]) ?? null;
   const moons = body ? sysEntry.system.bodies.filter((b) => b.parent === body.id).length : 0;
-  const showHolo = () => { $('#stageHost').innerHTML = '<canvas class="holo"></canvas>'; holoPlanet($('#stageHost canvas'), id, entry, { body, moons }); };
+  const showHolo = () => holoPlanet(holoCanvas(), id, entry, { body, moons });
   viewSwitch({
     holo: showHolo,
-    real: () => { $('#stageHost').innerHTML = frameSrc(`index.html?planet=${encodeURIComponent(id)}&ui=0&turn=1&dist=2.6`, 'Globe'); },
+    real: () => showPlanet(id, entry),
     holoHint: 'Drag to turn, scroll to zoom or press V to render.',
-    realHint: 'Drag to turn, scroll to zoom or press V for Holo.',
+    realHint: 'Drag to turn, scroll to zoom. Double-click a spot for its facts. Select a place to land there.',
   });
   wirePlaces(id, () => route());
+  onSpot = (spot) => showSpot(id, spot);
   $('#del')?.addEventListener('click', async () => {
     if (!confirm(`Delete the planet ${id} and every place baked on it? This cannot be undone.`)) return;
     await api('delete', { path: id });
@@ -760,67 +965,52 @@ function regionView(id, entry, name) {
   const region = entry.regions.find((r) => r.name === name);
   if (!region) throw new Error('Region unavailable. Return to the body to choose another region.');
   const src = `ground.html?planet=${encodeURIComponent(id)}&region=${encodeURIComponent(name)}`;
-  const n = region.numbers;
-  view.className = 'full';
-  view.innerHTML = `<div class="split">
+  const n = region.numbers, s = region.setting;
+  mount(`<div class="split">
     <aside class="tools">
-      <a class="btn primary" href="${src}">Open full screen</a>
-      <details class="regions" ${innerWidth > 1000 ? 'open' : ''}><summary>Switch region</summary>
-        ${placesBlock(id, entry)}
-      </details>
+      ${placesBlock(id, entry)}
+      <div class="actions">${menu('More', `<a class="menu-item" href="${src}">Open full screen</a>`)}</div>
     </aside>
     <div class="stage">
-      <div id="stageHost">${frameSrc(src + '&ui=0', 'Ground  ' + name)}</div>
-      <div class="hint">Drag to look. Use WASD to move and Shift to move faster.</div>
-      <button class="btn mode" id="enter">Focus scene</button>
+      <div id="stageHost"></div>
+      <div class="hint">Drag to look. W A S D to walk, Shift to run. Turn off walking to fly with Q and E.</div>
+      <button class="btn mode" id="enter">Use the keyboard here</button>
     </div>
     <div class="side">
-      <div class="block picker"><div class="eyebrow">${terrainIcon(region.setting)}Region</div><h1>${esc(name)}</h1>
+      <div class="block picker"><div class="eyebrow">${terrainIcon(s)}${s?.seabed ? 'Sea floor' : esc(s?.landformName ?? 'Region')}</div><h1>${esc(name.replace(/-/g, ' '))}</h1>
         ${n ? keyStats([['Width', fmt(region.sizeM / 1000, 1), 'km'], ['Water', pct(n.waterShare, 1)], ['Low', fmt(n.lowestM, 0), 'm'], ['High', fmt(n.highestM, 0), 'm']]) : ''}
       </div>
-      <div class="block"><h2>Ground view</h2><div class="form" id="groundControls"></div>
-        <details><summary>Weather and exposure</summary><div class="form" id="weather"></div></details>
-        <p class="dim">In flight, use Q and E to descend and climb. Press Escape to return to the studio controls.</p>
-      </div>
+      ${tabs('ground-side', [
+        { key: 'time', label: 'Time and life', html: section('Clock', mirror('hour month')) + section('Living world', mirror('speed lifeFacts lifeChart warming burn lifeLog')) },
+        { key: 'weather', label: 'Weather', html: section('Now', mirror('facts auto pace')) + section('Set by hand', mirror('clouds rain wind haze mist')) },
+        { key: 'night', label: 'Night sky', html: section('Meteors and aurora', mirror('shower meteors aurora')) },
+        { key: 'picture', label: 'Picture', html: section('Eye and lens', mirror('walk lens exposure detail sound')) },
+      ])}
     </div>
-  </div>`;
+  </div>`);
+  showGround(id, region);
   wirePlaces(id, () => route());
   $$('.tools a').find((a) => a.hash === location.hash)?.setAttribute('aria-current', 'page');
   const current = $('.tools [aria-current]');
   if (current) $('.chip', current).textContent = 'Here';
-  const frame = $('#stageHost iframe');
-  const enter = $('#enter');
-  enter.onclick = () => frame.contentWindow.focus();
-  // The embedded viewer owns the control ranges and consumes the values each frame.
-  frame.onload = () => {
-    const doc = frame.contentDocument;
-    doc.addEventListener('keydown', (e) => { if (e.key === 'Escape') { cleanView(false); enter.focus(); } });
-    for (const key of ['hour', 'walk', 'clouds', 'rain', 'wind', 'auto', 'haze', 'mist', 'exposure']) {
-      const source = doc.getElementById(key);
-      const control = source.cloneNode();
-      control.id = 'ground-' + key;
-      const label = document.createElement('label');
-      label.textContent = source.labels[0].textContent.trim();
-      label.htmlFor = control.id;
-      const host = key === 'hour' || key === 'walk' ? $('#groundControls') : $('#weather');
-      if (control.type === 'checkbox') {
-        label.className = 'toggle';
-        label.prepend(control);
-        host.append(label);
-      } else {
-        const field = document.createElement('div');
-        field.className = 'field';
-        field.append(label, control);
-        host.append(field);
-      }
-      if (control.type === 'range') paintSlider(control);
-      control.oninput = () => {
-        if (control.type === 'range') paintSlider(control);
-        source.checked = control.checked;
-        source.value = control.value;
-        source.dispatchEvent(new Event('input'));
-      };
-    }
+  $('#enter').onclick = () => scenes.frame?.contentWindow.focus();
+}
+
+/** The facts of a spot picked on the globe, with a way to bake the ground there. */
+function showSpot(id, spot) {
+  const box = $('#spot'), names = store.defaults, sea = spot.heightM < 0 && spot.seabed > 0;
+  const what = sea ? names.seabeds[spot.seabed - 1] : names.biomes[spot.biome];
+  const angle = (v, pos, neg) => `${fmt(Math.abs(v), 1)}° ${v >= 0 ? pos : neg}`;
+  box.hidden = false;
+  box.innerHTML = `<h2>Selected spot</h2><div class="stats">${stat('Ground', esc(what))}${stat(sea ? 'Depth' : 'Height', fmt(Math.abs(spot.heightM), 0), 'm')}
+    ${stat('Mean', fmt(spot.tempC, 0), '°C')}${stat('Rain', fmt(spot.rainMm, 0), 'mm/yr')}${stat('Lat.', angle(spot.latDeg, 'N', 'S'))}${stat('Long.', angle(spot.lonDeg, 'E', 'W'))}</div>
+    <div class="actions"><button type="button" class="btn primary" id="bakeSpot">${icon('bake')}Bake the ground here</button></div>`;
+  $('#bakeSpot').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    const name = `${what}-${angle(spot.latDeg, 'n', 's')}-${angle(spot.lonDeg, 'e', 'w')}`.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    await startBake('region', { planet: id, lat: spot.latDeg.toFixed(3), lon: spot.lonDeg.toFixed(3), km: 4, name }, () => {
+      if (box.isConnected) location.hash = `#/region/${encodeURIComponent(id)}/${encodeURIComponent(name)}`;
+    });
   };
 }
 
@@ -850,6 +1040,16 @@ async function systemEditor(params) {
   const recipe = saved?.recipe ?? (existing ? structuredClone(existing.system.recipe) : draft ? JSON.parse(draft) : { ...store.defaults.system, id: 'new-system', seed: randomSeed(), starMass: 1 });
   recipe.edits = recipe.edits ?? {};
   recipe.metallicity = recipe.metallicity ?? 0;
+  recipe.centre = recipe.centre ?? 'star';
+  recipe.comets = recipe.comets ?? 3;
+  recipe.belts = recipe.belts ?? 1;
+  const massSlider = () => (recipe.centre === 'black hole'
+    ? slider('starMass', 'Mass', recipe.starMass, 0, 40, 0.5, '', 'In Sun masses, from 3. 0 lets the seed choose.', recipe.starMass ? fmt(recipe.starMass, 1) : 'from seed')
+    : slider('starMass', 'Mass', recipe.starMass, 0, 8, 0.01, '', 'In Sun masses. 0 lets the seed choose. Below 0.08 is a brown dwarf.', recipe.starMass ? fmt(recipe.starMass, 2) : 'from seed'));
+  recipe.companion = recipe.companion ?? 'none'; recipe.companionMass = recipe.companionMass ?? 0; recipe.companionAu = recipe.companionAu ?? 0;
+  // Close pairs sit within an AU or two, wide ones out to thousands, so the slider for each has its own span.
+  const pairSliders = () => (recipe.centre !== 'star' || recipe.companion === 'none' ? '' : slider('companionMass', 'Its mass', recipe.companionMass, 0, recipe.starMass || 1, 0.01, '', 'In Sun masses, at most the first star. 0 lets the seed choose.', recipe.companionMass ? fmt(recipe.companionMass, 2) : 'from seed')
+    + slider('companionAu', 'Its distance in AU', recipe.companionAu, 0, recipe.companion === 'close' ? 2 : 1000, recipe.companion === 'close' ? 0.01 : 1, '', recipe.companion === 'close' ? 'Planets start outside about three times this. 0 lets the seed choose.' : 'Planets past about a fifth of this are lost. 0 leaves room for all of them.', recipe.companionAu ? fmt(recipe.companionAu, 2) : 'from seed'));
   let system = null;
   let selected = saved?.selected ?? params.get('body');
   const R = store.defaults.systemRanges;
@@ -860,12 +1060,17 @@ async function systemEditor(params) {
       <div class="block"><div class="eyebrow" style="margin-top:10px">${existing ? 'Edit' : 'New'} star system</div><h1 id="title">${esc(recipe.id)}</h1><div id="summary"></div></div>
       ${tabs('system-edit', [
         { key: 'star', label: 'Star', html: `<div class="form">
-          ${slider('starMass', 'Mass', recipe.starMass, R.starMass[0], R.starMass[1], 0.01, '', 'In Sun masses. 0 lets the seed choose. Below 0.08 is a brown dwarf.', recipe.starMass ? fmt(recipe.starMass, 2) : 'from seed')}
+          <div class="field"><label for="f-centre">Centre</label><select id="f-centre"><option value="star" ${recipe.centre === 'star' ? 'selected' : ''}>Star</option><option value="black hole" ${recipe.centre === 'black hole' ? 'selected' : ''}>Black hole</option></select></div>
+          <div id="massField">${massSlider()}</div>
+          <div class="field" id="pairField" ${recipe.centre === 'star' ? '' : 'hidden'}><label for="f-companion">Second star</label><select id="f-companion">${[['none', 'None'], ['close', 'Close pair, planets round both'], ['wide', 'Wide pair, planets round one']].map(([v, t]) => `<option value="${v}" ${recipe.companion === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+          <div id="pairSliders">${pairSliders()}</div>
           ${slider('metallicity', 'Metallicity', recipe.metallicity, R.metallicity[0], R.metallicity[1], 0.01, '[Fe/H]', 'Heavy elements in the star against the Sun, in dex. Metal-rich stars form more giant planets.')}
           </div>${section('What it makes', '<div id="starStats"></div>')}` },
         { key: 'planets', label: 'Planets', html: `<div class="form">
           ${slider('planets', 'How many', recipe.planets, R.planets[0], R.planets[1], 1, '', '0 lets the seed choose.', recipe.planets || 'from seed')}
           ${slider('moons', 'Moons', recipe.moons, R.moons[0], R.moons[1], 0.05, '', '0 is none, 1 is usual, 2 is twice as many.')}
+          ${slider('comets', 'Comets', recipe.comets, R.comets[0], R.comets[1], 1, '', 'The first one crosses the orbit of a temperate world and gives it meteor showers.', recipe.comets)}
+          ${slider('belts', 'Belts', recipe.belts, R.belts[0], R.belts[1], 0.05, '', 'Debris in the asteroid and ice belts. 0 is none, 1 is like the solar system.')}
           <label class="toggle"><input type="checkbox" id="f-habitable" ${recipe.habitable ? 'checked' : ''}> Put a world in the habitable zone</label>
           <div class="help">To change one planet, click it on the table and use the panel on the right.</div></div>` },
         { key: 'name', label: 'Name and seed', html: `<div class="form">
@@ -875,7 +1080,7 @@ async function systemEditor(params) {
       ])}
       <div class="bakebar"><button class="btn" id="dice">${icon('reroll')}Reroll</button><button class="btn primary" id="bake">${icon('bake')}Bake system</button><span class="dim" style="font-size:12px" id="bakeNote">Bakes a globe for every rocky world.</span></div>
     </div>
-    <div class="col mid stage"><div id="stageHost" style="position:absolute;inset:0"><canvas class="holo" id="holo"></canvas></div>${stageChrome}<div class="errors" id="errors" style="position:absolute;left:24px;bottom:44px;z-index:2"></div>
+    <div class="col mid stage"><div id="stageHost" style="position:absolute;inset:0"><canvas class="holo" id="holo"></canvas></div><div class="errors" id="errors" style="position:absolute;left:24px;bottom:44px;z-index:2"></div>
 
       <div class="hint" id="hint"></div>${switchHtml}</div>
     <div class="col right" id="bodyPanel"></div>
@@ -910,8 +1115,7 @@ async function systemEditor(params) {
 
   let holo = null;
   const makeHolo = () => {
-    $('#stageHost').innerHTML = '<canvas class="holo"></canvas>';
-    holo = createHolo($('#stageHost canvas'));
+    holo = createHolo(holoCanvas());
     holo.onPick = (id) => { selected = id; drawOrrery(); drawBody(); };
     if (system) drawOrrery();
   };
@@ -919,7 +1123,7 @@ async function systemEditor(params) {
   const baked = lib.systems.some((x) => x.id === recipe.id);
   viewSwitch({
     holo: makeHolo,
-    real: baked ? () => { holo = null; $('#stageHost').innerHTML = frameSrc(`system.html?system=${encodeURIComponent(recipe.id)}&ui=labels`, 'Star system'); } : null,
+    real: baked ? () => { holo = null; showSystem(recipe.id); } : null,
     noReal: 'Bake the system to see it rendered.',
     holoHint: 'Live preview. Drag to turn, scroll to zoom or select a planet.',
     realHint: 'Last bake. Bake again to see edits.',
@@ -978,17 +1182,38 @@ async function systemEditor(params) {
       recipe[key] = parse(el.type === 'checkbox' ? el.checked : el.value);
       if (id === 'id') $('#title').textContent = recipe.id;
       const out = $(`#o-${id}`);
-      if (out) out.textContent = id === 'starMass' ? (recipe.starMass ? fmt(recipe.starMass, 2) : 'from seed') : id === 'planets' ? (recipe.planets || 'from seed') : id === 'metallicity' ? `${fmt(recipe.metallicity, 2)} [Fe/H]` : fmt(recipe[key], 2);
+      if (out) out.textContent = id.startsWith('companion') ? (recipe[key] ? fmt(recipe[key], 2) : 'from seed') : id === 'starMass' ? (recipe.starMass ? fmt(recipe.starMass, 2) : 'from seed') : id === 'planets' ? (recipe.planets || 'from seed') : id === 'comets' ? recipe.comets : id === 'metallicity' ? `${fmt(recipe.metallicity, 2)} [Fe/H]` : fmt(recipe[key], 2);
       update();
     });
   };
   bind('id', 'id', (v) => v.toLowerCase().replace(/[^a-z0-9-]+/g, '-'));
   bind('seed', 'seed');
   bind('description', 'description');
-  bind('starMass', 'starMass', (v) => { const m = Number(v); return m > 0 && m < 0.08 ? 0.08 : m; });
+  const bindMass = () => bind('starMass', 'starMass', (v) => { const m = Number(v), least = recipe.centre === 'black hole' ? 3 : 0.08; const mass = m > 0 && m < least ? least : m; if (mass && recipe.companionMass > mass) recipe.companionMass = mass; return mass; });
+  bindMass();
+  const bindPair = () => {
+    if (!$('#f-companionMass')) return;
+    bind('companionMass', 'companionMass', (v) => { const m = Number(v); return m > 0 && m < 0.08 ? 0.08 : m; });
+    bind('companionAu', 'companionAu', Number);
+  };
+  const showPair = () => { $('#pairField').hidden = recipe.centre !== 'star'; $('#pairSliders').innerHTML = pairSliders(); bindPair(); };
+  bindPair();
+  $('#f-companion').addEventListener('change', (e) => { recipe.companion = e.target.value; recipe.companionMass = 0; recipe.companionAu = 0; showPair(); update(); });
+  $('#f-centre').addEventListener('change', (e) => {
+    recipe.centre = e.target.value;
+    // Each kind has its own span of masses, so start from a common one.
+    recipe.starMass = recipe.centre === 'black hole' ? 10 : 1;
+    if (recipe.centre === 'black hole') { recipe.companion = 'none'; $('#f-companion').value = 'none'; }
+    showPair();
+    $('#massField').innerHTML = massSlider();
+    bindMass();
+    update();
+  });
   bind('metallicity', 'metallicity', Number);
   bind('planets', 'planets', Number);
   bind('moons', 'moons', Number);
+  bind('comets', 'comets', Number);
+  bind('belts', 'belts', Number);
   bind('habitable', 'habitable');
   $('#dice').addEventListener('click', () => { recipe.seed = randomSeed(); $('#f-seed').value = recipe.seed; recipe.edits = {}; update(); });
   $('#bake').addEventListener('click', async () => {
@@ -1040,7 +1265,7 @@ async function planetEditor(params) {
       <div class="bakebar"><button class="btn" id="dice">${icon('reroll')}Reroll</button><select aria-label="Bake resolution" id="size" style="width:auto"><option value="128">Quick, 128</option><option value="256" selected>Standard, 256</option><option value="512">Fine, 512</option></select><button class="btn primary" id="bake">${icon('bake')}Bake planet</button></div>
     </div>
     <div class="col mid">
-      <div class="stage" style="position:relative"><div id="stageHost" style="position:absolute;inset:0"></div>${stageChrome}
+      <div class="stage" style="position:relative"><div id="stageHost" style="position:absolute;inset:0"></div>
         <div class="overlay"><div class="eyebrow" id="previewNote">Low detail preview</div></div><div class="errors" id="errors" style="position:absolute;left:24px;bottom:44px;z-index:2"></div>
         <div class="hint" id="hint"></div>${switchHtml}</div>
       <div class="side" id="physics"><div class="block dim">Working out the physics.</div></div>
@@ -1060,12 +1285,11 @@ async function planetEditor(params) {
   const paint = async () => {
     if (!preview) return;
     if (mode === 'real') {
-      const src = `index.html?planet=${encodeURIComponent(preview.planet)}&ui=0&turn=1&dist=2.7`;
-      const frame = $('#stageHost iframe');
-      if (frame?.getAttribute('src') !== src) $('#stageHost').innerHTML = frameSrc(src, 'Preview');
+      const id = preview.planet;
+      scenes.show({ key: planetKey(id), title: 'Preview', src: `index.html?${query({ planet: id, embed: 1, turn: 1, dist: 2.7 })}` });
       return;
     }
-    if (!holo?.canvas.isConnected) { $('#stageHost').innerHTML = '<canvas class="holo"></canvas>'; holo = createHolo($('#stageHost canvas')); }
+    if (!holo?.canvas.isConnected) holo = createHolo(holoCanvas());
     const current = preview;
     const map = await loadHoloMap(current.planet);
     if (!root.isConnected || current !== preview) return;
@@ -1148,7 +1372,7 @@ async function planetEditor(params) {
 
 // ---- Elements page -------------------------------------------------------------------
 
-function elementsView() {
+function elementsView(symbol) {
   view.className = '';
   const cats = [...new Set(store.elements.map((e) => e.category))];
   view.innerHTML = `<div class="hero"><div class="eyebrow">Reference</div><h1>The elements</h1>
@@ -1156,12 +1380,14 @@ function elementsView() {
     <div class="panel pad section">${periodicTable()}<div class="legend" style="margin-top:16px">${cats.map((c) => `<span><i class="${catClass(c)}" style="background:rgba(var(--c),0.6)"></i>${esc(c)}</span>`).join('')}</div></div>
     <div class="section panel pad"><h2>What rocky worlds are made of</h2><p class="dim" style="margin:0;max-width:760px">A rocky world forms from the dust around its star, so it carries the star's iron, magnesium, silicon, calcium and aluminium. Iron that stays metal sinks into the core with nickel; the rest of the rock is a mantle of oxides like olivine and bridgmanite. Past the frost line, water condenses into ice and can make up half of a moon. The studio solves each world's interior layer by layer with the laboratory equations of state for iron, rock and ice, so radius, density and gravity follow from what it is made of.</p></div>`;
   wireElementTips(view);
+  $(`[data-el="${CSS.escape(symbol ?? '')}"]`)?.focus();
 }
 
 // ---- Router ---------------------------------------------------------------------------
 
 async function route() {
-  cleanView(false);
+  camera.set(false);
+  onSpot = null;
   clean.hidden = true;
   files.reset();
   activeProject = null;
@@ -1169,6 +1395,8 @@ async function route() {
   rememberEdit = null;
   document.title = 'Space Sandbox';
   $('#trail').replaceChildren();
+  $('#sceneStatus').textContent = '';
+  clean.hidden = $('#panelToggles').hidden = true;
   view.scrollTop = 0;
   view.focus({ preventScroll: true });
   $('#tip').style.display = 'none';
@@ -1189,10 +1417,11 @@ async function route() {
     else if (parts[0] === 'planet') await planetView(parts.slice(1).join('/'));
     else if (parts[0] === 'new' && parts[1] === 'system') await systemEditor(params);
     else if (parts[0] === 'new' && parts[1] === 'planet') await planetEditor(params);
-    else if (parts[0] === 'elements') { trail([['Elements']]); elementsView(); }
+    else if (parts[0] === 'elements') { trail([['Elements']]); elementsView(parts[1]); }
     else location.hash = '#/';
     files.refresh();
-    clean.hidden = !$('#stageHost');
+    clean.hidden = $('#panelToggles').hidden = !$('#stageHost');
+    fitFrame();
   } catch (err) {
     view.className = '';
     view.innerHTML = `<div class="panel pad"><h2>Something went wrong</h2><p class="errors">${esc(err.message)}</p><p class="dim">Check that the server is still running: <span class="num">space-sandbox view</span></p></div>`;

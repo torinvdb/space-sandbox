@@ -9,12 +9,15 @@
 //
 // Distances are camera-relative and in AU.
 
-const COMMON = /* wgsl */ `
+export const COMMON = /* wgsl */ `
 struct Camera {
   right: vec4f, up: vec4f, fwd: vec4f,
   view: vec4f,      // tan of half the vertical field of view, aspect, time, exposure
   star: vec4f,      // star position relative to the camera, star radius
   starColour: vec4f,
+  centre: vec4f,    // what the planets go round, relative to the camera
+  second: vec4f,    // the second star relative to the camera, its radius, 0 when there is none
+  secondColour: vec4f, // w: its brightness against the first
 };
 @group(0) @binding(0) var<uniform> cam: Camera;
 
@@ -52,7 +55,68 @@ fn project(p: vec3f) -> vec4f {
 }
 `;
 
-export const SKY = COMMON + /* wgsl */ `
+// The background sky along one direction, so the black hole can look it up
+// along bent rays and the ground view can show the same stars. Its helpers have their
+// own names, as each viewer's shaders already have a hash and a noise.
+export const STARS = /* wgsl */ `
+fn starHash(p: vec3f) -> f32 {
+  var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yxz + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+fn starNoise(p: vec3f) -> f32 {
+  let i = floor(p); let f = fract(p);
+  let w = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(starHash(i), starHash(i + vec3f(1, 0, 0)), w.x), mix(starHash(i + vec3f(0, 1, 0)), starHash(i + vec3f(1, 1, 0)), w.x), w.y),
+             mix(mix(starHash(i + vec3f(0, 0, 1)), starHash(i + vec3f(1, 0, 1)), w.x), mix(starHash(i + vec3f(0, 1, 1)), starHash(i + vec3f(1, 1, 1)), w.x), w.y), w.z);
+}
+fn starFbm(p0: vec3f) -> f32 {
+  var p = p0; var a = 0.5; var s = 0.0;
+  for (var i = 0; i < 5; i++) { s += a * starNoise(p); p = p * 2.03 + vec3f(17.1, 3.7, 9.2); a *= 0.5; }
+  return s;
+}
+
+fn skyColour(rd: vec3f) -> vec3f {
+  var c = vec3f(0.0);
+  // Stars in three sizes of cell, so bright stars are rare and faint ones common.
+  // The band of the galaxy holds more of them.
+  let north = normalize(vec3f(0.3, 0.9, -0.2));
+  let core = normalize(cross(north, vec3f(0.1, 0.2, 1.0)));
+  let height = dot(rd, north);
+  let bulge = max(dot(rd, core), 0.0);
+  let band = exp(-pow(height * (6.5 - 3.0 * pow(bulge, 6.0)), 2.0)) * (0.35 + 0.65 * smoothstep(-0.6, 1.0, dot(rd, core)));
+  var scales = array<f32, 3>(120.0, 320.0, 760.0);
+  var chances = array<f32, 3>(0.9988, 0.9968, 0.9925);
+  var powers = array<f32, 3>(5.0, 0.7, 0.1);
+  for (var k = 0; k < 3; k++) {
+    let scale = scales[k];
+    let cell = floor(rd * scale);
+    let h = starHash(cell + f32(k) * 41.0);
+    if (h > chances[k] - band * (1.0 - chances[k]) * 2.0) {
+      let centre = (cell + 0.2 + 0.6 * vec3f(starHash(cell + 1.0), starHash(cell + 2.0), starHash(cell + 3.0))) / scale;
+      let d = length(rd - normalize(centre)) * scale * 760.0 / scale;
+      let t = starHash(cell + 7.0);
+      // Few blue stars, many yellow and red ones.
+      let tint = mix(mix(vec3f(1.0, 0.62, 0.38), vec3f(1.0, 0.93, 0.82), smoothstep(0.0, 0.6, t)), vec3f(0.62, 0.76, 1.0), smoothstep(0.7, 1.0, t));
+      let bright = pow(starHash(cell + 9.0), 3.0);
+      c += tint * exp(-d * d * select(5.0, 1.6, k == 0)) * powers[k] * (0.25 + 2.0 * bright);
+    }
+  }
+  // Light of the stars too faint to see singly, cut by dust lanes near the middle of the band.
+  if (band > 0.01) {
+    let cloud = starFbm(rd * 5.0 + 3.0) * 0.6 + starFbm(rd * 17.0) * 0.4;
+    let lane = smoothstep(0.42, 0.62, starFbm(rd * 8.0 + vec3f(9.0, 2.0, 5.0)) + 0.12 * exp(-pow(height * 22.0, 2.0)));
+    let glow = band * smoothstep(0.25, 0.75, cloud) * (1.0 - 0.85 * lane);
+    c += mix(vec3f(0.55, 0.66, 0.95), vec3f(1.0, 0.82, 0.6), pow(bulge, 3.0)) * glow * (0.06 + 0.09 * pow(bulge, 8.0));
+    // Pink patches where young stars light up hydrogen.
+    let knots = smoothstep(0.72, 0.85, starFbm(rd * 21.0 + 40.0)) * band;
+    c += vec3f(1.0, 0.3, 0.4) * knots * 0.05;
+  }
+  return c;
+}
+`;
+
+export const SKY = COMMON + STARS + /* wgsl */ `
 struct VOut { @builtin(position) pos: vec4f, @location(0) ndc: vec2f };
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
@@ -63,33 +127,20 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) ndc: vec2f };
   return o;
 }
 
+fn glare(rd: vec3f, star: vec4f, colour: vec3f) -> vec3f {
+  let dist = length(star.xyz);
+  let front = dot(rd, star.xyz / dist);
+  let angle = acos(clamp(front, -1.0, 1.0));
+  let size = max(star.w / dist, 0.0004);
+  return colour * (0.9 * size * size / (angle * angle + size * size * 0.25) + 0.05 * size / (angle + size) * max(front, 0.0) * max(front, 0.0));
+}
+
 @fragment fn fs(in: VOut) -> @location(0) vec4f {
   let rd = rayDir(in.ndc);
-  var c = vec3f(0.0);
-  // Stars in two sizes of cell, so bright stars are rare and faint ones common.
-  for (var k = 0; k < 2; k++) {
-    let scale = select(900.0, 300.0, k == 0);
-    let cell = floor(rd * scale);
-    let h = hash3(cell + f32(k) * 41.0);
-    if (h > select(0.9975, 0.9994, k == 0)) {
-      let centre = (cell + vec3f(hash3(cell + 1.0), hash3(cell + 2.0), hash3(cell + 3.0))) / scale;
-      let d = length(rd - normalize(centre)) * scale;
-      let t = hash3(cell + 7.0);
-      let tint = mix(vec3f(1.0, 0.75, 0.55), vec3f(0.65, 0.78, 1.0), t);
-      c += tint * exp(-d * d * 6.0) * select(0.08, 0.5, k == 0) * (0.3 + 0.7 * hash3(cell + 9.0));
-    }
-  }
-  // A faint band of unresolved stars along one great circle, with dark lanes.
-  let band = exp(-pow(dot(rd, normalize(vec3f(0.3, 0.9, -0.2))) * 7.0, 2.0));
-  let dust = fbm(rd * 14.0);
-  c += vec3f(0.006, 0.0055, 0.005) * band * smoothstep(0.45, 0.7, dust) * (0.5 + fbm(rd * 60.0));
-  // Glare and spikes around the star.
-  let toStar = cam.star.xyz;
-  let dist = length(toStar);
-  let angle = acos(clamp(dot(rd, toStar / dist), -1.0, 1.0));
-  let size = max(cam.star.w / dist, 0.0004);
-  let front = max(dot(rd, toStar / dist), 0.0);
-  c += cam.starColour.rgb * (0.9 * size * size / (angle * angle + size * size * 0.25) + 0.05 * size / (angle + size) * front * front);
+  var c = skyColour(rd);
+  // Glare around each star.
+  c += glare(rd, cam.star, cam.starColour.rgb);
+  if (cam.second.w > 0.0) { c += glare(rd, cam.second, cam.secondColour.rgb * cam.secondColour.w); }
   return vec4f(c, 1.0);
 }
 `;
@@ -123,6 +174,7 @@ struct Body {
   ringNormal: vec4f,  // ring plane normal, w: seed
   casters: array<vec4f, 4>, // bodies that can shadow this one: centre relative to the camera, radius
   shine: vec4f,       // direction to the parent planet, w: light it reflects onto this moon
+  sun2: vec4f,        // direction to the second star, w: light strength, 0 when there is none
 };
 @group(1) @binding(0) var<uniform> b: Body;
 @group(1) @binding(1) var smp: sampler;
@@ -250,6 +302,8 @@ fn ringColour(r: f32) -> vec4f {
   let kind = b.shape.y;
   let sun = b.sun.xyz;
   let lightCol = b.sunColour.rgb * b.sun.w;
+  let sun2 = b.sun2.xyz;
+  let light2 = cam.secondColour.rgb * b.sun2.w;
   var colour = vec3f(0.0);
   var alpha = 0.0;
 
@@ -261,7 +315,7 @@ fn ringColour(r: f32) -> vec4f {
     let mu = max(dot(n, -d), 0.0);
     let limb = 1.0 - 0.6 * (1.0 - mu) - 0.2 * (1.0 - mu) * (1.0 - mu);
     let gran = 0.85 + 0.3 * fbm(toBody(n) * 40.0 + vec3f(cam.view.z * 0.05));
-    return vec4f(cam.starColour.rgb * 40.0 * limb * gran, 1.0);
+    return vec4f(b.base.rgb * 40.0 * limb * gran, 1.0);
   }
 
   let air = b.m0.w;
@@ -296,6 +350,7 @@ fn ringColour(r: f32) -> vec4f {
     let mu = max(dot(n, -d), 0.0);
     if (kind > 0.5) { albedo *= 0.55 + 0.45 * sqrt(mu); }
     colour = albedo * lightCol * lit;
+    if (b.sun2.w > 0.0) { colour += albedo * light2 * max(dot(n, sun2), 0.0) * eclipse(p, sun2); }
     // A moon's night side is lit faintly by the planet it circles.
     colour += albedo * lightCol * vec3f(0.75, 0.82, 0.95) * b.shine.w * max(dot(n, b.shine.xyz), 0.0);
     // Air: a bluish haze toward the limb on the day side, and a faint night side.
@@ -305,7 +360,7 @@ fn ringColour(r: f32) -> vec4f {
       let rim = pow(1.0 - max(dot(n, -d), 0.0), 2.0);
       let dusk = smoothstep(0.35, -0.05, facing);
       let hazeCol = mix(vec3f(0.42, 0.62, 1.0), vec3f(1.0, 0.55, 0.3), dusk * 0.7);
-      colour = mix(colour, hazeCol * lightCol * 0.55 * smoothstep(-0.2, 0.3, facing), clamp((0.12 + rim * 0.7) * min(air, 2.0) * 0.6, 0.0, 0.85));
+      colour = mix(colour, hazeCol * lightCol * 0.55 * smoothstep(-0.2, 0.3, facing) + vec3f(0.42, 0.62, 1.0) * light2 * 0.55 * smoothstep(-0.2, 0.3, dot(n, sun2)), clamp((0.12 + rim * 0.7) * min(air, 2.0) * 0.6, 0.0, 0.85));
     }
     // Sun glint on a sea.
     if (b.m1.w > 0.5) {
@@ -327,6 +382,8 @@ fn ringColour(r: f32) -> vec4f {
       let dusk = smoothstep(0.3, -0.1, lightSide);
       let rimCol = mix(vec3f(0.35, 0.58, 1.0), vec3f(1.0, 0.5, 0.25), dusk * 0.8);
       colour = rimCol * lightCol * glow * min(air, 2.0) * 1.1;
+      let glow2 = exp(-height * 4.0) * smoothstep(-0.3, 0.25, dot(n, sun2)) * (1.0 + 3.0 * pow(max(dot(d, sun2), 0.0), 6.0));
+      colour += vec3f(0.35, 0.58, 1.0) * light2 * glow2 * min(air, 2.0) * 1.1;
       alpha = clamp(glow, 0.0, 1.0);
     }
   }

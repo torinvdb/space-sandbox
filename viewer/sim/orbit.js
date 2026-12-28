@@ -14,6 +14,11 @@ export const SUN_EARTH_MASSES = 332946;
 export const AU_KM = 149597871;
 const DEG = Math.PI / 180;
 
+/** Mass the planets go round, in Earth masses: the star, or both stars of a close pair. */
+export const centreMass = (system) => (system.star.massSun + (system.companion?.mode === 'close' ? system.companion.massSun : 0)) * SUN_EARTH_MASSES;
+/** Light from the middle of the system, in Sun luminosities. */
+export const centreLight = (system) => system.star.luminosity + (system.companion?.mode === 'close' ? system.companion.luminosity : 0);
+
 /** Eccentric anomaly from mean anomaly by Newton steps on Kepler's equation. */
 export function eccentricAnomaly(M, e) {
   let E = e < 0.8 ? M : Math.PI;
@@ -42,13 +47,15 @@ export function keplerState(orbit, mu, t) {
   const vx = -rdot * sinE, vy = rdot * root * cosE;
   const O = orbit.nodeDeg * DEG, w = orbit.periapsisDeg * DEG, i = orbit.inclinationDeg * DEG;
   const cO = Math.cos(O), sO = Math.sin(O), cw = Math.cos(w), sw = Math.sin(w), ci = Math.cos(i), si = Math.sin(i);
-  // Rotate into the reference plane. y is up, so the system lies in x and z.
+  // Rotate into the reference plane. y is up, so the system lies in x and z. Worlds
+  // turn eastward about y, from z toward x, and z is negated here so orbits run the
+  // same way round, as nearly all do in the solar system.
   const r11 = cO * cw - sO * sw * ci, r12 = -cO * sw - sO * cw * ci;
   const r21 = sO * cw + cO * sw * ci, r22 = -sO * sw + cO * cw * ci;
   const r31 = sw * si, r32 = cw * si;
   return {
-    pos: [r11 * px + r12 * py, r31 * px + r32 * py, r21 * px + r22 * py],
-    vel: [r11 * vx + r12 * vy, r31 * vx + r32 * vy, r21 * vx + r22 * vy],
+    pos: [r11 * px + r12 * py, r31 * px + r32 * py, -(r21 * px + r22 * py)],
+    vel: [r11 * vx + r12 * vy, r31 * vx + r32 * vy, -(r21 * vx + r22 * vy)],
   };
 }
 
@@ -58,8 +65,9 @@ export function period(orbit, mu) {
 }
 
 /**
- * A running simulation. Bodies are the star plus every body in system.json, in
- * that order, each with mass, position and velocity in the star's starting frame.
+ * A running simulation. Bodies are the star, every body in system.json, every
+ * comet and the second star if there is one, in that order, each with mass, position
+ * and velocity. The origin is the star, or the balance point of a close pair.
  */
 export class Sim {
   constructor(system) {
@@ -73,19 +81,52 @@ export class Sim {
       this.index.set(b.id, this.bodies.length);
       this.bodies.push({ id: b.id, parent: b.parent, mass: b.massEarth, radiusKm: b.radiusKm, pos: [0, 0, 0], vel: [0, 0, 0], orbit: b.orbit });
     }
+    // Comets feel every pull but are far too light to give one back.
+    for (const c of system.comets ?? []) {
+      this.index.set(c.id, this.bodies.length);
+      this.bodies.push({ id: c.id, parent: 'star', mass: 0, radiusKm: c.nucleusKm, pos: [0, 0, 0], vel: [0, 0, 0], orbit: c.orbit });
+    }
+    const second = system.companion;
+    this.pair = null;
+    if (second) {
+      this.index.set('star2', this.bodies.length);
+      const body = { id: 'star2', parent: null, mass: second.massSun * SUN_EARTH_MASSES, radiusKm: second.radiusKm, pos: [0, 0, 0], vel: [0, 0, 0], orbit: null };
+      this.bodies.push(body);
+      this.pair = { body, orbit: second.orbit, close: second.mode === 'close', centre: { mass: starMass + body.mass, pos: [0, 0, 0], vel: [0, 0, 0] } };
+    }
     this.placeOnRails(0);
     this.acc = this.bodies.map(() => [0, 0, 0]);
     // The shortest orbit sets the largest safe step for gravity mode.
     let shortest = Infinity;
-    for (const b of this.bodies) if (b.orbit) shortest = Math.min(shortest, period(b.orbit, G * (this.bodies[this.index.get(b.parent)].mass + b.mass)));
+    for (const b of this.bodies) if (b.orbit) shortest = Math.min(shortest, period(b.orbit, G * (this.anchor(b.parent).mass + b.mass)));
+    if (this.pair) shortest = Math.min(shortest, period(this.pair.orbit, G * this.pair.centre.mass));
     this.maxStep = Number.isFinite(shortest) ? shortest / 200 : 0.001;
+  }
+
+  /** What a body goes round: its parent, or the balance point of a close pair of stars. */
+  anchor(id) {
+    if (id !== 'star' || !this.pair?.close) return this.bodies[this.index.get(id)];
+    const a = this.bodies[0], b = this.pair.body, c = this.pair.centre;
+    for (let k = 0; k < 3; k++) {
+      c.pos[k] = (a.pos[k] * a.mass + b.pos[k] * b.mass) / c.mass;
+      c.vel[k] = (a.vel[k] * a.mass + b.vel[k] * b.mass) / c.mass;
+    }
+    return c;
   }
 
   /** Puts every body on its Kepler orbit at time t. Parents come before moons. */
   placeOnRails(t) {
+    if (this.pair) {
+      const { body, orbit, close, centre } = this.pair, first = this.bodies[0];
+      const s = keplerState(orbit, G * centre.mass, t), back = close ? body.mass / centre.mass : 0;
+      for (let k = 0; k < 3; k++) {
+        first.pos[k] = -s.pos[k] * back; first.vel[k] = -s.vel[k] * back;
+        body.pos[k] = s.pos[k] * (1 - back); body.vel[k] = s.vel[k] * (1 - back);
+      }
+    }
     for (const b of this.bodies) {
       if (!b.orbit) continue;
-      const parent = this.bodies[this.index.get(b.parent)];
+      const parent = this.anchor(b.parent);
       const s = keplerState(b.orbit, G * (parent.mass + b.mass), t);
       for (let k = 0; k < 3; k++) { b.pos[k] = parent.pos[k] + s.pos[k]; b.vel[k] = parent.vel[k] + s.vel[k]; }
     }
