@@ -1,238 +1,163 @@
-// The flesh of an animal: rounded cones laid where bones, muscles and tendons lie under the skin.
-// surface.js melts them into one skin. All of it is in the rest space of sim/gait.js, and every
-// size comes from the body plan (see beasts.js and sim/genome.js).
+// The flesh of an animal: smooth lofts through the outlines in sim/anatomy.js for the trunk, neck,
+// head and each part of a leg, rounded cones for toes, hooves and arms, and swells where muscles
+// stand out or the skin sinks between them. surface.js melts them into one skin. All of it is in the
+// rest space of sim/gait.js, and every size comes from the body plan (see sim/genome.js).
+import { BUILDS, HEADS, LEGS_OF, SPINDLES, buildOf } from './sim/anatomy.js';
 import { BONES, LEG_BONES, WING_BONES, WINGS } from './sim/gait.js';
+import { loft, partDistance, swell } from './sim/surface.js';
 
 const clamp = (v) => Math.max(0, Math.min(1, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const B = Object.fromEntries(BONES.map((name, i) => [name, i]));
 
+/** The top of a head, f of the way from the back of the skull to the nose, in units of plan.skull. */
+export function topOf(plan, f) { const rows = HEADS[headOf(plan)].skull; if (!rows) return 0.5; const i = Math.max(0, Math.min(rows.length - 2, rows.findIndex((r) => r[0] > f) - 1)), [a, b] = [rows[i], rows[i + 1]]; return lerp(a[1], b[1], clamp((f - a[0]) / (b[0] - a[0]))); }
+
+// Where a horn stands: place along the head, how far out from the middle, and how far below the top of the head.
+const SEATS = { spikes: [0.17, 0.32, 0.06], curved: [0.14, 0.34, 0.06], branched: [0.1, 0.34, 0.08], short: [0.08, 0.66, 0.34], wide: [0.05, 0.5, 0.12], ram: [0.12, 0.42, 0.08], nose: [0.87, 0, 0.1], crown: [0.06, 0.4, 0.14], knobs: [0.12, 0.3, 0.06] };
 /** The lines the horns of one side follow, on the right. The first point of a horn is inside the skull and the second at its skin. */
 export function hornLines(plan, s) {
-  const k = plan.skull, h = plan.horn, heavy = plan.girth > 0.25, seat = { spikes: [0.17, 0.62, 0.34], curved: [0.14, 0.64, 0.34], branched: [0.13, 0.64, 0.36], short: [0.07, 0.52, 0.66], wide: [0.05, 0.62, 0.5], ram: [0.12, 0.6, 0.42], nose: [0.8, 0.34, 0], crown: [0.12, 0.7, 0.4] }[plan.horns];
-  const root = [...s.along(seat[0], k * seat[1]), seat[2] * k], deep = [...s.along(seat[0] + (heavy ? 0.02 : 0.04), k * 0.1), seat[2] * k * (heavy ? 0.3 : 0.55)], tip = (x, y, z) => [root[0] + x * h, root[1] + y * h, root[2] + z * h];
+  const k = plan.skull, h = plan.horn, heavy = plan.girth > 0.25, [f, side, low] = SEATS[plan.horns], up = (topOf(plan, f) - low) * k, root = [...s.along(f, up), side * k], deep = [...s.along(f + (heavy ? 0.02 : 0.04), k * 0.1), side * k * (heavy ? 0.3 : 0.55)], tip = (x, y, z) => [root[0] + x * h, root[1] + y * h, root[2] + z * h];
   // A buffalo's horns meet over the forehead in a broad boss.
   if (plan.horns === 'wide') { deep[0] = root[0] - 0.01; deep[1] = root[1] + k * 0.02; deep[2] = k * 0.12; }
   const one = (thick, ringed, ...points) => ({ thick, ringed, points: [deep, root, ...points] }), tine = (thick, ...points) => ({ thick, ringed: false, points });
-  if (plan.horns === 'spikes') return [one(0.024, true, tip(-0.1, 0.32, 0.06), tip(-0.22, 0.66, 0.13), tip(-0.26, 1, 0.2))];
+  if (plan.horns === 'spikes') return [one(0.022, true, tip(-0.12, 0.3, 0.08), tip(-0.3, 0.62, 0.2), tip(-0.3, 0.98, 0.16))];
   if (plan.horns === 'curved') return [one(0.027, true, tip(-0.12, 0.3, 0.1), tip(-0.36, 0.56, 0.24), tip(-0.62, 0.7, 0.42), tip(-0.8, 0.92, 0.5))];
-  if (plan.horns === 'short') return [one(0.036, false, tip(-0.05, 0.06, 0.26), tip(-0.04, 0.26, 0.46), tip(0, 0.52, 0.5), tip(0, 0.74, 0.4))];
-  if (plan.horns === 'wide') return [one(0.056, false, tip(-0.1, -0.05, 0.32), tip(-0.14, 0.0, 0.68), tip(-0.1, 0.24, 0.98), tip(-0.12, 0.6, 0.94))];
+  if (plan.horns === 'short') return [one(0.036, false, tip(-0.06, 0.02, 0.36), tip(-0.06, 0.3, 0.62), tip(-0.02, 0.66, 0.66), tip(0.02, 0.94, 0.5))];
+  if (plan.horns === 'wide') return [one(0.056, false, tip(-0.04, -0.2, 0.3), tip(-0.1, -0.34, 0.7), tip(-0.1, -0.1, 1.06), tip(-0.16, 0.34, 1))];
   if (plan.horns === 'ram') return [one(0.045, true, tip(-0.3, 0.2, 0.2), tip(-0.66, -0.06, 0.4), tip(-0.62, -0.5, 0.56), tip(-0.2, -0.62, 0.68), tip(0.06, -0.3, 0.78))];
-  // One horn in the middle of the snout, and a crown of straight ones.
-  if (plan.horns === 'nose') return [{ ...one(k * 0.42, false, tip(0.12, 0.4, 0), tip(0.02, 1, 0)), middle: true }];
-  // A dragon's crown of horns sweeps gracefully backward in an arch rather than stiff straight spikes.
+  if (plan.horns === 'knobs') return [{ ...one(0.0135, false, tip(-0.18, 0.5, 0.06), tip(-0.34, 1, 0.12)), blunt: true }];
+  // Two horns in the middle of the snout, the front one long and swept back.
+  if (plan.horns === 'nose') { const r2 = [...s.along(0.63, (topOf(plan, 0.63) - 0.1) * k), 0]; return [{ ...one(k * 0.36, false, tip(0.2, 0.34, 0), tip(0.26, 0.7, 0), tip(0.16, 1.02, 0)), middle: true }, { thick: k * 0.3, ringed: false, middle: true, points: [[...s.along(0.63, 0), 0], r2, [r2[0] + 0.16 * h, r2[1] + 0.2 * h, 0], [r2[0] + 0.2 * h, r2[1] + 0.42 * h, 0]] }]; }
+  // A crown of horns sweeps back in an arch.
   if (plan.horns === 'crown') return [
-    one(0.022, true, tip(-0.28, 0.38, 0.14), tip(-0.62, 0.72, 0.24), tip(-0.96, 0.92, 0.22)),
-    one(0.015, true, tip(-0.34, 0.24, 0.28), tip(-0.7, 0.44, 0.48), tip(-0.95, 0.52, 0.56)),
-    one(0.012, false, tip(-0.28, 0.08, 0.34), tip(-0.56, 0.14, 0.54)),
+    one(0.024, true, tip(-0.28, 0.32, 0.14), tip(-0.62, 0.56, 0.24), tip(-1, 0.66, 0.22)),
+    one(0.016, true, tip(-0.34, 0.14, 0.28), tip(-0.68, 0.24, 0.44), tip(-0.92, 0.2, 0.5)),
+    one(0.012, false, tip(-0.26, -0.06, 0.32), tip(-0.52, -0.1, 0.5)),
   ];
-  return [one(0.02, false, tip(-0.14, 0.26, 0.16), tip(-0.3, 0.54, 0.36), tip(-0.25, 0.92, 0.5), tip(0, 1.27, 0.45)),
-    tine(0.012, tip(-0.05, 0.08, 0.05), tip(0.15, 0.24, 0.12), tip(0.3, 0.46, 0.14)), tine(0.011, tip(-0.3, 0.54, 0.36), tip(-0.02, 0.7, 0.46), tip(0.14, 0.92, 0.52)), tine(0.0095, tip(-0.26, 0.86, 0.48), tip(-0.4, 1.08, 0.58), tip(-0.42, 1.28, 0.62))];
+  // Antlers of a red stag: a beam that sweeps back, out and up, two tines low in front, one half way and a crown.
+  return [one(0.0205, false, tip(-0.18, 0.18, 0.18), tip(-0.36, 0.46, 0.4), tip(-0.38, 0.8, 0.54), tip(-0.24, 1.1, 0.54)),
+    tine(0.0125, tip(-0.05, 0.05, 0.04), tip(0.14, 0.08, 0.14), tip(0.3, 0.26, 0.17)), tine(0.0115, tip(-0.13, 0.13, 0.13), tip(0.06, 0.2, 0.25), tip(0.19, 0.38, 0.28)),
+    tine(0.012, tip(-0.35, 0.45, 0.39), tip(-0.17, 0.52, 0.52), tip(-0.05, 0.72, 0.56)), tine(0.0105, tip(-0.38, 0.79, 0.54), tip(-0.5, 0.96, 0.64), tip(-0.52, 1.16, 0.68)), tine(0.0095, tip(-0.34, 0.92, 0.54), tip(-0.28, 1.08, 0.42), tip(-0.3, 1.22, 0.36))];
 }
 
-// Outlines of heads from the back of the skull (0) to the tip of the nose (1): place, top, bottom and half width, in
-// units of plan.skull. Drawn after the skulls and living heads in Goldfinger, Animal Anatomy for Artists (2004).
-const HEADS = {
-  canine: { skull: [[-0.14, 0.44, -0.58, 0.54], [0.06, 0.82, -0.56, 0.8], [0.24, 0.84, -0.44, 0.76], [0.38, 0.58, -0.34, 0.54], [0.54, 0.36, -0.3, 0.38], [0.78, 0.31, -0.27, 0.3], [0.98, 0.24, -0.18, 0.23]], jaw: [[0.06, -0.22, -0.82, 0.52], [0.28, -0.32, -0.78, 0.44], [0.58, -0.26, -0.62, 0.29], [0.92, -0.18, -0.44, 0.2]] },
-  feline: { skull: [[-0.14, 0.54, -0.64, 0.7], [0.1, 0.94, -0.62, 0.94], [0.34, 0.96, -0.5, 0.9], [0.5, 0.82, -0.46, 0.72], [0.68, 0.62, -0.44, 0.52], [0.94, 0.46, -0.42, 0.44]], jaw: [[0.08, -0.24, -0.92, 0.7], [0.36, -0.24, -0.9, 0.64], [0.66, -0.22, -0.78, 0.56], [0.89, -0.22, -0.74, 0.48]] },
-  deer: { skull: [[-0.1, 0.56, -0.68, 0.56], [0.08, 0.92, -0.62, 0.76], [0.27, 0.92, -0.52, 0.78], [0.44, 0.64, -0.46, 0.54], [0.66, 0.46, -0.42, 0.4], [0.88, 0.38, -0.32, 0.36], [1.0, 0.16, -0.18, 0.3]], jaw: [[0.07, -0.28, -1.2, 0.42], [0.24, -0.4, -1.1, 0.36], [0.48, -0.36, -0.82, 0.26], [0.74, -0.28, -0.62, 0.23], [0.96, -0.18, -0.44, 0.24]] },
-  ox: { skull: [[-0.08, 0.52, -0.7, 0.74], [0.1, 0.78, -0.62, 0.92], [0.3, 0.74, -0.54, 0.88], [0.5, 0.58, -0.48, 0.66], [0.7, 0.52, -0.44, 0.58], [0.88, 0.5, -0.4, 0.64], [1.0, 0.26, -0.26, 0.54]], jaw: [[0.08, -0.28, -1.06, 0.52], [0.3, -0.4, -1.0, 0.46], [0.62, -0.36, -0.78, 0.38], [0.92, -0.24, -0.64, 0.46]] },
-  reptile: { skull: [[-0.14, 0.52, -0.36, 0.76], [0.08, 0.86, -0.34, 1.02], [0.28, 0.84, -0.3, 0.92], [0.48, 0.56, -0.26, 0.68], [0.74, 0.44, -0.22, 0.52], [0.98, 0.32, -0.14, 0.38]], jaw: [[0.0, -0.18, -0.66, 0.86], [0.28, -0.22, -0.64, 0.78], [0.62, -0.2, -0.48, 0.54], [0.95, -0.15, -0.34, 0.36]] },
-  beak: { skull: [[-0.1, 0.52, -0.62, 0.62], [0.12, 0.86, -0.6, 0.8], [0.32, 0.8, -0.42, 0.68], [0.46, 0.5, -0.22, 0.42], [0.72, 0.42, -0.14, 0.27], [0.92, 0.2, -0.2, 0.13], [1.0, -0.12, -0.34, 0.05]], jaw: [[0.08, -0.4, -0.74, 0.5], [0.36, -0.3, -0.56, 0.42], [0.56, -0.2, -0.4, 0.28], [0.9, -0.2, -0.32, 0.08]] },
-  shark: { skull: [[-0.32, 0.88, -0.86, 0.88], [0.08, 0.82, -0.76, 0.92], [0.44, 0.64, -0.46, 0.78], [0.78, 0.42, -0.22, 0.54], [1.04, 0.22, -0.04, 0.24]], jaw: [[0.0, -0.46, -0.92, 0.66], [0.3, -0.48, -0.84, 0.54], [0.58, -0.38, -0.54, 0.34]] },
-  whale: { skull: [[-0.25, 0.95, -0.85, 0.85], [0.12, 0.96, -0.7, 0.84], [0.36, 0.72, -0.5, 0.66], [0.5, 0.18, -0.24, 0.4], [0.78, 0.06, -0.2, 0.26], [1, 0.0, -0.18, 0.18]], jaw: [[0.05, -0.4, -0.88, 0.62], [0.42, -0.32, -0.62, 0.44], [0.72, -0.24, -0.42, 0.26], [0.99, -0.2, -0.34, 0.17]] },
-  mask: { skull: [[-0.42, 0.7, -0.4, 0.5], [-0.1, 1.24, -0.5, 0.92], [0.24, 1.2, -0.46, 0.98], [0.5, 0.74, -0.4, 0.72], [0.76, 0.36, -0.36, 0.46], [0.96, 0.1, -0.3, 0.3]], jaw: [[0.12, -0.36, -0.72, 0.5], [0.45, -0.38, -0.74, 0.42], [0.8, -0.32, -0.6, 0.26]] },
-};
-/** The kind of head a plan has. */
+/** The kind of head, feet and build a plan has. */
 export const headOf = (plan) => plan.head ?? (plan.hunter ? (plan.style === 'ambush' ? 'feline' : 'canine') : plan.girth > 0.25 ? 'ox' : 'deer');
 export const feetOf = (plan) => plan.feet ?? (plan.hunter ? 'paw' : 'hoof');
+export const shapeOf = (plan) => plan.build ?? buildOf({ ...plan, foot: feetOf(plan), head: headOf(plan) });
 
-// Outline of the trunk from the seat bones (0) to the point of the breast (1): place, top, bottom and half width in girths.
-// Top is measured from the line of the back. A bottom of 1 is the depth of the chest; tuck draws the flank up from it.
-const TRUNK = [[0, -0.62, 0.52, 0.3], [0.07, -0.26, 0.66, 0.5], [0.18, -0.02, 0.74, 0.68], [0.3, 0.0, 0.8, 0.66], [0.43, -0.05, 0.9, 0.8], [0.57, -0.05, 0.98, 0.88], [0.71, 0.03, 1.0, 0.8], [0.83, 0.06, 0.98, 0.7], [0.93, -0.4, 0.86, 0.6], [1, -0.86, 0.68, 0.36]];
+/** The toes of a foot that has them, from the inner to the outer: where each knuckle and tip is. out is the side of the body. */
+export function toesOf(plan, leg) {
+  const t = plan.leg, J = leg.at, out = Math.sign(leg.z), feet = feetOf(plan), build = shapeOf(plan);
+  if (feet === 'talon') {
+    const L = plan.foot + 0.05 * t, x = J[4][0] - 0.01, set = build === 'bird' && plan.skin === 'feathers' && !(plan.wings?.span > 2.2) ? [[0, 1.25, 1.35], [0.5, 0.78, 1]] : [[-0.4, 0.82, 1], [0, 1, 1], [0.4, 0.88, 1], [Math.PI, 0.45, 0.8]];
+    return set.map(([turn, long, thick]) => { const c = Math.cos(turn), n = Math.sin(turn) * out; return { back: turn > 3, root: [x, 0.03, leg.z], mid: [x + c * L * long * 0.5, 0.026 * thick, leg.z + n * L * long * 0.5], tip: [x + c * L * long, 0.013 * thick, leg.z + n * L * long], way: [c, 0, n], r: 0.0145 * t * thick }; });
+  }
+  const long = build === 'crocodile' ? 0.05 * t : 0, spread = build === 'crocodile' ? 0.024 : 0.0168;
+  return [[-1.5, 0.02], [-0.5, 0], [0.5, 0], [1.5, 0.02]].map(([w, short]) => {
+    const z = w * spread * t, turn = long ? w * 0.28 : 0, k = [J[4][0] - short * 0.6 * t ** 0.5 + 0.004, long ? 0.026 : 0.034 * t ** 0.35, leg.z + z];
+    return { back: false, root: [J[3][0] + 0.004, J[3][1] - 0.002, leg.z + z * 0.62], mid: k, tip: [J[5][0] - short * t ** 0.5 - 0.01 + long * Math.cos(turn), 0.016 * t ** 0.35, leg.z + z * 1.06 + long * Math.sin(turn)], way: [Math.cos(turn), 0, Math.sin(turn)], r: 0.0162 * t };
+  });
+}
 
-/** The rounded cones a body is made of, in rest space: muscle, tendon and bone near the skin. least is the thinnest the grid can show. */
+/** The parts and swells a body is made of, in rest space. least is the thinnest the grid can show. */
 export function flesh(s, least) {
-  const { plan, along } = s, h = plan.length / 2, g = plan.girth, hunter = !!plan.hunter, heavy = plan.girth > 0.25, hump = plan.hump, t = plan.leg, back = plan.back, cones = [], head = HEADS[headOf(plan)], feet = feetOf(plan);
-  let round = 0.1;
-  const add = (bone, a, b, ra, rb, flat = 1) => cones.push({ bone, melt: round, a: a.length < 3 ? [...a, 0] : a, b: b.length < 3 ? [...b, 0] : b, ra: Math.max(ra, least), rb: Math.max(rb, least), flat });
+  const { plan, along } = s, h = plan.length / 2, g = plan.girth, t = plan.leg, back = plan.back, hump = plan.hump, head = HEADS[headOf(plan)], feet = feetOf(plan), shape = shapeOf(plan), build = BUILDS[shape], legs = LEGS_OF[build.legs], cones = [], swells = [];
+  let round = 0.03;
+  const big = (v) => Math.max(v, least), three = (p) => (p.length < 3 ? [...p, 0] : p);
+  const add = (bone, a, b, ra, rb, flat = 1) => cones.push({ bone, melt: round, a: three(a), b: three(b), ra: big(ra), rb: big(rb), flat });
   const both = (bone, a, b, ra, rb, flat) => { for (const z of [-1, 1]) add(bone, [a[0], a[1], a[2] * z], [b[0], b[1], b[2] * z], ra, rb, flat); };
-  /** A run of cones through sections given as [x, y, half height, half width]. */
-  const run = (list, boneAt) => { for (let i = 0; i + 1 < list.length; i++) { const [a, b] = [list[i], list[i + 1]]; add(boneAt(i), [a[0], a[1]], [b[0], b[1]], a[2], b[2], Math.max(0.3, (a[3] / a[2] + b[3] / b[2]) / 2)); } };
-  const broad = plan.broad ?? (hunter ? 0.8 : heavy ? 1.04 : 0.84), tuck = plan.tuck ?? (hunter ? (plan.style === 'ambush' ? 0.28 : 0.42) : heavy ? 0.04 : 0.2);
-  if (plan.swim) swimmer(s, add, run);
+  const sweep = (rows, steps) => cones.push(loft(rows.map((o) => ({ ...o, p: three(o.p), up: big(o.up), down: big(o.down), wide: big(o.wide) })), round, steps));
+  const broad = plan.broad ?? 0.84, tuck = (plan.tuck ?? build.tuck) - build.tuck, line = (u) => (u < 0.3 ? plan.croup + (back - plan.croup) * (u / 0.3) : back);
+  if (plan.swim) swimmer(s, sweep, add, swells);
   else {
-    // The trunk, station by station: croup, loin, ribs, withers and breast.
-    round = 0.07;
-    const low = plan.pairs === 1 ? -0.1 : 0, trunk = TRUNK.map(([u, top, bottom, wide]) => {
-      const x = -h * 0.96 + u * h * 1.86, line = u < 0.3 ? plan.croup + (back - plan.croup) * (u / 0.3) : back, up = line + top * g + hump * 0.9 * Math.exp(-(((u - 0.74) / 0.15) ** 2)), flank = Math.exp(-(((u - 0.2) / 0.22) ** 2)), down = back - 2 * g * (bottom - (tuck * 0.55 + low) * flank - tuck * 0.12 * clamp((0.7 - u) * 3));
-      // Sleek runners taper laterally toward the brisket so foreleg elbows articulate cleanly outside the ribcage.
-      const narrow = !heavy && plan.pairs > 1 && u > 0.65 && u < 0.9 ? 0.84 : 1;
-      return [x, (up + down) / 2, (up - down) / 2, wide * g * broad * narrow];
-    });
-    run(trunk, (i) => (i < 3 ? B.pelvis : i < 4 ? B.loin : i < 6 ? B.ribs : B.chest));
-    if (!plan.wings || plan.pairs !== 1) both(B.pelvis, [-h * 0.5, plan.croup - g * 0.2, g * 0.42 * broad], [-h * 0.66, plan.croup - g * 0.32, g * 0.4 * broad], 0.03, 0.042);
-    round = 0.03;
-    both(B.pelvis, [-h * 0.95, plan.croup - g * 0.6, g * 0.22], [-h * 0.84, plan.croup - g * 0.56, g * 0.3], 0.034, 0.05);
-    // The long muscles either side of the spine, and the breast muscles between the fore legs.
-    round = 0.05;
-    both(B.loin, [-h * 0.45, back - 0.05, 0.034], [h * 0.05, back - 0.05, 0.036], 0.04, 0.042);
-    both(B.ribs, [h * 0.05, back - 0.05, 0.036], [h * 0.45, back - 0.03, 0.03], 0.042, 0.04);
-    if (plan.pairs !== 1) both(B.chest, [h * 0.86, plan.point - 0.03, g * 0.2], [h * 0.52, back - 2 * g + 0.05, g * 0.14], 0.055 * Math.sqrt(t), 0.045, 0.9);
+    // The trunk from the seat bones to the breast.
+    sweep(build.trunk.map(([u, top, bottom, wide, peak]) => {
+      const x = -h * 0.96 + u * h * 1.86, up = line(u) + top * g + hump * 0.9 * Math.exp(-(((u - 0.72) / 0.17) ** 2)), down = back - 2 * g * (bottom - tuck * 0.55 * Math.exp(-(((u - 0.2) / 0.22) ** 2)) - tuck * 0.12 * clamp((0.7 - u) * 3)), half = (up - down) / 2;
+      return { p: [x, down + half], up: half, down: half, wide: wide * g * broad, peak, keel: 2.1, mid: -0.1, bone: u < 0.24 ? B.pelvis : u < 0.44 ? B.loin : u < 0.64 ? B.ribs : B.chest };
+    }), 6);
   }
-  // Neck: deep where it leaves the chest, with the strong band along its crest that holds the head up.
-  const thick = plan.nape ?? (hunter ? (plan.style === 'ambush' ? 0.108 : 0.122) : heavy ? 0.165 + hump * 0.25 : 0.09), [n0, n1, n2, n3] = s.spine;
+  // The neck, from inside the chest to the back of the skull.
+  const thick = plan.nape ?? 0.1, [n0, n1, n2, n3] = s.spine, k = plan.skull;
   if (!plan.swim) {
-    round = 0.09;
-    add(B.chest, [h * 0.56, back - g * 0.52], [n0[0] - 0.02, n0[1] - 0.01], Math.max(g * 0.6, thick * 1.4), thick * 1.5, 0.62);
-    // A long neck is one even column: its parts melt together only a little, or it would swell at every joint.
-    round = Math.min(0.09, thick * lerp(0.7, 0.12, clamp((plan.neck - 0.4) * 2.5))) * (plan.neck > 0.8 ? 0.4 : 1);
-    const joints = [[n0[0] - 0.02, n0[1] - 0.01], n1, n2, n3], wide = [1.5, 1.12, 0.92, Math.max(0.7, (plan.skull * 0.6) / thick)].map((v) => v * thick), flat = [0.64, 0.68, 0.76], bones = [B.neck, B.crest, B.throat];
-    if (plan.neck <= 0.8) for (let i = 0; i < 3; i++) add(bones[i], joints[i], joints[i + 1], wide[i], wide[i + 1], flat[i]);
-    else {
-      // Drawn as straight parts it would show its joints, so it follows a smooth curve through them (Catmull and Rom 1974).
-      const steps = 6, near = (i) => joints[Math.max(0, Math.min(3, i))], on = (i, w) => near(i).map((b, e) => { const a = near(i - 1)[e], c = near(i + 1)[e], d = near(i + 2)[e]; return b + 0.5 * w * (c - a + w * (2 * a - 5 * b + 4 * c - d + w * (3 * (b - c) + d - a))); });
-      for (let i = 0; i < 3; i++) for (let j = 0; j < steps; j++) add(bones[i], on(i, j / steps), on(i, (j + 1) / steps), lerp(wide[i], wide[i + 1], j / steps), lerp(wide[i], wide[i + 1], (j + 1) / steps), flat[i]);
-    }
-    round = 0.03;
-    // The muscle from the skull to the arm, which leaves the groove of the jugular vein below it.
-    if (thick > 0.075) both(B.neck, [n1[0], n1[1] - thick * 0.2, thick * 0.52], [h * 0.84, plan.point + 0.04, g * 0.38 * broad], thick * 0.36, 0.05 * t);
-    if (thick > 0.075) both(B.crest, [n2[0], n2[1] - thick * 0.1, thick * 0.44], [n1[0], n1[1] - thick * 0.2, thick * 0.52], thick * 0.28, thick * 0.36);
-  }
-  // A hunter's mane: subtle muscular neck fullness underneath, while trims.js builds the flowing layered hair locks.
-  if (hunter && plan.marks === 'mane' && !plan.swim) {
-    round = 0.045; const r = thick * 0.78;
-    add(B.throat, [n3[0] - 0.04, n3[1] - 0.02], [n2[0] - 0.02, n2[1] - 0.04], Math.max(r * 0.88, plan.skull * 0.94), r * 0.95, 0.88);
-    add(B.crest, [n2[0] - 0.02, n2[1] - 0.04], [n1[0] + 0.02, n1[1] - 0.06], r * 0.95, r * 1.02, 0.78);
-    add(B.neck, [n3[0] - 0.02, n3[1] - thick * 0.65], [h * 0.84, plan.point + 0.01], r * 0.6, r * 0.65, 0.82);
+    round = Math.min(0.1, thick * 0.8);
+    const last = build.neck.at(-1), path = [[h * 0.6, Math.min(back - g * 0.62, n0[1] - g * 0.2)], n0, n1, n2, n3, along(0.24, -0.05 * k)], bones = [B.chest, B.neck, B.crest, B.throat, B.throat, B.head];
+    sweep([...build.neck, last.map((v) => v * 0.62)].map(([up, down, wide], i) => ({ p: path[i], up: up * thick, down: down * thick, wide: wide * thick * (i ? 1 : 0.9), peak: 1.8, keel: 1.9, bone: bones[i] })), 8);
   }
   // Head: the skull and upper jaw move as one, the lower jaw on its hinge.
-  const k = plan.skull, at = (f, up, z = 0) => [...along(f, up * k), z * k], section = ([f, top, bottom, wide]) => [...along(f, ((top + bottom) / 2) * k), ((top - bottom) / 2) * k, wide * k];
-  round = 0.02;
-  run(head.skull.map(section), () => B.head);
-  // Sculpted orbital framing: strong supraorbital brow ridge, zygomatic cheekbone arch, nasal bridge, and chewing masseter.
-  const brow = plan.eye[1], bulk = headOf(plan) === 'feline' ? 0.32 : headOf(plan) === 'canine' ? 0.26 : headOf(plan) === 'reptile' ? 0.28 : 0.22;
-  round = 0.018;
-  if (!plan.eyes || plan.eyes.count >= 2) {
-    // Supraorbital brow overhang frames the eye from above so it sits naturally in an orbital socket.
-    both(B.head, at(plan.eye[0] - 0.14, brow + 0.24, 0.42), at(plan.eye[0] + 0.09, brow + 0.2, 0.44), k * 0.19, k * 0.16);
-    both(B.head, at(plan.eye[0] - 0.16, brow - 0.02, 0.56), at(plan.eye[0] - 0.06, brow + 0.12, 0.52), k * 0.14, k * 0.12);
+  const at = (f, up, z = 0) => [...along(f, up * k), z * k];
+  if (!plan.swim) {
+    const outline = (rows, bone) => rows.map(([f, top, bottom, wide, peak = 2]) => ({ p: along(f, ((top + bottom) / 2) * k), up: ((top - bottom) / 2) * k, down: ((top - bottom) / 2) * k, wide: wide * k, peak, keel: 2.3, mid: -0.15, bone }));
+    round = Math.min(0.045, k * 0.4); sweep(outline(head.skull, B.head), 5);
+    round = k * 0.12; sweep(outline(head.jaw, B.jaw), 5);
+    if (head.nose) { round = k * 0.08; const up = head.noseUp ?? 0.24; add(B.head, at(0.955, up), at(1.005, up - 0.07), k * head.nose, k * head.nose * 0.8, 1.15); }
+    if (head.pads) { round = k * 0.12; both(B.head, at(0.8, -0.2, 0.26), at(0.95, -0.16, 0.2), k * 0.24, k * 0.22); add(B.jaw, at(0.82, -0.66), at(0.91, -0.62), k * 0.17, k * 0.15, 1.2); }
+    // Cheek and chewing muscle close the gap between skull and jaw, from the hinge to the corner of the mouth.
+    if (!head.bill) { const [mf, mu] = head.mouth, z = head.jaw[1][3] * 0.62; round = k * 0.3; both(B.head, at(0.1, -0.46, z), at(Math.min(mf - 0.1, 0.5), mu - 0.1, z * 0.86), k * 0.36, k * 0.24); }
   }
-  if (![HEADS.beak, HEADS.mask, HEADS.shark, HEADS.whale].includes(head)) {
-    both(B.head, at(plan.eye[0] - 0.14, brow - 0.34, 0.58), at(plan.eye[0] + 0.2, brow - 0.36, 0.36), k * 0.18, k * 0.14);
-    both(B.jaw, at(0.08, hunter ? -0.28 : -0.48, 0.48), at(0.28, hunter ? -0.48 : -0.68, 0.42), k * bulk * 1.32, k * bulk);
-    // Defined, gracefully tapered nasal bridge ridge along the snout (sleeker on canine/deer, bolder on feline/ox).
-    const bridge = head === HEADS.feline ? [0.18, 0.14] : head === HEADS.canine ? [0.12, 0.08] : head === HEADS.deer ? [0.11, 0.075] : [0.16, 0.12];
-    add(B.head, at(0.44, 0.46), at(0.92, 0.28), k * bridge[0], k * bridge[1], 0.85);
-  }
-  if (head === HEADS.canine || head === HEADS.feline) {
-    // Sculpted whisker pads, upper lip folds, fleshy nose pad (rhinarium), and defined chin.
-    const cat = head === HEADS.feline;
-    both(B.head, at(0.66, cat ? -0.16 : -0.14, cat ? 0.32 : 0.2), at(cat ? 0.96 : 0.95, cat ? -0.18 : -0.12, cat ? 0.3 : 0.14), k * (cat ? 0.31 : 0.24), k * (cat ? 0.32 : 0.21));
-    add(B.head, at(0.92, cat ? 0.28 : 0.12), at(cat ? 1.06 : 1.02, cat ? 0.18 : 0.06), k * 0.2, k * 0.16, cat ? 1.55 : 1.25);
-    add(B.jaw, at(0.84, cat ? -0.58 : -0.44), at(0.96, cat ? -0.62 : -0.42), k * (cat ? 0.28 : 0.18), k * (cat ? 0.25 : 0.15), 1.25);
-  }
-  if (head === HEADS.deer || head === HEADS.ox) both(B.head, at(0.88, 0.12, heavy ? 0.3 : 0.18), at(0.98, 0.04, heavy ? 0.32 : 0.19), k * (heavy ? 0.21 : 0.16), k * (heavy ? 0.2 : 0.14));
-  run(head.jaw.map(section), () => B.jaw);
-  if (hump > 0.1 && !hunter && head === HEADS.ox) { round = 0.06; add(B.head, at(-0.1, 0.5), at(0.3, 0.42), k * 0.62, k * 0.42, 1); add(B.jaw, at(0.3, -0.9), at(0.42, -1.5), k * 0.34, k * 0.12, 0.7); }
-  // Stalks for eyes that stand off the head.
   for (const e of eyesOf(plan, s)) if (e.stalk > 0) { round = 0.02; add(B.head, e.root, e.at, e.size * 0.8, e.size * 0.74); }
   // A collar of bone and skin round the root of each horn.
-  if (plan.horns !== 'none' && plan.horns !== 'wide' && plan.horns !== 'nose') { const [{ points: [deep, root, next], thick: r }] = hornLines(plan, s), up = root.map((v, i) => v + (next[i] - v) * 0.09); round = 0.025; both(B.head, deep, up, r * 1.5, r * 1.12); }
+  if (!['none', 'wide', 'nose', 'knobs'].includes(plan.horns ?? 'none')) { const [{ points: [deep, root, next], thick: r }] = hornLines(plan, s), up = root.map((v, i) => v + (next[i] - v) * 0.09); round = 0.02; both(B.head, deep, up, r * 1.35, r * 1.08); }
   // A tail with muscle in it, as reptiles have, belongs to the skin of the body.
   if (plan.tailThick && !plan.swim) {
-    const [a, b, c] = s.tail, r = plan.tailThick; round = Math.min(0.06, r * 0.5);
-    add(B.pelvis, [-h * 0.5, plan.croup - g * 0.6], [s.dock[0], s.dock[1] - g * 0.1], g * 0.62, r * 1.15, 0.84);
-    add(B.dock, [s.dock[0], s.dock[1] - g * 0.1], a, r * 1.15, r * 0.82, 0.86); add(B.tail, a, b, r * 0.82, r * 0.5, 0.9); add(B.tuft, b, c, r * 0.5, r * 0.12, 1);
+    const [a, b, c] = s.tail, r = plan.tailThick, flat = shape === 'crocodile', end = plan.tailEnd === 'sting' || plan.tailEnd === 'club' ? 0.16 : 0.07; round = 0.06;
+    const rows = [[[-h * 0.45, plan.croup - g * 0.75], g * 0.72, B.pelvis], [[s.dock[0], s.dock[1] - g * 0.08], Math.min(r * 1.35, g * 0.72), B.dock], [a, r * 0.86, B.tail], [b, r * 0.5, B.tuft], [c, r * end, B.tuft]].reverse();
+    sweep(rows.map(([p, size, bone], i) => ({ p, up: size, down: size * 0.96, wide: size * (flat ? [0.35, 0.42, 0.62, 1, 1.15][i] : 0.86) * (i > 2 ? Math.max(1, broad * 0.9) : 1), peak: flat ? 1.7 : 1.9, bone })), 8);
   }
-  // Legs. J holds the joints, out points away from the body.
   s.legs.forEach((leg, i) => {
-    const b = BONES.length + i * LEG_BONES, out = Math.sign(leg.z), J = leg.at.map((p) => [...p, leg.z]);
+    const b = BONES.length + i * LEG_BONES, out = Math.sign(leg.z), J = leg.at.map((p) => [...p, leg.z]), T = Math.pow(t, 0.72), form = leg.fore ? legs.fore : legs.hind;
     const on = (j, f, x = 0, z = 0) => [J[j][0] + (J[j + 1][0] - J[j][0]) * f + x, J[j][1] + (J[j + 1][1] - J[j][1]) * f, leg.z + z * out];
+    /** One bone of the leg with its muscle. Upper parts grow less with a stout leg than lower ones do. */
+    const limb = (bone, j, rows, size, zAt = () => 0, melt = 0.012) => { round = melt; sweep(rows.map(([f, front, behind, side]) => ({ p: on(j, f, 0, zAt(f)), up: front * size, down: behind * size, wide: side * size, bone })), 5); };
     if (leg.fore) {
-      const shoulder = leg.body === B.chest, blade = !shoulder ? leg.body : out < 0 ? B.bladeLeft : B.bladeRight, hi = shoulder ? [s.blade[0], s.blade[1] - 0.05] : [J[0][0] - 0.02, back - g * 0.5];
-      // Seat upper arm and elbow cleanly outside the lower chest wall so galloping never drags ribcage skin forward.
-      const armZ = out * Math.max(Math.abs(leg.z) * 1.06, g * broad * (heavy ? 0.56 : 0.62));
-      const shPt = [J[0][0], J[0][1], armZ], elPt = [J[1][0], J[1][1], armZ * 0.97], elbow = [J[1][0] - 0.02 * t, J[1][1] + 0.018, armZ * 0.98];
-      round = 0.018;
-      // Shoulder blade: one muscle in front of its ridge and one behind.
-      add(blade, [hi[0] + 0.04, hi[1], leg.z * 0.68], [J[0][0] - 0.01, J[0][1] + 0.03, armZ], 0.044 * t, 0.054 * t, 0.6);
-      add(blade, [hi[0] - 0.04, hi[1] - 0.01, leg.z * 0.72], [J[0][0] - 0.045, J[0][1] + 0.02, armZ], 0.048 * t, 0.052 * t, 0.58);
-      // Upper arm & triceps: tighter SDF melt preserves a crisp anatomical axillary (armpit) crease.
-      round = 0.013;
-      add(b, shPt, elPt, 0.054 * t, 0.039 * t, 0.76);
-      add(blade, [hi[0] - 0.04, hi[1] - 0.08, armZ * 0.88], [J[0][0] - 0.025, J[0][1] - 0.03, armZ * 0.96], 0.054 * t, 0.044 * t, 0.6);
-      add(b, [J[0][0] - 0.032, J[0][1] - 0.01, armZ], elbow, 0.044 * t, 0.028 * t, 0.72);
-      round = 0.018;
-      add(b + 1, elbow, [on(1, 0.14, -0.01)[0], on(1, 0.14, -0.01)[1], armZ * 0.94], 0.02 * t, 0.029 * t);
-      add(b + 1, [elPt[0] + 0.008, elPt[1], armZ * 0.98], on(1, 0.58, 0.005), 0.044 * t, 0.022 * t, 0.84);
-      add(b + 1, [on(1, 0.04, -0.022 * t)[0], on(1, 0.04, -0.022 * t)[1], armZ * 0.96], on(1, 0.7, -0.011), 0.032 * t, 0.015 * t, 0.88);
-      add(b + 1, on(1, 0.6), on(1, 0.95), 0.021 * t, 0.02 * t);
-      // The knee is a wrist: broad and flat in front, a small bone standing out behind.
-      add(b + 1, on(1, 0.95, 0.003), on(2, 0.06, 0.002), 0.0245 * t, 0.0225 * t, 1.08);
-      add(b + 1, on(1, 0.95, -0.01), on(1, 0.99, -0.02 * t), 0.012 * t, 0.012 * t);
-    } else {
-      round = 0.024;
-      // Rump and thigh: the seat, the great muscle of the thigh, the front of the thigh and the hamstring.
-      add(B.pelvis, [-h * 0.5, plan.croup - g * 0.4, leg.z * 0.7], [J[0][0] - 0.01, J[0][1] + 0.02, leg.z], g * 0.38, g * 0.44, 0.7);
+      const chest = leg.body === B.chest, blade = !chest ? leg.body : out < 0 ? B.bladeLeft : B.bladeRight, hi = chest ? [s.blade[0], Math.min(s.blade[1], back - g * 0.12)] : [J[0][0] - 0.02, back - g * 0.5], half = g * broad * 0.62, z = Math.max(Math.abs(leg.z), half * 0.92);
+      // The shoulder blade lies flat on the ribs with a muscle either side of its ridge.
       round = 0.05;
-      add(b, [J[0][0] - 0.05, J[0][1] + 0.01, leg.z * 0.94], [J[1][0] - 0.04, J[1][1] + 0.012, leg.z * 1.05], 0.112 * t ** 0.5, 0.06 * t, 0.6);
-      add(b, [J[0][0] + 0.04, J[0][1] + 0.005, leg.z * 0.94], [J[1][0] - 0.004, J[1][1] + 0.02, leg.z], 0.094 * t ** 0.6, 0.054 * t, 0.62);
-      round = 0.024;
-      add(b, [-h * 0.88, plan.croup - g * 0.74, leg.z * 0.8], on(1, 0.24, -0.032 * t), Math.min(0.056 * t, g * 0.24), 0.026 * t, 0.68);
-      add(b, [J[0][0] - 0.02, J[0][1] - 0.04, leg.z * 0.5], [J[1][0] - 0.03, J[1][1] + 0.03, leg.z * 0.8], 0.07 * t, 0.036 * t, 0.6);
-      // The fold of skin from the flank to the stifle.
-      if (s.pairs > 1) add(B.loin, [-h * 0.3, back - g * (1.62 - tuck * 0.9), leg.z * 0.7], [J[1][0] + 0.004, J[1][1] + 0.05, leg.z * 0.88], 0.03, 0.032, 0.5);
-      round = 0.022;
-      // Kneecap, shank, calf, and the tendon of the heel running clear of the bone to the point of the hock.
-      const heel = [J[2][0] - 0.036 * Math.sqrt(t), J[2][1] + 0.024, leg.z];
-      add(b, [J[1][0] + 0.012, J[1][1] + 0.012, leg.z], [J[1][0] + 0.01, J[1][1] - 0.012, leg.z], 0.027 * t, 0.023 * t);
-      add(b + 1, on(1, 0.0, 0.0, 0.004), on(1, 0.62, 0.006), 0.05 * t, 0.021 * t, 0.78);
-      add(b + 1, on(1, 0.02, -0.038 * t), on(1, 0.52, -0.021), 0.043 * t, 0.014 * t, 0.76);
-      add(b + 1, on(1, 0.48, -0.022), heel, 0.012 * t, 0.0095 * t, 0.8);
-      add(b + 1, on(1, 0.6, 0.004), on(1, 1), 0.02 * t, 0.021 * t);
-      add(b + 2, heel, on(2, 0.1, -0.004), 0.0145 * t, 0.0205 * t);
-      add(b + 2, on(2, -0.02), on(2, 0.12), 0.0235 * t, 0.0185 * t);
+      sweep([[0, 0.05, 0.06, 0.018, 0.66], [0.35, 0.052, 0.07, 0.03, 0.8], [0.75, 0.05, 0.066, 0.036, 0.94], [1, 0.042, 0.05, 0.034, 1], [1.12, 0.024, 0.03, 0.02, 0.98]].map(([f, front, behind, side, w]) => ({ p: [lerp(hi[0], J[0][0], f), lerp(hi[1], J[0][1], f), z * w * out], up: front * T, down: behind * T, wide: side * T, bone: blade })), 5);
+      // The triceps fills the corner between the blade and the point of the elbow.
+      round = 0.035;
+      const elbow = [J[1][0] - 0.026 * T, J[1][1] + 0.03 * T, z * 0.94 * out];
+      sweep([[[lerp(hi[0], J[0][0], 0.3) - 0.05, lerp(hi[1], J[0][1], 0.4), z * 0.84 * out], 0.03, 0.03, 0.018, blade], [[lerp(J[0][0], J[1][0], 0.45) - 0.03, lerp(J[0][1], J[1][1], 0.3), z * 0.98 * out], 0.06, 0.05, 0.036, b], [elbow, 0.032, 0.022, 0.024, b]].map(([p, front, behind, side, bone]) => ({ p, up: front * T, down: behind * T, wide: side * T, bone })), 6);
+      limb(b, 0, form.arm, T, (f) => (z - Math.abs(leg.z)) * (1 - 0.3 * clamp(f)), 0.03);
+      limb(b + 1, 1, form.forearm, lerp(T, t, 0.5), (f) => (z - Math.abs(leg.z)) * 0.7 * clamp(1 - f * 1.6), 0.018);
+      swells.push(swell([hi[0], hi[1] - 0.03, z * 0.9], [J[0][0] - 0.02, J[0][1] + 0.05, z * 1.15], 0.05, 0.04, 0.006 * T));
+      swells.push(swell([hi[0] - 0.1 * T, hi[1] - g * 0.6, z * 1.12], [elbow[0] - 0.035 * T, elbow[1] + 0.02, z * 1.05], 0.075, 0.045, -0.007));
+      if (feet === 'hoof') swells.push(swell([J[2][0] - 0.02 * t, J[2][1] + 0.012, Math.abs(leg.z)], [J[2][0] - 0.022 * t, J[2][1] + 0.002, Math.abs(leg.z)], 0.018 * t, 0.018 * t, 0.007 * t));
+    } else {
+      const seat = [-h * 0.88, plan.croup - g * 0.8, leg.z * 0.86];
+      limb(b, 0, form.thigh, T * Math.min(1.12, g / 0.2), (f) => (f < 0 ? f * 0.05 : 0), 0.05);
+      // The hamstrings run from the seat bone to the back of the shank.
+      round = 0.05; if (shape !== 'crocodile') add(b, seat, on(1, 0.16, -0.034 * T), Math.min(0.052 * T, g * 0.26), 0.03 * T, 0.66);
+      if (s.pairs > 1 && shape !== 'crocodile') { const flank = [-h * 0.3, back - g * (1.5 - (plan.tuck ?? 0) * 0.8), leg.z * 0.7], knee = [J[1][0] + 0.004, J[1][1] + 0.05, leg.z * 0.88], turn = flank.map((v, i) => lerp(v, knee[i], 0.4)); round = 0.05; add(B.loin, flank, turn, 0.026, 0.024, 0.5); add(b, turn, knee, 0.024, 0.026, 0.5); }
+      limb(b + 1, 1, form.shank, lerp(T, t, 0.5), undefined, 0.022);
+      // The tendon of the heel stands clear of the bone and ends on the point of the hock.
+      const heel = [J[2][0] - (feet === 'talon' ? 0.012 : 0.036) * Math.sqrt(t), J[2][1] + (feet === 'talon' ? 0.004 : 0.022) * Math.sqrt(t), leg.z];
+      round = 0.012; add(b + 1, on(1, 0.42, -0.026 * T), heel, 0.0135 * T, 0.0105 * t, 0.8); add(b + 2, heel, on(2, 0.16, -0.012 * t), 0.0155 * t, 0.013 * t, 0.86);
+      const wide = g * broad;
+      if (s.pairs > 1) { swells.push(swell([-h * 0.3, plan.croup - g * 0.62, wide * 0.78], [-h * 0.14, back - g * 1.1, wide * 0.86], 0.1, 0.09, -0.01 * (1 + tuck))); if (feet === 'hoof') swells.push(swell([-h * 0.42, plan.croup - g * 0.2, wide * 0.58], [-h * 0.48, plan.croup - g * 0.28, wide * 0.6], 0.07, 0.06, 0.006)); }
+      swells.push(swell([seat[0] + 0.05, seat[1] - 0.02, Math.abs(leg.z) * 1.4], [J[1][0] - 0.075 * T, J[1][1] + 0.03, Math.abs(leg.z) * 1.4], 0.05, 0.045, -0.004));
     }
-    // Cannon with the flexor tendons standing off behind it, and the fetlock with its two small bones.
-    round = 0.012;
-    const thin = feet === 'hoof' ? 0.0172 : feet === 'pad' ? 0.03 : 0.0195;
-    add(b + 2, on(2, 0.05), on(2, 0.94), thin * t, thin * 0.96 * t);
-    add(b + 2, on(2, 0.12, -0.015 * t), on(2, 0.92, -0.014 * t), 0.0095 * t, 0.0095 * t);
-    if (feet === 'paw') {
-      // Four toes and the big pad, as on a dog or cat.
-      add(b + 3, J[3], [J[3][0] - 0.006, J[3][1] - 0.022, leg.z], 0.022 * t, 0.024 * t, 1.25);
-      for (const [w, short] of [[-1.5, 0.018], [-0.52, 0], [0.52, 0], [1.5, 0.018]]) {
-        const z = w * 0.0165 * t, knuckle = [J[4][0] - short * 0.5 + 0.002, 0.038, leg.z + z];
-        add(b + 3, [J[3][0] + 0.004, J[3][1] - 0.004, leg.z + z * 0.6], knuckle, 0.0155 * t, 0.0165 * t);
-        add(b + 4, knuckle, [J[5][0] - short - 0.012, 0.015, leg.z + z * 1.08], 0.0165 * t, 0.0125 * t);
-      }
-    } else if (feet === 'talon') {
-      // Three long toes to the front and one behind, as on a bird.
-      add(b + 3, J[3], [J[4][0] - 0.01, 0.03, leg.z], 0.02 * t, 0.018 * t);
-      for (const [turn, long] of [[-0.42, 0.85], [0, 1], [0.42, 0.85], [Math.PI, 0.5]]) {
-        const L = (plan.foot + 0.05 * t) * long, x = Math.cos(turn), z = Math.sin(turn), mid = [J[4][0] - 0.01 + x * L * 0.5, 0.024, leg.z + z * L * 0.5];
-        add(turn > 3 ? b + 3 : b + 4, [J[4][0] - 0.01, 0.028, leg.z], mid, 0.015 * t, 0.0115 * t); add(turn > 3 ? b + 3 : b + 4, mid, [J[4][0] - 0.01 + x * L, 0.011, leg.z + z * L], 0.0125 * t, 0.0085 * t);
-      }
+    limb(b + 2, 2, form.cannon, t);
+    foot(b, leg, J, on);
+  });
+  /** Toes, hooves or a column. */
+  function foot(b, leg, J, on) {
+    round = 0.01;
+    if (feet === 'paw' || feet === 'talon') {
+      const bird = feet === 'talon', wide = bird ? 0.02 : 0.026; add(b + 3, J[3], [J[4][0] - 0.012, bird ? 0.032 : 0.028 * t ** 0.4, leg.z], (bird ? 0.021 : 0.025) * t, wide * t, bird ? 1 : 1.2);
+      round = 0.007; for (const o of toesOf(plan, leg)) { const end = o.back ? b + 3 : b + 4; if (!bird) add(b + 3, o.root, o.mid, o.r * 0.95, o.r * 1.06); else add(end, o.root, o.mid, o.r * 1.1, o.r * 0.9); add(end, o.mid, o.tip, o.r * (bird ? 0.9 : 1.06), o.r * (bird ? 0.68 : 0.82)); }
     } else if (feet === 'pad') {
-      // A broad column on a cushion of fat, as under an elephant.
-      add(b + 3, J[3], [J[4][0], 0.05, leg.z], 0.03 * t, 0.036 * t); add(b + 4, [J[4][0] - 0.008, 0.032, leg.z], [J[4][0] + 0.012, 0.026, leg.z], 0.04 * t, 0.036 * t, 1.06);
+      sweep([[[J[3][0], J[3][1] + 0.01, leg.z], 0.031, 0.031, 0.031, b + 3], [[J[4][0] + 0.002, 0.045, leg.z], 0.034, 0.034, 0.034, b + 3], [[J[4][0] + 0.004, 0.018, leg.z], 0.04, 0.036, 0.038, b + 4], [[J[4][0] + 0.004, 0, leg.z], 0.039, 0.035, 0.037, b + 4]].map(([p, front, behind, side, bone]) => ({ p, up: front * t, down: behind * t, wide: side * t, bone })), 4);
     } else if (feet === 'point') {
       add(b + 3, J[3], J[4], 0.016 * t, 0.012 * t); add(b + 4, J[4], [J[5][0] - plan.foot * 0.5, 0.004, leg.z], 0.0125 * t, 0.004);
     } else {
-      add(b + 2, on(3, -0.06), on(3, 0.06), 0.0225 * t, 0.022 * t);
-      add(b + 3, [J[3][0] - 0.017 * t, J[3][1] - 0.004, leg.z], [J[3][0] - 0.012 * t, J[3][1] - 0.016, leg.z], 0.011 * t, 0.009 * t);
-      add(b + 3, on(3, 0.05), on(3, 0.9), 0.0175 * t, 0.0195 * t);
-      // Two hooves side by side, and the two small ones above them at the back.
-      for (const w of [-1, 1]) {
-        const z = w * 0.0125 * t;
-        add(b + 4, [J[4][0] - 0.004 * t, plan.sole - 0.008, leg.z + z], [J[5][0] - 0.012, 0.012, leg.z + z * 0.85], 0.0155 * t, 0.0115 * t, 0.9);
-        add(b + 4, [J[4][0] - 0.016 * t, 0.018, leg.z + z], [J[5][0] - 0.02, 0.012, leg.z + z], 0.0135 * t, 0.0125 * t, 0.9);
-        add(b + 3, on(3, 0.2, -0.018 * t, w * 0.009 * t), on(3, 0.42, -0.021 * t, w * 0.011 * t), 0.007 * t, 0.006 * t);
-      }
+      sweep([[-0.12, 0.018, 0.024, 0.0185], [0.05, 0.0195, 0.026, 0.02], [0.45, 0.016, 0.0185, 0.0165], [0.85, 0.0185, 0.0175, 0.0195], [1.05, 0.0205, 0.018, 0.021]].map(([f, front, behind, side]) => ({ p: on(3, f), up: front * t, down: behind * t, wide: side * t, bone: b + 3 })), 4);
+      const size = 0.55 + 0.45 * t, hoof = (z, wide) => sweep([[plan.sole + 0.006, 0, 0.0215, 0.0185, 0.9], [plan.sole * 0.5, 0.006, 0.03, 0.0205, 1.05], [0.004, 0.012, 0.0385, 0.0215, 1.16], [0, 0.012, 0.0385, 0.0215, 1.16]].map(([y, x, front, behind, w]) => ({ p: [J[4][0] + x * size, y, leg.z + z], up: front * size, down: behind * size, wide: wide * w * t, peak: 1.7, bone: b + 4 })), 4);
+      round = 0.004;
+      if (build.single) hoof(0, 0.0235);
+      else for (const w of [-1, 1]) { hoof(w * 0.0118 * t, 0.0112); add(b + 3, on(3, 0.12, -0.021 * t, w * 0.01 * t), on(3, 0.42, -0.0235 * t, w * 0.0115 * t), 0.0075 * t, 0.006 * t); }
     }
-  });
+  }
   // Arms: shoulder, biceps and triceps, forearm, palm and three fingers.
   s.arms.forEach((arm, i) => {
     const b = BONES.length + (s.legs.length + i) * LEG_BONES, J = arm.at.map((p) => [...p, arm.z]), w = (plan.armLong ?? 0.4) * 0.115;
@@ -250,18 +175,29 @@ export function flesh(s, least) {
     round = 0.03; add(B.chest, [J[0][0], J[0][1] - (plan.swim ? 0 : g * 0.2), J[0][2] * 0.6], J[0], w * 2.2, w * 1.9);
     round = 0.015; add(b, J[0], J[1], w * 1.7, w); add(b + 1, J[1], J[2], w * 1.05, w * 0.62); add(b + 2, J[2], [J[2][0] + (J[3][0] - J[2][0]) * 0.75, J[2][1], J[2][2] + (J[3][2] - J[2][2]) * 0.75], w * 0.6, w * 0.24);
   }
-  return cones;
+  // The modelling of the face: brows, cheek arches, chewing muscles, hollows of the temples and eyes, and nostrils.
+  if (!plan.swim) {
+    const reach = (p) => { let z = 0.5; while (z > 0 && !cones.some((c) => partDistance(c, p[0], p[1], z) < 0)) z -= 0.004; return [p[0], p[1], z]; }, eyes = !plan.eyes || plan.eyes.count > 1, [ef, eu] = plan.eye ?? head.eye;
+    const model = (a, b, ra, rb, by) => swells.push(swell(reach(at(...a)), reach(at(...b)), ra * k, rb * k, by * k));
+    if (eyes) { model([ef + 0.01, eu], [ef + 0.01, eu], 0.36, 0.36, -0.1); model([ef - 0.1, eu + 0.26], [ef + 0.07, eu + 0.27], 0.22, 0.18, head.brow); model([ef - 0.2, eu - 0.42], [ef + 0.14, eu - 0.42], 0.2, 0.16, head.cheek); model([ef - 0.17, eu + 0.02], [ef - 0.17, eu + 0.02], 0.24, 0.24, -0.07); }
+    if (head.bulk) model([0.14, -0.6], [0.28, -0.72], 0.4, 0.34, head.bulk);
+    model([head.mouth[0] - 0.05, head.mouth[1] + 0.02], [head.mouth[0] + 0.2, head.mouth[1] + 0.06], 0.14, 0.12, -0.03);
+    if (head.nostril) { const [f, up, z] = head.nostril; swells.push(swell(at(f, up, z), at(f + 0.02, up - 0.04, z), 0.15 * k, 0.12 * k, -0.13 * k), swell(at(f - 0.05, up + 0.12, z), at(f + 0.03, up + 0.12, z), 0.16 * k, 0.13 * k, 0.05 * k)); }
+  }
+  return { parts: cones, swells };
 }
 
-/** A body that swims: one spindle from the tail stock to the head, deepest a third of the way back from the nose. */
-function swimmer({ plan, dock, tail, poll }, add, run) {
-  const g = plan.girth, y = plan.back - g, flat = plan.broad ?? 0.62, k = plan.skull, front = poll[0] + plan.muzzle * 0.12, back = tail[0][0], list = [], n = 12;
-  for (let i = 0; i <= n; i++) {
-    const u = i / n, r = u < 0.62 ? lerp(0.2, 1, Math.sin((Math.PI / 2) * (u / 0.62)) ** 1.25) * g : lerp(Math.max(0.2 * g, k * 0.86), g, Math.cos((Math.PI / 2) * ((u - 0.62) / 0.38)) ** 0.75);
-    list.push([back + (front - back) * u, u > 0.62 ? lerp(y, poll[1], ((u - 0.62) / 0.38) ** 2) : y, r, r * lerp(flat, Math.max(flat, 0.86), u)]);
-  }
-  run(list, (i) => { const x = (list[i][0] + list[i + 1][0]) / 2, h = plan.length / 2; return x < dock[0] ? B.dock : x < -h * 0.4 ? B.pelvis : x < 0 ? B.loin : x < h * 0.34 ? B.ribs : x < h * 0.8 ? B.chest : B.throat; });
-  const [a, b, c] = tail, r = 0.2 * g; add(B.tail, a, b, r * 0.92, r * 0.48, 0.76); add(B.tuft, b, [lerp(b[0], c[0], 0.65), c[1]], r * 0.46, r * 0.14, 0.62);
+
+/** A body that swims: one spindle from the root of the tail fin to the snout, with the lower jaw let into it. */
+function swimmer({ plan, dock, tail, poll, nose }, sweep, add, swells) {
+  const g = plan.girth, y = plan.back - g, flat = plan.broad ?? 0.9, whale = plan.swim === 'fluke', from = tail[1][0], to = nose[0], h = plan.length / 2, rows = SPINDLES[whale ? 'whale' : 'shark'];
+  const boneAt = (x) => (x < tail[0][0] ? B.tail : x < dock[0] ? B.dock : x < -h * 0.4 ? B.pelvis : x < 0 ? B.loin : x < h * 0.34 ? B.ribs : x < h * 0.8 ? B.chest : x < poll[0] ? B.throat : B.head);
+  sweep(rows.map(([u, up, down, wide]) => { const x = lerp(from, to, u), half = ((up + down) / 2) * g; return { p: [x, y + ((up - down) / 2) * g], up: half, down: half, wide: wide * g * flat, keel: 2.1, bone: boneAt(x) }; }), 6);
+  const row = (u, top, bottom, wide) => ({ p: [lerp(from, to, u), y + ((top + bottom) / 2) * g], up: ((top - bottom) / 2) * g, down: ((top - bottom) / 2) * g, wide: wide * g * flat, bone: B.jaw });
+  if (whale) sweep([row(0.87, -0.3, -0.62, 0.5), row(0.91, -0.3, -0.5, 0.36), row(0.945, -0.2, -0.36, 0.22), row(0.98, -0.16, -0.27, 0.15), row(1.004, -0.13, -0.2, 0.07)], 5);
+  else sweep([row(0.85, -0.42, -0.72, 0.5), row(0.89, -0.36, -0.6, 0.44), row(0.925, -0.3, -0.45, 0.3), row(0.94, -0.28, -0.36, 0.14)], 5);
+  const line = (a, b, r, by) => swells.push(swell([lerp(from, to, a[0]), y + a[1] * g, a[2] * g * flat], [lerp(from, to, b[0]), y + b[1] * g, b[2] * g * flat], r * g, r * g, by * g));
+  if (whale) line([0.87, -0.24, 0.56], [0.99, -0.14, 0.12], 0.05, -0.035); else line([0.87, -0.4, 0.56], [0.945, -0.32, 0.14], 0.06, -0.05);
 }
 
 /** Every eye on the right side and in the middle of the head: where it sits, its size, and the stalk it stands on. plan.eyes holds count, size, spread and stalk. */

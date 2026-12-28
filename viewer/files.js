@@ -1,4 +1,3 @@
-import { icon } from './icons.js';
 import { canEncode, turntable } from './turntable.js';
 import { atlas, still, png } from './atlas.js';
 
@@ -32,9 +31,10 @@ async function deliver(folder, { name, blob }) {
   return `Saved ${name} in ${folder.name}`;
 }
 
-export function setupFiles(api, active, openDraft) {
+export function setupFiles(api, active, toast, openDraft) {
   const dialog = el('files'), product = el('product'), resolution = el('resolution');
-  const status = (text) => { el('fileStatus').textContent = text; };
+  // Opening and saving happen from the menu, so their outcome shows as a toast.
+  const status = (text) => { if (dialog.open) el('fileStatus').textContent = text; else if (text) toast(text); };
   let folder, result, controller, generation = 0;
   const destination = () => {
     el('forget').hidden = !folder;
@@ -45,7 +45,7 @@ export function setupFiles(api, active, openDraft) {
     controller?.abort();
     generation++;
     dialog.close();
-    el('exportButton').disabled = true;
+    el('exportButton').disabled = el('saveProject').disabled = true;
   };
   function action(id, handler) {
     const button = el(id);
@@ -103,22 +103,13 @@ export function setupFiles(api, active, openDraft) {
   function choices() {
     clearOutput();
     const type = product.value;
-    el('outputGlyph').innerHTML = icon(type);
-    product.title = product.selectedOptions[0].textContent;
-    const rendered = document.querySelector('#stageHost iframe');
     const rotating = type === 'spin' || type === 'movie';
     const map = type !== 'still' && !rotating;
     const extra = type === 'relief' ? 88 : 0;
-    resolution.replaceChildren(...(map ? [512, 1024, 2048].map((w) => new Option(`${w} × ${w / 2 + extra}`, w)) : [new Option('Current canvas', 0)]));
+    resolution.replaceChildren(...(map ? [512, 1024, 2048].map((w) => new Option(`${w} × ${w / 2 + extra}`, w)) : [new Option('As shown', 0)]));
     if (rotating) resolution.replaceChildren(new Option('640 × 360', 640), new Option('1280 × 720', 1280));
     resolution.disabled = type === 'still';
-    const motion = active().system ? 'Camera circles the system at epoch.' : 'Planet spins on its axis.';
-    el('formatInfo').textContent = rotating ? `Holo / Canvas 2D. ${motion} 4 seconds at 12 fps, 48 frames.` : {
-      still: rendered ? 'Offscreen WebGPU PNG using the current camera. Studio controls excluded.' : 'Current Holo canvas PNG. Studio controls excluded.',
-      natural: 'Biome, water and river colours from the bake. North up, equirectangular PNG.',
-      relief: 'Elevation colours with a metre legend below the equirectangular map.',
-      height: '16-bit grayscale PNG. Subtract 32768 for metres. North up, equirectangular. Preview contrast enhanced.',
-    }[type];
+    el('formatInfo').textContent = rotating ? '4 seconds, 12 frames a second, drawn as a hologram.' : { natural: 'North up, equirectangular.', relief: 'North up, equirectangular, with a scale in metres.', height: '16-bit greyscale. Subtract 32768 for metres.' }[type] ?? '';
   }
   product.onchange = choices;
   resolution.onchange = clearOutput;
@@ -163,40 +154,26 @@ export function setupFiles(api, active, openDraft) {
     }
   });
   action('download', () => deliver(folder, result));
-  function show(outputs) {
+  function show() {
     generation++;
     clearOutput();
-    const item = active();
-    el('fileTitle').textContent = outputs ? 'Export' : 'File';
-    el('projects').hidden = outputs;
-    el('outputs').hidden = !outputs;
-    el('saveProject').disabled = !item;
-    el('projectName').textContent = item ? `${item.recipe.kind ?? 'planet'} / ${item.recipe.id}` : 'Choose a system or planet to save.';
-    if (outputs) {
-      const { recipe, globe, regionName } = item;
-      el('scope').textContent = regionName || recipe.id;
-      product.replaceChildren(new Option('Current view PNG', 'still'));
-      if (item.scene) {
-        const label = item.system ? 'System orbit camera' : 'Planet spin';
-        product.add(new Option(`${label} / PNG sequence ZIP`, 'spin'));
-        const run = generation;
-        Promise.all([canEncode(640), canEncode(1280)]).then((support) => {
-          if (run === generation && support.every(Boolean)) product.add(new Option(`${label} / VP8 WebM`, 'movie'));
-        });
-      }
-      if (globe) {
-        for (const [key, label] of [['natural', 'Natural colour'], ['relief', 'Topographic'], ['height', 'Height data']]) {
-          product.add(new Option(`${globe.recipe.id} / ${label} PNG`, key));
-        }
-      }
-      choices();
+    const item = active(), { globe } = item;
+    product.replaceChildren(new Option('This view, PNG', 'still'));
+    if (item.scene) {
+      const label = item.system ? 'Orbit video' : 'Spin video';
+      product.add(new Option(`${label}, PNG frames in a ZIP`, 'spin'));
+      const run = generation;
+      Promise.all([canEncode(640), canEncode(1280)]).then((support) => {
+        if (run === generation && support.every(Boolean)) product.add(new Option(`${label}, WebM`, 'movie'));
+      });
     }
+    if (globe) for (const [key, label] of [['natural', 'Colour map, PNG'], ['relief', 'Height map in colour, PNG'], ['height', 'Height data, 16-bit PNG']]) product.add(new Option(label, key));
+    choices();
     destination();
     dialog.showModal();
   }
   dialog.onclose = () => { controller?.abort(); generation++; };
   el('closeFile').onclick = () => dialog.close();
-  el('fileButton').onclick = () => show(false);
-  el('exportButton').onclick = () => show(true);
-  return { reset, refresh: () => { el('exportButton').disabled = !active(); } };
+  el('exportButton').onclick = show;
+  return { reset, refresh: () => { el('exportButton').disabled = el('saveProject').disabled = !active(); } };
 }

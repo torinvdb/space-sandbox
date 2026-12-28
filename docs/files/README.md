@@ -1,4 +1,4 @@
-# Local files
+# Files and exports
 
 File > Save project downloads a UTF-8 .space.json. File > Open project reads JSON
 as a separate editable draft. It never bakes on open. Rename the draft to keep
@@ -31,7 +31,8 @@ the browser wrote a file.
 
 ## Exports
 
-Export prepares a preview. Choose Download or Write to folder to keep it.
+File > Export opens the export window. Choose what to export and its size, press
+Export, check the preview, then choose Download or Write to folder.
 The current still is the Holo canvas or a WebGPU offscreen redraw at canvas
 resolution, without studio UI. In a system, map options target the named selected
 world when a globe is available. Editors must bake before exporting maps.
@@ -59,8 +60,8 @@ at both resolutions. Frames can rasterize differently between browser backends.
 Cancel stops preparation before download. If WebGPU readback fails, switch to
 Holo and prepare another still. No automatic substitution takes place.
 
-Visor, Observatory and Archive change the studio chrome. The choice persists
-locally across visits. Terrain and export palettes are independent of the theme.
+Dark, High contrast and Light change the panels. The choice is kept across visits
+and does not affect terrain or exports.
 Camera mode hides the panels and saves the scene as a PNG in the shape you choose.
 Reduced motion disables the Holo clock. Explicit movie exports still rotate.
 

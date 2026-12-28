@@ -34,7 +34,7 @@ export function startLife(device, region, planetId, boneBuffer, { placed = {}, p
   const life = { ready: false, grows: !region.info.setting?.seabed, state: null, day: 0, pace, clip: 0, stand: () => 1, open: () => 0, error: null };
   const upload = (data) => uploadMesh(device, data);
   // Creatures placed on the planet take the parts of its own animals.
-  const own = ['grazer', 'heavy', 'hunter'].map((role) => placed[role]), plans = bodyPlans(planetSeed).map((plan, k) => (own[k] ? express(own[k]) : plan)), tall = SHOULDER.map((h, k) => own[k]?.size ?? h);
+  const own = ['grazer', 'heavy', 'hunter'].map((role) => placed[role]), plans = bodyPlans(planetSeed, region.info.setting?.tempC ?? null).map((plan, k) => (own[k] ? express(own[k]) : plan)), tall = SHOULDER.map((h, k) => own[k]?.size ?? h);
   const species = SPECIES.map((s, k) => (own[k] ? { ...s, name: own[k].name, mass: massOf(own[k]) } : s));
   life.species = species;
   const beasts = plans.map((plan) => [0, 1, 2].map((q) => upload(buildBeast(plan, q))));

@@ -102,4 +102,4 @@ export function mirrorControls(root, frame) {
   sync();
 }
 
-export const mirror = (ids) => `<div class="form" data-mirror="${ids}"><p class="note">These controls work in the Rendered view.</p></div>`;
+export const mirror = (ids) => `<div class="form" data-mirror="${ids}"></div>`;

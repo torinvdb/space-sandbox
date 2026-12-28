@@ -209,7 +209,10 @@ Every technique in this repository is written from a published source or a permi
 | `viewer/sim/gait.js` | Order of the feet on six legs | Wilson, "Insect walking", Annual Review of Entomology 11 (1966) | Published |
 | `viewer/sim/gait.js` | Where the thigh points on two legs | Hutchinson and Gatesy, "Adductors, abductors, and the evolution of archosaur locomotion", Paleobiology 26 (2000) | Published, simplified |
 | `viewer/sim/gait.js` | Wave that runs down the body of a swimmer | Lighthill, "Aquatic animal propulsion of high hydromechanical efficiency", Journal of Fluid Mechanics 44 (1970) | Published, simplified |
-| `viewer/flesh.js` | Shape of skulls and heads | Goldfinger, "Animal Anatomy for Artists" (2004) | Guide only, own shapes |
+| `viewer/sim/anatomy.js`, `viewer/flesh.js` | Outlines of trunks, necks, skulls and limbs | Goldfinger, "Animal Anatomy for Artists" (2004); Ellenberger, Baum, Dittrich, "An Atlas of Animal Anatomy for Artists" (1956) | Guide only, own numbers and shapes |
+| `viewer/sim/surface.js` | Curves through the sections of a body | Catmull and Rom, "A class of local interpolating splines", Computer Aided Geometric Design (1974) | Published method |
+| `viewer/sim/surface.js` | Sizes between sections without overshoot | Fritsch and Carlson, "Monotone piecewise cubic interpolation", SIAM Journal on Numerical Analysis 17 (1980) | Published method |
+| `viewer/sim/surface.js` | Distance to a superellipse section | Taubin, "Distance approximations for rasterizing implicit curves", ACM TOG 13 (1994) | Published method |
 | `viewer/roamers.js` | Smaller parties of heavier animals | Damuth, "Population density and body size in mammals", Nature 290 (1981) | Published finding |
 | `viewer/sim/surface.js` | Volume-preserving lambda/mu mesh fairing | Taubin, "A Signal Processing Approach to Fair Surface Design", SIGGRAPH 1995 | Paper |
 | `viewer/hide-shaders.js` | Dual-Quaternion Skinning for volume-preserving joint bends | Kavan, Collins, Zara, O'Sullivan, "Geometric Skinning with Approximate Dual Quaternion Blending", ACM TOG 27(4) (2008) | Paper |

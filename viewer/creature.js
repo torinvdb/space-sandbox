@@ -49,7 +49,7 @@ function draw(target, w, h, what, { bones = false, furry = true } = {}) {
   const { s, a, gait, camera: c } = what, size = a.size, tall = c.reach * size, aim = [a.x + c.aim[0] * size, c.aim[1] * size, c.aim[2] * size], eye = [aim[0] + tall * c.far * Math.cos(c.pitch) * Math.sin(c.yaw), Math.max(0.04 * size, aim[1] + tall * c.far * Math.sin(c.pitch)), tall * c.far * Math.cos(c.pitch) * Math.cos(c.yaw) + aim[2]], view = lookAt(eye, aim), sun = unit([0.42, 0.72, 0.55]);
   const reach = tall * 1.5, middle = [a.x, size * 0.6, 0];
   uniforms.set(times(lens(0.55, w / h, tall * 0.02, tall * 60), view), 0); uniforms.set(times(flat(reach, reach * 4), lookAt(middle.map((v, i) => v + sun[i] * reach * 2), middle)), 16);
-  uniforms.set([...eye, Math.sin(-c.pitch), ...sun, 0, 5.2, 4.6, 3.75, 0, 0.5, 0.66, 0.88, 0, 0.2, 0.19, 0.19, 0, 0.055, 0.085, 0.115, size > 3 ? 5 : size > 0.8 ? 1 : 0.25], 32);
+  uniforms.set([...eye, Math.sin(-c.pitch), ...sun, 0, 3.3, 3.02, 2.62, 0, 0.36, 0.43, 0.52, 0, 0.16, 0.145, 0.13, 0, 0.05, 0.056, 0.064, size > 3 ? 5 : size > 0.8 ? 1 : 0.25], 32);
   [[1, 0], [SHELLS, 0], [1, 1]].forEach((v, i) => { uniforms.set([...v, a.x, size * Math.max(1, c.reach / 2)], 56); device.queue.writeBuffer(uniformBuffer, i * uniformStep, uniforms); });
   pose(s, a, gait, boneData); device.queue.writeBuffer(boneBuffer, 0, boneData);
   const enc = device.createCommandEncoder(), shown = bones && what.frame ? what.frame : what.mesh, put = (p, m, n = 1, first = 0) => { p.setVertexBuffer(0, m.buffer); p.setIndexBuffer(m.index, 'uint32'); p.drawIndexed(m.count, n, 0, 0, first); };
@@ -113,6 +113,7 @@ function move(body, act, dt, time) {
   if (swim) a.feet = []; else if (dt > 0 && a.feet) stepFeet(body.s, a, gait, dt, () => 0); else plantAll(body.s, a, gait, () => 0);
   if (a.fly > 0.01 || swim) a.y = 0;
 }
+window.__framing = framing;
 const cameraOf = (body, act) => { const f = framing(body.plan, body.s, act); return { ...f, aim: [f.aim[0] + state.aimOff[0], f.aim[1] + state.aimOff[1], f.aim[2]], ...state.orbit }; };
 
 // ---- Panels -----------------------------------------------------------------

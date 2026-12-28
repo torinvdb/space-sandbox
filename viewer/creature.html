@@ -3,62 +3,53 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>space-sandbox: creatures</title>
+<title>Creatures, Space Sandbox</title>
+<link rel="icon" href="mark.svg">
 <link rel="stylesheet" href="hud.css">
 <style>
-  html, body { margin: 0; height: 100%; background: #04070b; overflow: hidden; }
-  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
-  .card { position: fixed; padding: 12px 14px; box-sizing: border-box; }
-  #panel { width: 252px; padding: 12px 14px; box-sizing: border-box; position: fixed; max-height: calc(100vh - 110px); overflow: auto; }
-  #traits { top: 22px; right: 22px; width: 288px; max-height: calc(100vh - 110px); overflow: auto; }
-  h1 { margin: 0 0 10px; }
-  .row { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
-  .row > * { flex: 1; }
-  label { display: flex; justify-content: space-between; margin: 9px 0 2px; }
-  label output { color: var(--cyan); letter-spacing: 0; }
-  input[type=range], select, input[type=text] { width: 100%; box-sizing: border-box; }
-  input[type=text] { background: rgba(0, 10, 14, 0.8); color: var(--ink); border: 1px solid rgba(95, 240, 255, 0.3); font: 12px var(--mono); padding: 5px 6px; }
-  input[type=color] { width: 100%; height: 24px; padding: 0; background: none; border: 1px solid rgba(95, 240, 255, 0.3); }
-  #tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 6px; }
-  #tabs button { padding: 5px 0 !important; }
-  button[aria-pressed=true] { background: rgba(255, 176, 64, 0.2) !important; border-color: var(--amber) !important; color: var(--amber) !important; }
-  #acts { bottom: 22px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; padding: 8px 10px; max-width: calc(100vw - 44px); flex-wrap: wrap; justify-content: center; }
-  .sep { width: 1px; background: var(--line); margin: 0 4px; }
-  .bar { display: grid; grid-template-columns: 74px 1fr 30px; gap: 8px; align-items: center; font-size: 10px; margin: 3px 0; color: var(--dim); }
-  .bar i { display: block; height: 4px; background: rgba(95, 240, 255, 0.14); } .bar i b { display: block; height: 100%; background: var(--cyan); }
-  .bar.low i b { background: var(--amber); }
+  #traits { top: 14px; right: 14px; width: 290px; }
+  #tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; margin-bottom: 6px; }
+  #tabs button, #acts button, #cams button { border-color: transparent; color: var(--dim); padding-inline: 8px; }
+  #tabs button:first-letter, #acts button:first-letter { text-transform: uppercase; }
+  #panel button[aria-pressed=true], .card button[aria-pressed=true] { background: var(--line-strong); color: var(--ink); }
+  #acts, #cams { left: 50%; transform: translateX(-50%); display: flex; gap: 2px; padding: 5px; }
+  #acts { bottom: 14px; }
+  #cams { top: 14px; }
+  .sep { width: 1px; margin: 4px 6px; background: var(--line-strong); }
+  .bar { display: grid; grid-template-columns: 74px 1fr 30px; gap: 8px; align-items: center; margin: 5px 0; color: var(--dim); }
+  .bar i { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; } .bar i b { display: block; height: 100%; background: var(--accent); }
+  .bar.low i b { background: var(--warm); }
+  #reasons { margin-top: 8px; } #fit { color: var(--ink); }
   #young { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  #young button { padding: 0 !important; height: 62px; overflow: hidden; }
-  #young canvas { width: 100%; height: 100%; display: block; }
-  #facts { color: var(--ink); margin: 8px 0; }
-  #error { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: 40px; text-align: center; font-size: 15px; z-index: 5; }
-  #said { min-height: 1.4em; color: var(--amber); font-size: 11px; }
-  details { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; } summary { cursor: pointer; font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--dim); }
+  #young button { height: 62px; padding: 0; overflow: hidden; } #young canvas { width: 100%; height: 100%; display: block; }
+  #said:not(:empty) { margin-top: 10px; color: var(--warm); }
+  @media (max-width: 1240px) { #acts { left: 276px; right: 318px; width: fit-content; margin: 0 auto; transform: none; flex-wrap: wrap; justify-content: center; } }
+  @media (max-width: 900px) { #acts { right: 14px; } #cams, #traits { display: none; } }
 </style>
 </head>
 <body>
 <canvas id="view"></canvas>
 <div id="panel">
-  <h1><a class="studio-link" href="./" title="Back to the studio">Studio</a> / Creatures</h1>
+  <h1><a class="studio-link" href="./">Studio</a> / Creatures</h1>
   <input id="name" type="text" maxlength="60" aria-label="Name">
+  <pre id="facts"></pre>
   <label for="like">Start from</label><select id="like"></select>
-  <div class="row"><button id="random" type="button" title="A creature nobody has seen">Random alien</button></div>
-  <label for="wild">How strange <output id="wildOut"></output></label><input id="wild" type="range" min="0" max="1" step="0.05" value="0.6">
-  <div id="facts"></div>
-  <details open><summary>Young</summary><div id="young"></div><div class="row"><button id="litter" type="button">New litter</button></div></details>
-  <details open><summary>Fit for a world</summary>
+  <label for="wild">Strangeness <output id="wildOut"></output></label><input id="wild" type="range" min="0" max="1" step="0.05" value="0.6">
+  <div class="row"><button id="random" class="primary" type="button">Random alien</button></div>
+  <details open><summary>Offspring</summary><div id="young"></div><div class="row"><button id="litter" type="button">New litter</button></div></details>
+  <details><summary>World</summary>
     <select id="planet" aria-label="World"></select><div id="reasons"></div>
     <label for="gens">Generations <output id="gensOut"></output></label><input id="gens" type="range" min="10" max="300" step="10" value="80">
-    <div class="row"><button id="evolve" type="button">Evolve here</button></div>
-    <label for="role">Live there as</label><select id="role"><option value="grazer">Light grazer</option><option value="heavy">Heavy grazer</option><option value="hunter">Hunter</option><option value="flyer">Flyer</option><option value="swimmer">Swimmer</option></select>
+    <div class="row"><button id="evolve" type="button">Evolve for this world</button></div>
+    <label for="role">Role</label><select id="role"><option value="grazer">Light grazer</option><option value="heavy">Heavy grazer</option><option value="hunter">Hunter</option><option value="flyer">Flyer</option><option value="swimmer">Swimmer</option></select>
     <div class="row"><button id="place" type="button">Put on this world</button></div>
   </details>
-  <div class="row"><button id="save" type="button">Save JSON</button><button id="glb" type="button">Export GLB</button><button id="open" type="button">Open</button><input id="file" type="file" accept=".json" hidden></div>
-  <div class="row"><button id="cam34" type="button">3/4</button><button id="camSide" type="button">Side</button><button id="camHead" type="button">Head</button><button id="camSpin" type="button" aria-pressed="false">Spin</button></div>
+  <div class="row"><button id="open" type="button">Open</button><button id="save" type="button">Save</button><button id="glb" type="button" title="3D model with its skeleton">GLB</button><input id="file" type="file" accept=".json" hidden></div>
   <div id="said" role="status"></div>
 </div>
 <div id="traits" class="card"><div id="tabs"></div><div id="sliders"></div></div>
 <div id="acts" class="card"></div>
+<div id="cams" class="card"><button id="cam34" type="button">3/4</button><button id="camSide" type="button">Side</button><button id="camHead" type="button">Head</button><button id="camSpin" type="button" aria-pressed="false">Spin</button></div>
 <div id="error"></div>
 <script type="module" src="creature.js"></script>
 </body>
