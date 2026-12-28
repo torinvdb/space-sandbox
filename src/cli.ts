@@ -712,7 +712,7 @@ switch (command) {
     print(await shot(target, rest));
     break;
   case 'film': {
-    if (!target || target.startsWith('--')) fail('film needs a storyboard JSON file.', 'space-sandbox film trailers/powers-of-ten.json');
+    if (!target || target.startsWith('--')) fail('film needs a storyboard JSON file.', 'space-sandbox film trailers/space-sandbox-trailer.json');
     if (!existsSync(target)) fail(`Storyboard file not found: ${target}`, 'Pass a JSON storyboard file.');
     const res = await runDirector(target, {
       preview: rest.includes('--preview'),

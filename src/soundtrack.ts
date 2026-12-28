@@ -1,7 +1,7 @@
-// Clean-room procedural cinematic trailer soundtrack synthesizer.
-// Produces a stereo 48 kHz 16-bit PCM WAV synced to storyboard shot transitions:
-// warm detuned harmonic pads, deep sub-bass drone, filtered risers, transition impacts,
-// and delicate crystalline arpeggios, with soft limiting and zero external samples.
+// Clean-room procedural ambient cinematic soundtrack synthesizer.
+// Produces a steady, warm, low-volume 48 kHz 16-bit stereo PCM WAV with zero transition SFX,
+// zero abrupt chord jumps (continuous equal-power voice crossfades), warm low-pass string pads,
+// sparse felt-piano notes, and lush stereo Schroeder hall reverb.
 
 const SAMPLE_RATE = 48000;
 const TAU = Math.PI * 2;
@@ -13,144 +13,183 @@ const smoothstep = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-// D minor / Dorian cinematic progression (roots & lush 9th/sus2 pad voicings).
-const PROGRESSION: { bass: number; pad: number[]; arp: number[] }[] = [
-  { bass: 38, pad: [50, 57, 62, 64, 69], arp: [62, 69, 74, 76, 81] }, // Dm9
-  { bass: 34, pad: [46, 53, 58, 62, 69], arp: [58, 65, 69, 74, 77] }, // Bbmaj7
-  { bass: 41, pad: [48, 53, 57, 60, 67], arp: [60, 65, 69, 72, 79] }, // Fadd9
-  { bass: 36, pad: [48, 55, 60, 62, 67], arp: [60, 67, 72, 74, 79] }, // Csus2
-  { bass: 43, pad: [50, 55, 58, 62, 69], arp: [62, 67, 70, 74, 81] }, // Gm9
-  { bass: 34, pad: [46, 53, 58, 60, 65], arp: [58, 65, 70, 72, 77] }, // Bbsus2
-  { bass: 45, pad: [52, 57, 60, 64, 69], arp: [64, 69, 72, 76, 81] }, // Am7
-  { bass: 38, pad: [50, 57, 62, 66, 69], arp: [62, 69, 74, 78, 81] }, // D major Picardy lift
+// Warm, consonant cinematic progression (D minor -> Bb major -> F major -> C add9 -> G minor -> D add9).
+const PROGRESSION: { bass: number; pad: number[]; piano: number[] }[] = [
+  { bass: 38, pad: [50, 57, 62, 64], piano: [69, 74, 76, 62] }, // Dm9
+  { bass: 34, pad: [46, 53, 58, 62], piano: [69, 65, 74, 62] }, // Bbmaj7
+  { bass: 41, pad: [48, 53, 57, 60], piano: [67, 69, 72, 65] }, // Fadd9
+  { bass: 36, pad: [48, 55, 60, 62], piano: [67, 72, 74, 64] }, // Csus2
+  { bass: 43, pad: [50, 55, 58, 62], piano: [69, 70, 74, 67] }, // Gm9
+  { bass: 38, pad: [50, 57, 62, 66], piano: [69, 74, 78, 69] }, // Dadd9 lift
 ];
 
-/** Synthesizes a stereo 16-bit WAV buffer synced to the storyboard's shot boundaries. */
-export function buildTrailerWav(totalSeconds: number, shotStarts: number[]): Buffer {
+// Simple stereo Schroeder/Freeverb-style algorithmic reverb (4 comb filters + 2 all-pass diffusers per channel).
+interface Comb { buf: Float32Array; idx: number; fb: number; damp: number; store: number; }
+interface AllPass { buf: Float32Array; idx: number; fb: number; }
+
+function createReverbChannel(offsetSamples: number) {
+  const combLens = [1557, 1617, 1491, 1422].map((n) => n + offsetSamples);
+  const apLens = [225, 556].map((n) => n + offsetSamples);
+  const combs: Comb[] = combLens.map((len) => ({ buf: new Float32Array(len), idx: 0, fb: 0.80, damp: 0.38, store: 0 }));
+  const aps: AllPass[] = apLens.map((len) => ({ buf: new Float32Array(len), idx: 0, fb: 0.5 }));
+  return (input: number): number => {
+    let acc = 0;
+    for (let c = 0; c < combs.length; c++) {
+      const cb = combs[c];
+      const out = cb.buf[cb.idx];
+      cb.store = out * (1 - cb.damp) + cb.store * cb.damp;
+      cb.buf[cb.idx] = input + cb.store * cb.fb;
+      if (++cb.idx >= cb.buf.length) cb.idx = 0;
+      acc += out;
+    }
+    let y = acc * 0.25;
+    for (let a = 0; a < aps.length; a++) {
+      const ap = aps[a];
+      const bufOut = ap.buf[ap.idx];
+      const out = -y + bufOut;
+      ap.buf[ap.idx] = y + bufOut * ap.fb;
+      if (++ap.idx >= ap.buf.length) ap.idx = 0;
+      y = out;
+    }
+    return y;
+  };
+}
+
+/** Synthesizes a consistent, calm, low-volume stereo 16-bit WAV ambient score (zero transition SFX or dropouts). */
+export function buildTrailerWav(totalSeconds: number, _shotStarts: number[]): Buffer {
   const frames = Math.max(1, Math.ceil(totalSeconds * SAMPLE_RATE));
   const left = new Float32Array(frames);
   const right = new Float32Array(frames);
 
-  // Deterministic PRNG for gentle air/noise swells (no external audio assets).
-  let seed = 0x51a7c0de >>> 0;
-  const rand = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return (seed / 4294967296) * 2 - 1;
-  };
+  const nChords = PROGRESSION.length;
+  const chordDur = Math.max(5.5, totalSeconds / nChords);
+  const xfadeDur = Math.min(3.4, chordDur * 0.45);
 
-  // Pick 4-5 major beat markers for deep impacts & risers (title reveal, descent, wildlife, finale).
-  const majorCuts = shotStarts.filter((t, i) => i === 0 || i === 2 || i === 4 || i === 6 || i === shotStarts.length - 1);
-  const chordDur = totalSeconds / PROGRESSION.length;
-  const padPhasesL = new Float64Array(10);
-  const padPhasesR = new Float64Array(10);
-  let bassPhase = 0;
-  let subPhase = 0;
-  let arpPhase = 0;
-  let noiseLpL = 0;
-  let noiseLpR = 0;
+  // Persistent per-chord oscillator phases so chord voices NEVER jump frequency or reset phase.
+  const bassPhases = new Float64Array(nChords);
+  const subPhases = new Float64Array(nChords);
+  const padPhasesL = Array.from({ length: nChords }, () => new Float64Array(4));
+  const padPhasesR = Array.from({ length: nChords }, () => new Float64Array(4));
+
+  // Sparse gentle felt-piano note events (calmly spaced ~2.6s apart, never rapid or harsh).
+  const pianoEvents: { start: number; freq: number; pan: number; amp: number }[] = [];
+  const noteStep = 2.6;
+  let noteIdx = 0;
+  for (let t = 2.2; t < totalSeconds - 3.2; t += noteStep) {
+    const cIdx = Math.min(nChords - 1, Math.floor(t / chordDur));
+    const notes = PROGRESSION[cIdx].piano;
+    const midi = notes[noteIdx % notes.length];
+    pianoEvents.push({
+      start: t,
+      freq: midiHz(midi),
+      pan: 0.5 + 0.24 * Math.sin(noteIdx * 1.3),
+      amp: 0.11 + 0.025 * Math.cos(noteIdx * 0.9),
+    });
+    noteIdx++;
+  }
+
+  // Two-pole gentle low-pass filters for warm, silky string tone.
+  let lp1L = 0, lp2L = 0, lp1R = 0, lp2R = 0;
+  const lpAlpha = 0.085; // ~680 Hz warm cello/pad warmth at 48 kHz
+  const revL = createReverbChannel(0);
+  const revR = createReverbChannel(29);
+
+  // Precompute constant note frequencies.
+  const bassFreqs = PROGRESSION.map((c) => midiHz(c.bass));
+  const padFreqs = PROGRESSION.map((c) => c.pad.map(midiHz));
+
+  let activePianoStart = 0;
 
   for (let i = 0; i < frames; i++) {
     const t = i / SAMPLE_RATE;
-    const progress = t / Math.max(totalSeconds, 1);
 
-    // Overall narrative energy arc: mysterious opening -> expansive mid -> driving wildlife -> resolute ending.
-    const envIn = smoothstep(0, 1.8, t);
-    const envOut = 1 - smoothstep(totalSeconds - 2.6, totalSeconds, t);
-    const arc = 0.48 + 0.52 * Math.sin(Math.PI * Math.pow(progress, 0.88));
+    // Gentle fade-in (2.4s) and fade-out (3.0s); rock-steady consistent level across the body.
+    const envIn = smoothstep(0, 2.4, t);
+    const envOut = 1 - smoothstep(totalSeconds - 3.0, totalSeconds, t);
+    const breath = 0.94 + 0.06 * Math.sin(TAU * 0.075 * t);
 
-    // Chord interpolation with smooth 1.4s crossfade between voicings.
-    const cPos = t / chordDur;
-    const cIdx = Math.min(PROGRESSION.length - 1, Math.floor(cPos));
-    const chord = PROGRESSION[cIdx];
-    const inChord = (cPos - cIdx) * chordDur;
-    const chordEnv = smoothstep(0, 0.6, inChord) * (1 - 0.18 * smoothstep(chordDur - 0.5, chordDur, inChord));
-
-    // 1. Deep sub-bass & warm bowed bass foundation.
-    const fBass = midiHz(chord.bass);
-    bassPhase += (TAU * fBass) / SAMPLE_RATE;
-    subPhase += (TAU * fBass * 0.5) / SAMPLE_RATE;
-    const bassPulse = 0.68 + 0.32 * Math.sin(TAU * 0.5 * t);
-    const bass = (Math.sin(subPhase) * 0.42 + Math.sin(bassPhase) * 0.35 + Math.sin(bassPhase * 2) * 0.14) * bassPulse * chordEnv;
-
-    // 2. Wide stereo detuned string/brass-like harmonic pad.
-    let padL = 0;
-    let padR = 0;
-    const shimmer = 0.18 + 0.22 * arc;
-    for (let n = 0; n < chord.pad.length; n++) {
-      const f = midiHz(chord.pad[n]);
-      const det = 1 + (n % 2 ? 0.0024 : -0.0024);
-      padPhasesL[n] += (TAU * f * det) / SAMPLE_RATE;
-      padPhasesR[n] += (TAU * f / det) / SAMPLE_RATE;
-      const w = 1 / chord.pad.length;
-      const pL = Math.sin(padPhasesL[n]) + shimmer * Math.sin(padPhasesL[n] * 2) + 0.08 * Math.sin(padPhasesL[n] * 3);
-      const pR = Math.sin(padPhasesR[n]) + shimmer * Math.sin(padPhasesR[n] * 2) + 0.08 * Math.sin(padPhasesR[n] * 3);
-      const pan = (n / (chord.pad.length - 1)) * 0.7 + 0.15;
-      padL += pL * w * (1 - pan * 0.35);
-      padR += pR * w * (0.65 + pan * 0.35);
-    }
-    padL *= chordEnv * (0.42 + 0.35 * arc);
-    padR *= chordEnv * (0.42 + 0.35 * arc);
-
-    // 3. Crystalline arpeggio pulse (active in middle 75% of the trailer).
-    const arpWindow = smoothstep(4.0, 8.0, t) * (1 - smoothstep(totalSeconds - 6.5, totalSeconds - 2.5, t));
-    let arpL = 0;
-    let arpR = 0;
-    if (arpWindow > 0.001) {
-      const stepRate = 3.2; // notes per second
-      const stepPos = t * stepRate;
-      const stepIdx = Math.floor(stepPos);
-      const frac = stepPos - stepIdx;
-      const note = chord.arp[stepIdx % chord.arp.length];
-      arpPhase += (TAU * midiHz(note)) / SAMPLE_RATE;
-      const pluck = Math.exp(-frac * 6.5) * smoothstep(0, 0.012, frac);
-      const tone = (Math.sin(arpPhase) + 0.25 * Math.sin(arpPhase * 2)) * pluck * arpWindow * 0.14;
-      const pan = 0.5 + 0.38 * Math.sin(stepIdx * 1.1);
-      arpL = tone * (1 - pan);
-      arpR = tone * pan;
+    // Equal-power overlapping chord weights: previous chord fades smoothly out while next fades smoothly in.
+    const rawIdx = Math.floor(t / chordDur);
+    const currIdx = Math.min(nChords - 1, rawIdx);
+    const prevIdx = Math.max(0, currIdx - 1);
+    const inChord = t - currIdx * chordDur;
+    let wCurr = 1;
+    let wPrev = 0;
+    if (currIdx > 0 && inChord < xfadeDur) {
+      const u = clamp(inChord / xfadeDur, 0, 1);
+      const angle = u * (Math.PI * 0.5);
+      wCurr = Math.sin(angle);
+      wPrev = Math.cos(angle);
     }
 
-    // 4. Driving low cinematic pulse during middle/creature showcase.
-    const pulseWin = smoothstep(totalSeconds * 0.25, totalSeconds * 0.35, t) * (1 - smoothstep(totalSeconds * 0.85, totalSeconds * 0.93, t));
-    let throb = 0;
-    if (pulseWin > 0.001) {
-      const beat = (t * 1.6) % 1;
-      const kick = Math.exp(-beat * 14) * Math.sin(TAU * (52 + 65 * Math.exp(-beat * 26)) * beat);
-      throb = kick * pulseWin * 0.28;
-    }
+    let dryL = 0;
+    let dryR = 0;
 
-    // 5. Transition booms & filtered air risers synced to major cuts.
-    let fxL = 0;
-    let fxR = 0;
-    const nL = rand();
-    const nR = rand();
-    let riserAmt = 0;
-    for (let k = 0; k < majorCuts.length; k++) {
-      const cut = majorCuts[k];
-      const dt = t - cut;
-      if (dt >= 0 && dt < 2.2) {
-        // Deep cinematic sub-drop boom.
-        const fDrop = 46 + 48 * Math.exp(-dt * 7.5);
-        const boom = Math.sin(TAU * fDrop * dt) * Math.exp(-dt * 2.1) * smoothstep(0, 0.015, dt);
-        fxL += boom * 0.34;
-        fxR += boom * 0.34;
-      } else if (dt < 0 && dt > -2.4 && cut > 2.5) {
-        // Smooth filtered air riser leading into the cut.
-        const u = 1 + dt / 2.4;
-        riserAmt = Math.max(riserAmt, u * u);
+    // Evaluate active chord(s) with phase-continuous oscillators (zero clicks, zero dropouts).
+    for (let slot = 0; slot < 2; slot++) {
+      const idx = slot === 0 ? currIdx : prevIdx;
+      const w = slot === 0 ? wCurr : wPrev;
+      if (w <= 1e-5 || (slot === 1 && prevIdx === currIdx)) continue;
+
+      const fB = bassFreqs[idx];
+      bassPhases[idx] += (TAU * fB) / SAMPLE_RATE;
+      subPhases[idx] += (TAU * fB * 0.5) / SAMPLE_RATE;
+      const bassSig = (Math.sin(bassPhases[idx]) * 0.52 + Math.sin(subPhases[idx]) * 0.30 + Math.sin(bassPhases[idx] * 2) * 0.06) * 0.34;
+
+      let pL = 0;
+      let pR = 0;
+      const pf = padFreqs[idx];
+      const phL = padPhasesL[idx];
+      const phR = padPhasesR[idx];
+      const vib = 1 + 0.0011 * Math.sin(TAU * 0.19 * t + idx);
+      for (let n = 0; n < pf.length; n++) {
+        const det = 1 + (n % 2 ? 0.0011 : -0.0011);
+        const fL = pf[n] * det * vib;
+        const fR = (pf[n] / det) * vib;
+        phL[n] += (TAU * fL) / SAMPLE_RATE;
+        phR[n] += (TAU * fR) / SAMPLE_RATE;
+        const sL = Math.sin(phL[n]) + 0.13 * Math.sin(phL[n] * 2);
+        const sR = Math.sin(phR[n]) + 0.13 * Math.sin(phR[n] * 2);
+        const pan = 0.22 + (n / (pf.length - 1)) * 0.56;
+        pL += sL * (1 - pan * 0.32);
+        pR += sR * (0.68 + pan * 0.32);
       }
+      const normPad = 0.25 * 0.52;
+      dryL += (bassSig + pL * normPad) * w;
+      dryR += (bassSig + pR * normPad) * w;
     }
-    const cutoff = 0.01 + 0.18 * riserAmt;
-    noiseLpL += (nL - noiseLpL) * cutoff;
-    noiseLpR += (nR - noiseLpR) * cutoff;
-    fxL += noiseLpL * riserAmt * 0.26;
-    fxR += noiseLpR * riserAmt * 0.26;
 
-    // Mix with soft tanh mastering limiter.
-    const master = envIn * envOut * 0.72;
-    const rawL = (bass * 0.42 + padL * 0.56 + arpL + throb + fxL) * master;
-    const rawR = (bass * 0.42 + padR * 0.56 + arpR + throb + fxR) * master;
-    left[i] = Math.tanh(rawL * 1.15);
-    right[i] = Math.tanh(rawR * 1.15);
+    // Warm two-pole low-pass filter on the pad/bass bed.
+    lp1L += (dryL - lp1L) * lpAlpha;
+    lp2L += (lp1L - lp2L) * lpAlpha;
+    lp1R += (dryR - lp1R) * lpAlpha;
+    lp2R += (lp1R - lp2R) * lpAlpha;
+
+    // Sparse, soft felt-piano notes (pure warm attack & gentle exponential decay, zero sharp pluck).
+    let pnoL = 0;
+    let pnoR = 0;
+    while (activePianoStart < pianoEvents.length && t - pianoEvents[activePianoStart].start > 5.5) activePianoStart++;
+    for (let e = activePianoStart; e < pianoEvents.length; e++) {
+      const ev = pianoEvents[e];
+      const dt = t - ev.start;
+      if (dt < 0) break;
+      if (dt > 5.5) continue;
+      const env = smoothstep(0, 0.045, dt) * Math.exp(-dt * 0.85);
+      const tone = (Math.sin(TAU * ev.freq * dt) + 0.11 * Math.sin(TAU * ev.freq * 2 * dt) * Math.exp(-dt * 2.4)) * env * ev.amp;
+      pnoL += tone * (1 - ev.pan);
+      pnoR += tone * ev.pan;
+    }
+
+    // Lush stereo hall reverb send (more reverb on piano so it floats softly inside the pad).
+    const wetL = revL(lp2L * 0.55 + pnoL * 0.95);
+    const wetR = revR(lp2R * 0.55 + pnoR * 0.95);
+
+    // Lower, calm, consistent master volume (~ -20 dBFS RMS, clean headroom, zero clipping).
+    const master = envIn * envOut * breath * 0.36;
+    const outL = (lp2L * 0.72 + pnoL * 0.50 + wetL * 0.44) * master;
+    const outR = (lp2R * 0.72 + pnoR * 0.50 + wetR * 0.44) * master;
+    left[i] = Math.tanh(outL);
+    right[i] = Math.tanh(outR);
   }
 
   // Encode standard 16-bit stereo RIFF WAV.

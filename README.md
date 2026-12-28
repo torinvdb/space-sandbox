@@ -1,8 +1,18 @@
+<p align="center">
+  <img src="docs/logo.png" alt="Space Sandbox" width="100%">
+</p>
+
 # space-sandbox
 
 Generate star systems and planets from short JSON recipes, or build them in the browser studio. Each rocky world's size, density and gravity come from what it is made of, solved layer by layer. Watch the system run on real orbits or full N-body gravity, fly down to any rocky world, then bake a few kilometres of ground or sea floor on it and walk, fly or dive around.
 
 Runs on your own machine. No account, key, network call or paid service. Every step is a command that reads and writes plain files, so a person, a script or an AI agent can drive it.
+
+## Trailer
+
+[![Watch the Space Sandbox trailer](docs/trailer-poster.png)](docs/space-sandbox-trailer.mp4)
+
+[Watch `space-sandbox-trailer.mp4`](docs/space-sandbox-trailer.mp4) — rendered in real time from the WebGPU viewers via `space-sandbox film trailers/space-sandbox-trailer.json`. Vector logo source: [docs/logo.svg](docs/logo.svg).
 
 ![A Sun-like system in the system viewer](docs/system.png)
 
@@ -158,6 +168,7 @@ space-sandbox creature --like wolf --set leg=1.4 --set coat=#5a5048 --out wolf.j
 space-sandbox creature --random 7 --wild 0.8 --out alien.json
 space-sandbox creature alien.json --on sunlike/f --evolve 60 --out adapted.json
 space-sandbox creature adapted.json --on sunlike/f --place
+space-sandbox creature adapted.json --glb adapted.glb
 space-sandbox shot adapted.json --act run --out alien.png
 ```
 
@@ -267,7 +278,8 @@ space-sandbox bake my-system.json
 | `creature [file] [--like animal] [--random seed]` | Makes, changes, evolves or places a creature |
 | `events <system> [--from y] [--to y]` | Lists comets at their closest and meteor showers, by date |
 | `view [dir] [--port n] [--host addr]` | Serves the studio and viewers for everything under `dir` (default `out`) |
-| `shot <target> --out file.png` | Renders a viewer picture with no window |
+| `shot <target> --out file.png` | Renders a viewer picture with no window (hardware WebGPU by default, `--cpu` for SwiftShader) |
+| `film <storyboard.json> [--preview]` | Directs a multi-shot 1080p60 trailer with hardware WebGPU, ambient audio and animated logo outro |
 
 `<recipe>` is a file path or an example name. Systems: `sunlike`, `red-dwarf`, `black-hole`, `two-suns`. Planets: `airless`, `desert`, `ice`, `lava`, `ocean`, `temperate`, `volcanic`.
 `<planet>` is a baked planet folder, a planet id under `out/`, or `<system>/<body>`.
@@ -288,9 +300,9 @@ Every command prints JSON on standard output. On failure it prints an error and 
 | 1 | A check failed (`verify`, `doctor`, a biome missing from the planet) |
 | 2 | Bad input |
 
-### Headless pictures
+### Headless pictures and trailers
 
-`shot` drives a headless Chromium through Playwright, with WebGPU on the SwiftShader software renderer. Install it once:
+`shot` and `film` drive headless Chromium through Playwright using hardware GPU WebGPU by default (`--cpu` falls back to SwiftShader software rendering). Install Playwright once:
 
 ```
 npm install --no-save playwright
@@ -306,10 +318,11 @@ space-sandbox shot temperate --region vent-field --out vents.png
 space-sandbox shot temperate --region grassland --out night.png --hour 21.5
 space-sandbox shot temperate --region grassland --out wind.png --wind 70 --frames 48 --fps 12
 space-sandbox shot deep-space --out galaxy.png --ly 120000
-ffmpeg -framerate 12 -i wind-%03d.png -pix_fmt yuv420p wind.mp4
+space-sandbox film trailers/space-sandbox-trailer.json --preview
+space-sandbox film trailers/space-sandbox-trailer.json
 ```
 
-A system or planet picture takes a few seconds. A ground picture takes one to two minutes on the software renderer. `--frames` records a ground or system view as a run of numbered pictures, `--fps` pictures to each second, for a clip. A system clip moves `--speed` days for each second. Each extra frame takes about ten seconds on the software renderer.
+`film` reads a declarative JSON storyboard, streams raw RGBA frames directly into FFmpeg (NVENC when available, otherwise x264), renders Orbitron/Saira typography and the animated cosmic sandbox logo outro, and mixes a clean-room procedural ambient soundtrack. `--preview` renders a single contact sheet of every shot in seconds before running a full 1080p60 pass.
 
 ## System recipe
 
