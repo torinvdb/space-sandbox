@@ -5,7 +5,8 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LOGO_DURATION, LOGO_VIEWBOX, spaceSandboxLogoDefs, spaceSandboxLogoFrame } from './brand-logo.ts';
 import { startViewer } from './serve.ts';
@@ -552,8 +553,12 @@ export async function runDirector(storyboardPath: string, opts: FilmOptions = {}
   const outPath = resolve(opts.out ?? board.out ?? join('out', 'trailer.mp4'));
   mkdirSync(dirname(outPath), { recursive: true });
 
-  let playwright: any;
-  try { playwright = await import('playwright'); } catch {
+  const require = createRequire(import.meta.url);
+  let playwright: { chromium: { launch(o: object): Promise<any> } };
+  try {
+    const paths = [process.cwd(), ...(process.env.NODE_PATH ?? '').split(delimiter).filter(Boolean)];
+    playwright = require(require.resolve('playwright', { paths }));
+  } catch {
     throw new Error('Playwright is not installed. Run: npm install --no-save playwright && npx playwright install chromium');
   }
 
