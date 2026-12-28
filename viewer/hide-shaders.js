@@ -184,7 +184,7 @@ fn hideAt(albedo0: vec3f, n0: vec3f, q: vec3f, uv: vec2f, tile: f32, fur: Fur, l
     // Reptile scales: triplanar imbricated beveled scales with dark interstitial skin and subtle dorsal cresting.
     let c = scuteAt(lay * vec2f(42.0, 50.0)); let edge = c.next - c.near; let crack = 1.0 - smoothstep(0.03, 0.18, edge);
     let dome = smoothstep(0.45, 0.0, c.near);
-    albedo *= 1.0 + near * (0.34 * (c.own - 0.5) - 0.58 * crack + 0.24 * dome);
+    albedo *= 1.0 + near * (0.34 * (c.own - 0.5) - 0.34 * crack + 0.18 * dome);
     n = normalize(n - near * (across * c.to.x + over * c.to.y) * (0.65 - 0.22 * crack));
   } else if (tile < ${((HIDE + HAIR_CARD) / 2).toFixed(4)}) {
     // Thick hide: anatomical crease folds, fine polygonal crack network, and pores.

@@ -73,7 +73,7 @@ export function flesh(s, least) {
   else {
     // The trunk from the seat bones to the breast.
     sweep(build.trunk.map(([u, top, bottom, wide, peak]) => {
-      const x = -h * 0.96 + u * h * 1.86, up = line(u) + top * g + hump * 0.9 * Math.exp(-(((u - 0.72) / 0.17) ** 2)), down = back - 2 * g * (bottom - tuck * 0.55 * Math.exp(-(((u - 0.2) / 0.22) ** 2)) - tuck * 0.12 * clamp((0.7 - u) * 3)), half = (up - down) / 2;
+      const x = -h * 0.96 + u * h * 1.86, up = line(u) + top * g + hump * 0.9 * Math.exp(-(((u - 0.72) / 0.23) ** 2)), down = back - 2 * g * (bottom - tuck * 0.55 * Math.exp(-(((u - 0.2) / 0.22) ** 2)) - tuck * 0.12 * clamp((0.7 - u) * 3)), half = (up - down) / 2;
       return { p: [x, down + half], up: half, down: half, wide: wide * g * broad, peak, keel: 2.1, mid: -0.1, bone: u < 0.24 ? B.pelvis : u < 0.44 ? B.loin : u < 0.64 ? B.ribs : B.chest };
     }), 6);
   }
@@ -90,11 +90,13 @@ export function flesh(s, least) {
     const outline = (rows, bone) => rows.map(([f, top, bottom, wide, peak = 2]) => ({ p: along(f, ((top + bottom) / 2) * k), up: ((top - bottom) / 2) * k, down: ((top - bottom) / 2) * k, wide: wide * k, peak, keel: 2.3, mid: -0.15, bone }));
     round = Math.min(0.045, k * 0.4); sweep(outline(head.skull, B.head), 5);
     round = k * 0.12; sweep(outline(head.jaw, B.jaw), 5);
-    if (head.nose) { round = k * 0.08; const up = head.noseUp ?? 0.24; add(B.head, at(0.955, up), at(1.005, up - 0.07), k * head.nose, k * head.nose * 0.8, 1.15); }
-    if (head.pads) { round = k * 0.12; both(B.head, at(0.8, -0.2, 0.26), at(0.95, -0.16, 0.2), k * 0.24, k * 0.22); add(B.jaw, at(0.82, -0.66), at(0.91, -0.62), k * 0.17, k * 0.15, 1.2); }
+    if (head.nose) { round = k * 0.08; const up = head.noseUp ?? 0.24; if (head.forms) add(B.head, at(0.95, up), at(0.99, up - 0.06), k * head.nose, k * head.nose * 0.86, 1.6); else add(B.head, at(0.955, up), at(1.005, up - 0.07), k * head.nose, k * head.nose * 0.8, 1.15); }
+    for (const [bone, a, b, ra, rb, soft] of head.forms ?? []) { round = k * soft; (a[2] ? both : add)(B[bone], at(...a), at(...b), k * ra, k * rb, a[2] ? 1 : 1.2); }
     // Cheek and chewing muscle close the gap between skull and jaw, from the hinge to the corner of the mouth.
-    if (!head.bill) { const [mf, mu] = head.mouth, z = head.jaw[1][3] * 0.62; round = k * 0.3; both(B.head, at(0.1, -0.46, z), at(Math.min(mf - 0.1, 0.5), mu - 0.1, z * 0.86), k * 0.36, k * 0.24); }
+    if (!head.bill && !head.forms) { const [mf, mu] = head.mouth, z = head.jaw[1][3] * 0.62; round = k * 0.3; both(B.head, at(0.1, -0.46, z), at(Math.min(mf - 0.1, 0.5), mu - 0.1, z * 0.86), k * 0.36, k * 0.24); }
   }
+  // A crocodile's eyes stand on mounds, so that they look out of the water while the head is under it.
+  if (headOf(plan) === 'crocodile') { round = k * 0.16; both(B.head, at(plan.eye[0] - 0.05, 0.22, 0.42), at(plan.eye[0] + 0.03, 0.26, 0.42), k * 0.25, k * 0.22); }
   for (const e of eyesOf(plan, s)) if (e.stalk > 0) { round = 0.02; add(B.head, e.root, e.at, e.size * 0.8, e.size * 0.74); }
   // A collar of bone and skin round the root of each horn.
   if (!['none', 'wide', 'nose', 'knobs'].includes(plan.horns ?? 'none')) { const [{ points: [deep, root, next], thick: r }] = hornLines(plan, s), up = root.map((v, i) => v + (next[i] - v) * 0.09); round = 0.02; both(B.head, deep, up, r * 1.35, r * 1.08); }
@@ -109,7 +111,9 @@ export function flesh(s, least) {
     const on = (j, f, x = 0, z = 0) => [J[j][0] + (J[j + 1][0] - J[j][0]) * f + x, J[j][1] + (J[j + 1][1] - J[j][1]) * f, leg.z + z * out];
     /** One bone of the leg with its muscle. Upper parts grow less with a stout leg than lower ones do. */
     const limb = (bone, j, rows, size, zAt = () => 0, melt = 0.012) => { round = melt; sweep(rows.map(([f, front, behind, side]) => ({ p: on(j, f, 0, zAt(f)), up: front * size, down: behind * size, wide: side * size, bone })), 5); };
-    if (leg.fore) {
+    if (leg.fore && shape === 'crocodile') {
+      limb(b, 0, form.arm, T, (f) => -0.3 * Math.max(0, 0.45 - f), 0.06); limb(b + 1, 1, form.forearm, lerp(T, t, 0.5), undefined, 0.02);
+    } else if (leg.fore) {
       const chest = leg.body === B.chest, blade = !chest ? leg.body : out < 0 ? B.bladeLeft : B.bladeRight, hi = chest ? [s.blade[0], Math.min(s.blade[1], back - g * 0.12)] : [J[0][0] - 0.02, back - g * 0.5], half = g * broad * 0.62, z = Math.max(Math.abs(leg.z), half * 0.92);
       // The shoulder blade lies flat on the ribs with a muscle either side of its ridge.
       round = 0.05;
@@ -127,12 +131,12 @@ export function flesh(s, least) {
       const seat = [-h * 0.88, plan.croup - g * 0.8, leg.z * 0.86];
       limb(b, 0, form.thigh, T * Math.min(1.12, g / 0.2), (f) => (f < 0 ? f * 0.05 : 0), 0.05);
       // The hamstrings run from the seat bone to the back of the shank.
-      round = 0.05; if (shape !== 'crocodile') add(b, seat, on(1, 0.16, -0.034 * T), Math.min(0.052 * T, g * 0.26), 0.03 * T, 0.66);
+      round = 0.08; if (shape !== 'crocodile') add(b, seat, on(1, 0.16, -0.028 * T), Math.min(0.056 * T, g * 0.28), 0.036 * T, 0.8);
       if (s.pairs > 1 && shape !== 'crocodile') { const flank = [-h * 0.3, back - g * (1.5 - (plan.tuck ?? 0) * 0.8), leg.z * 0.7], knee = [J[1][0] + 0.004, J[1][1] + 0.05, leg.z * 0.88], turn = flank.map((v, i) => lerp(v, knee[i], 0.4)); round = 0.05; add(B.loin, flank, turn, 0.026, 0.024, 0.5); add(b, turn, knee, 0.024, 0.026, 0.5); }
       limb(b + 1, 1, form.shank, lerp(T, t, 0.5), undefined, 0.022);
       // The tendon of the heel stands clear of the bone and ends on the point of the hock.
       const heel = [J[2][0] - (feet === 'talon' ? 0.012 : 0.036) * Math.sqrt(t), J[2][1] + (feet === 'talon' ? 0.004 : 0.022) * Math.sqrt(t), leg.z];
-      round = 0.012; add(b + 1, on(1, 0.42, -0.026 * T), heel, 0.0135 * T, 0.0105 * t, 0.8); add(b + 2, heel, on(2, 0.16, -0.012 * t), 0.0155 * t, 0.013 * t, 0.86);
+      round = 0.026; add(b + 1, on(1, 0.42, -0.02 * T), heel, 0.016 * T, 0.0115 * t, 0.9); add(b + 2, heel, on(2, 0.16, -0.012 * t), 0.0155 * t, 0.013 * t, 0.86);
       const wide = g * broad;
       if (s.pairs > 1) { swells.push(swell([-h * 0.3, plan.croup - g * 0.62, wide * 0.78], [-h * 0.14, back - g * 1.1, wide * 0.86], 0.1, 0.09, -0.01 * (1 + tuck))); if (feet === 'hoof') swells.push(swell([-h * 0.42, plan.croup - g * 0.2, wide * 0.58], [-h * 0.48, plan.croup - g * 0.28, wide * 0.6], 0.07, 0.06, 0.006)); }
       swells.push(swell([seat[0] + 0.05, seat[1] - 0.02, Math.abs(leg.z) * 1.4], [J[1][0] - 0.075 * T, J[1][1] + 0.03, Math.abs(leg.z) * 1.4], 0.05, 0.045, -0.004));
@@ -179,10 +183,11 @@ export function flesh(s, least) {
   if (!plan.swim) {
     const reach = (p) => { let z = 0.5; while (z > 0 && !cones.some((c) => partDistance(c, p[0], p[1], z) < 0)) z -= 0.004; return [p[0], p[1], z]; }, eyes = !plan.eyes || plan.eyes.count > 1, [ef, eu] = plan.eye ?? head.eye;
     const model = (a, b, ra, rb, by) => swells.push(swell(reach(at(...a)), reach(at(...b)), ra * k, rb * k, by * k));
-    if (eyes) { model([ef + 0.01, eu], [ef + 0.01, eu], 0.36, 0.36, -0.1); model([ef - 0.1, eu + 0.26], [ef + 0.07, eu + 0.27], 0.22, 0.18, head.brow); model([ef - 0.2, eu - 0.42], [ef + 0.14, eu - 0.42], 0.2, 0.16, head.cheek); model([ef - 0.17, eu + 0.02], [ef - 0.17, eu + 0.02], 0.24, 0.24, -0.07); }
+    for (const [a, b, ra, rb, by] of head.folds ?? []) model(a, b, ra, rb, by);
+    if (eyes && !head.folds) { model([ef + 0.01, eu], [ef + 0.01, eu], 0.36, 0.36, -0.1); model([ef - 0.1, eu + 0.26], [ef + 0.07, eu + 0.27], 0.22, 0.18, head.brow); model([ef - 0.2, eu - 0.42], [ef + 0.14, eu - 0.42], 0.2, 0.16, head.cheek); model([ef - 0.17, eu + 0.02], [ef - 0.17, eu + 0.02], 0.24, 0.24, -0.07); }
     if (head.bulk) model([0.14, -0.6], [0.28, -0.72], 0.4, 0.34, head.bulk);
-    model([head.mouth[0] - 0.05, head.mouth[1] + 0.02], [head.mouth[0] + 0.2, head.mouth[1] + 0.06], 0.14, 0.12, -0.03);
-    if (head.nostril) { const [f, up, z] = head.nostril; swells.push(swell(at(f, up, z), at(f + 0.02, up - 0.04, z), 0.15 * k, 0.12 * k, -0.13 * k), swell(at(f - 0.05, up + 0.12, z), at(f + 0.03, up + 0.12, z), 0.16 * k, 0.13 * k, 0.05 * k)); }
+    if (!head.folds) model([head.mouth[0] - 0.05, head.mouth[1] + 0.02], [head.mouth[0] + 0.2, head.mouth[1] + 0.06], 0.14, 0.12, -0.03);
+    if (head.nostril) { const [f, up, z] = head.nostril; if (head.forms) swells.push(swell(at(f + 0.01, up, z), at(f - 0.02, up - 0.06, z + 0.06), 0.09 * k, 0.07 * k, -0.07 * k)); else swells.push(swell(at(f, up, z), at(f + 0.02, up - 0.04, z), 0.15 * k, 0.12 * k, -0.13 * k), swell(at(f - 0.05, up + 0.12, z), at(f + 0.03, up + 0.12, z), 0.16 * k, 0.13 * k, 0.05 * k)); }
   }
   return { parts: cones, swells };
 }

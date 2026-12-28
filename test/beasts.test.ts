@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { bodyPlans, buildBeast, flesh, hornLines } from '../viewer/beasts.js';
 import { BONES, BONE_COUNT, CODE, LEG_BONES, froude, gaitAt, plantAll, pose, skeleton, stepFeet, strideLength } from '../viewer/sim/gait.js';
+import { animal, express } from '../viewer/sim/genome.js';
 import type { Walker } from '../viewer/sim/gait.js';
 import { createHerd, PUSH, vigilance } from '../viewer/sim/herd.js';
 import { coneDistance, coresOf, drape, refine, skinCones } from '../viewer/sim/surface.js';
@@ -78,6 +79,18 @@ describe('poses', () => {
       const s = skeleton(plan), a = walker({ speed, walk: w }), g = gaitAt(speed, a.size);
       plantAll(s, a, g, () => 0); pose(s, a, g, bones);
       s.legs.forEach((leg, i) => { if (!a.feet![i].down) return; const p = carry(BONES.length + i * LEG_BONES + 4, [leg.at[5][0] - plan.foot, 0, leg.z]), f = a.feet![i]; expect(Math.hypot(p[0] - f.x, p[2] - f.z)).toBeLessThan(0.06 * a.size); });
+    }
+  });
+  it('stand wide of the hips on a crocodile, with the belly low but clear of the ground', () => {
+    const plan = express(animal('crocodile')), s = skeleton(plan), a = walker({ size: 1, turn: 0, speed: 0 }), g = gaitAt(0, 1);
+    plantAll(s, a, g, () => 0); pose(s, a, g, bones);
+    s.legs.forEach((leg, i) => { const foot = carry(BONES.length + i * LEG_BONES + 4, [leg.at[5][0] - plan.foot, 0, leg.z]); expect(Math.abs(foot[2])).toBeGreaterThan(Math.abs(leg.z) + 0.15); expect(Math.abs(foot[1])).toBeLessThan(0.03); });
+    const belly = carry(BONES.indexOf('loin'), [0, (plan.back as number) - 2 * (plan.girth as number), 0])[1]; expect(belly).toBeGreaterThan(0.03); expect(belly).toBeLessThan(0.2);
+  });
+  it('leave the tail of an animal lying down on top of the ground', () => {
+    for (const name of ['lion', 'wolf', 'leopard', 'crocodile']) {
+      const s = skeleton(express(animal(name))), a = walker({ size: 1, turn: 0, speed: 0, lie: 1 }), g = gaitAt(0, 1);
+      plantAll(s, a, g, () => 0); pose(s, a, g, bones); expect(carry(BONES.indexOf('tuft'), [...(s.tail as number[][])[2]!, 0])[1], name).toBeGreaterThan(-0.05);
     }
   });
   it('bring the muzzle to the grass to graze', () => {

@@ -69,7 +69,7 @@ export function skeleton(plan) {
     return { at, long: ratios.map((r) => r * one), rest: [...w, slant, Math.atan2(-sole, plan.foot)] };
   };
   const hind = chain([-h * 0.66, plan.hip], [1, tf, mf], lean.hind), fore = chain([h * 0.8, plan.point], [1, rh, mh], lean.fore);
-  const legs = [], pair = (c, z, fore, body) => { for (const out of [-1, 1]) legs.push({ ...c, z: out * z, fore, body, home: c.at[4][0] }); };
+  const legs = [], pair = (c, z, fore, body) => { for (const out of [-1, 1]) legs.push({ ...c, z: out * z, foot: out * (z + (plan.splay ?? 0)), fore, body, home: c.at[4][0] }); };
   if (pairs) pair(hind, side * 0.95, false, B.pelvis);
   // Legs in the middle are built like fore legs. The body carries them a little further out.
   for (let i = 1; i < pairs - 1; i++) { const u = i / (pairs - 1), x = mix(-h * 0.66, h * 0.8, u); pair(chain([x, mix(plan.hip, plan.point, u) - 0.02], [1, rh, mh], lean.fore), side * 1.16, true, u < 0.5 ? B.loin : B.ribs); }
@@ -89,7 +89,7 @@ export function skeleton(plan) {
   const strong = plan.tailThick > 0 || plan.swim, dock = [-h * (strong ? 0.98 : 0.92), plan.swim ? plan.back - g : plan.croup - g * (strong ? 0.5 : 0.46)], drop = hunter ? 0.5 : 0.14;
   return {
     plan, pairs, legs, arms, neckAt, spine, bends, poll, nose, dock, nod, rise, along,
-    tail: strong ? [0.36, 0.7, 1].map((u) => [dock[0] - plan.tail * u, dock[1] - (plan.swim ? 0 : Math.min(0.16 * plan.tail, dock[1] * 0.55) * u ** 0.8)]) : [[dock[0] - drop * plan.tail * 0.6, dock[1] - plan.tail * 0.36], [dock[0] - drop * plan.tail, dock[1] - plan.tail * 0.72], [dock[0] - drop * plan.tail * 1.3, dock[1] - plan.tail]],
+    tail: strong ? [0.36, 0.7, 1].map((u) => [dock[0] - plan.tail * u, dock[1] - (plan.swim ? 0 : plan.squat ? (dock[1] - plan.squat - 0.05) * u ** 1.2 : Math.min(0.16 * plan.tail, dock[1] * 0.55) * u ** 0.8)]) : [[dock[0] - drop * plan.tail * 0.6, dock[1] - plan.tail * 0.36], [dock[0] - drop * plan.tail, dock[1] - plan.tail * 0.72], [dock[0] - drop * plan.tail * 1.3, dock[1] - plan.tail]],
     hinge: { pelvis: [-h * 0.4, plan.back - 0.06], ribs: [-h * 0.02, plan.back - 0.05], chest: [h * 0.34, plan.back - 0.06] },
     blade: [h * 0.52, 0.93], eye: along(plan.eye[0], plan.skull * plan.eye[1]), belly: plan.back - g * 1.92,
     // A wing is laid out straight to the side. Folding it is a pose.
@@ -114,7 +114,8 @@ export function plantAll(s, a, gait, ground) {
   const c = Math.cos(a.turn), n = Math.sin(a.turn), going = ramp(0.05, 0.3, a.speed), reach = gait.down * gait.stride * going;
   a.feet = s.legs.map((leg, i) => {
     const at = frac(a.walk - gait.falls[i]), stance = at < gait.down, t = stance ? at / gait.down : (at - gait.down) / (1 - gait.down);
-    const along = leg.home * a.size + (stance ? 0.5 - t : ease(t) - 0.5) * reach, x = a.x + c * along - n * leg.z * a.size, z = a.z + n * along + c * leg.z * a.size;
+    // A foot in the air starts from where it stood while the body runs on, as in stepFeet.
+    const along = leg.home * a.size + (stance ? 0.5 - t : -0.5) * reach + (stance ? 0 : (ease(t) - (1 - gait.down) * t) * gait.stride * going), x = a.x + c * along - n * leg.foot * a.size, z = a.z + n * along + c * leg.foot * a.size;
     const base = ground(x, z);
     return { x, z, base, y: base + (stance ? 0 : lift(gait, t) * a.size * going), down: stance, share: t * (stance ? 0 : 1) * going, held: stance ? mix(0.4, t, going) : 0, from: null, settle: 0 };
   });
@@ -127,7 +128,7 @@ export function stepFeet(s, a, gait, dt, ground) {
   let busy = a.feet.some((f) => f.settle > 0);
   a.feet.forEach((f, i) => {
     const leg = s.legs[i], at = frac(a.walk - gait.falls[i]);
-    const spot = (along) => { const l = leg.home * a.size + along, x = a.x + c * l - n * leg.z * a.size, z = a.z + n * l + c * leg.z * a.size; return [x, z]; };
+    const spot = (along) => { const l = leg.home * a.size + along, x = a.x + c * l - n * leg.foot * a.size, z = a.z + n * l + c * leg.foot * a.size; return [x, z]; };
     if (still) {
       // Standing: feet left behind step back under the body, one after another.
       const [hx, hz] = spot(0), off = Math.hypot(f.x - hx, f.z - hz);
@@ -222,10 +223,11 @@ export function pose(s, a, gait, out, o = 0) {
   for (let i = 0; i < a.feet.length; i++) if (a.feet[i].down) loadSum += Math.sin(Math.PI * clamp(a.feet[i].held, 0, 1));
   const cushion = a.feet.length ? -0.012 * going * (loadSum / a.feet.length) : 0;
   const bob = 0.014 * (1 - gait.trot) * going * Math.cos(2 * w - 0.6) - 0.028 * trot * Math.cos(2 * (w - TAU * gait.down * 0.5)) + 0.044 * run * Math.sin(w - 2.4) + cushion + pronk * (1.5 * air * (1 - air) - 0.05 * Math.sin(Math.PI * clamp(frac(a.walk) / gait.down, 0, 1)));
-  const sink = s.belly - 0.015, height = Math.min(rear, front) * 0.35 + (rear + front) * 0.325 + fly * 0.06 * Math.sin(TAU * (a.flap ?? 0) + 0.6) - Math.abs(slope) * 0.05 - 0.03 * run + bob - crouch * (hunter ? 0.24 : 0.12) - (low[0] + low[1]) * 0.5 * sink * (1 - dead) - dead * (plan.back - plan.girth * 0.7) * (1 - swim);
+  // An animal with its feet set wide carries its belly low, and its body winds from side to side as it walks.
+  const squat = plan.squat ?? 0, sprawl = plan.splay ? going * (1 - run) : 0, sink = s.belly - 0.015, height = Math.min(rear, front) * 0.35 + (rear + front) * 0.325 + fly * 0.06 * Math.sin(TAU * (a.flap ?? 0) + 0.6) - Math.abs(slope) * 0.05 - 0.03 * run + bob - crouch * (hunter ? 0.24 : 0.12) - (low[0] + low[1]) * 0.5 * sink * (1 - dead) - squat * (1 - Math.max(dead, (low[0] + low[1]) * 0.5)) - dead * (plan.back - plan.girth * 0.7) * (1 - swim);
   const breath = Math.sin(a.breath ?? 0) * (1 - dead);
   // The back folds and stretches at a gallop, most in a hunter, and counter-twists from pelvis to chest at a walk/trot.
-  const flex = (pairs === 1 ? 0.04 : hunter ? 0.34 : 0.15) * run * Math.cos(w + 0.35), sway = 0.055 * going * (1 - run) * Math.sin(w), hipRoll = 0.055 * going * (1 - run) * Math.sin(w + 0.35), bend = clamp(a.lean ?? 0, -0.6, 0.6);
+  const flex = (pairs === 1 ? 0.04 : hunter ? 0.34 : 0.15) * run * Math.cos(w + 0.35), sway = (0.055 + 0.08 * sprawl) * going * (1 - run) * Math.sin(w), hipRoll = 0.055 * going * (1 - run) * Math.sin(w + 0.35), bend = clamp(a.lean ?? 0, -0.6, 0.6);
   const pitch = (tip + 0.07 * run * Math.sin(w - 0.4) - 0.03 * down + ((low[0] - low[1]) * sink) / (s.hinge.chest[0] - s.hinge.pelvis[0] + 0.26 * plan.length)) * (1 - dead) * (pairs > 1 ? 1 : 0.3) + (pairs === 1 ? (plan.erect ?? 0) * (1 - 0.45 * run) * (1 - fly) * (1 - down) : 0);
   const M = new Array(BONE_COUNT), P = new Array(BONE_COUNT), R = new Array(BONE_COUNT);
   const set = (i, m, from, at) => { M[i] = m; R[i] = from; P[i] = at; };
@@ -251,11 +253,13 @@ export function pose(s, a, gait, out, o = 0) {
   hang(B.jaw, B.head, s.along(0.14, -plan.skull * 0.35), -0.13 * (0.5 - 0.5 * Math.cos(chew * TAU)) - 0.75 * gape - 0.12 * dead, 0.07 * Math.sin(chew * TAU));
   for (const z of [-1, 1]) hang(z < 0 ? B.earLeft : B.earRight, B.head, [...s.along(plan.ear[0], plan.skull * plan.ear[1]), z * plan.skull * 0.6], (a.ears ?? 0) * 0.55 + run * 0.5, z * (-(a.ears ?? 0) * 0.5 + 0.4 * (a.flick?.[z < 0 ? 0 : 1] ?? 0)));
   // On two legs the tail balances the body and stays level as it pitches.
-  const level = pairs === 1 ? pitch * 0.9 : 0;
+  const level = pairs === 1 ? pitch * 0.9 : squat ? Math.asin(clamp((-height - squat) / plan.tail, 0, 0.5)) * (1 - dead) : 0;
   const wag = (a.wag ?? 0) * (1 - dead), stream = (plan.tailThick ? 0.1 : hunter ? 1 : 0.55) * run, flag = (a.flag ?? 0) * (hunter ? 0.5 : 1);
-  hang(B.dock, B.pelvis, s.dock, heave(2.2, 0.2) - level - stream * 0.55 - flag * 1.5 - crouch * 0.1 + low[0] * 0.25 - (hunter ? 1.3 * low[0] * (1 - low[1]) * (1 - dead) : 0), wag * 0.25 - bend * 0.5 * run + swing(2.2, 0.24));
-  hang(B.tail, B.dock, s.tail[0], heave(3, 0.32) - stream * 0.35 - flag * 0.7 + 0.1 * Math.sin(w) * going, wag * 0.35 - bend * 0.7 * run + swing(3, 0.36));
-  hang(B.tuft, B.tail, s.tail[1], heave(3.8, 0.42) - stream * 0.2 - flag * 0.3 + 0.12 * Math.sin(w - 0.9) * going, wag * 0.45 - bend * 0.6 * run + swing(3.8, 0.46));
+  // Lying down, a hanging tail is laid out along the ground behind.
+  const end = s.tail[2], hung = Math.atan2(s.dock[1] - end[1], s.dock[0] - end[0]), laid = plan.tailThick || plan.swim ? 0 : low[0] * low[1] * (1 - dead) * Math.max(0, hung + 0.2 - Math.asin(clamp((s.dock[1] + height - 0.03) / Math.hypot(s.dock[0] - end[0], s.dock[1] - end[1]), 0, 0.98)));
+  hang(B.dock, B.pelvis, s.dock, heave(2.2, 0.2) - laid - level - stream * 0.55 - flag * 1.5 - crouch * 0.1 + (squat ? 0.1 : 0.25) * low[0] - (hunter ? 1.3 * low[0] * (1 - low[1]) * (1 - dead) : 0), wag * 0.25 - bend * 0.5 * run + swing(2.2, 0.24) + 0.16 * sprawl * Math.sin(w - 1));
+  hang(B.tail, B.dock, s.tail[0], heave(3, 0.32) - stream * 0.35 - flag * 0.7 + 0.1 * Math.sin(w) * going, wag * 0.35 - bend * 0.7 * run + swing(3, 0.36) + 0.22 * sprawl * Math.sin(w - 1.9));
+  hang(B.tuft, B.tail, s.tail[1], heave(3.8, 0.42) - stream * 0.2 - flag * 0.3 + 0.12 * Math.sin(w - 0.9) * going, wag * 0.45 - bend * 0.6 * run + swing(3.8, 0.46) + 0.26 * sprawl * Math.sin(w - 2.8));
   // Weight on a foot rises and falls while it is down, and peaks higher the shorter it is down (Alexander 1980).
   const weight = (Math.PI / 4) * Math.min(2.6, 0.75 / gait.down);
   for (let i = 0; i < legs.length; i++) {
@@ -304,12 +308,14 @@ export function pose(s, a, gait, out, o = 0) {
       const u = apply(M[body], 0, 1, -away * mix(leg.fore ? 0.35 : 0.6, 0.1, dead)), l = Math.hypot(u[1], u[2]) || 1;
       up = [0, mix(up[1], u[1] / l, share), mix(up[2], u[2] / l, share)]; const m = Math.hypot(up[1], up[2]) || 1; up[1] /= m; up[2] /= m;
     }
-    const across = [0, -up[2], up[1]], long = [...leg.long, plan.pastern];
-    let x = 0, y = 0;
+    const across = [0, -up[2], up[1]], long = [...leg.long, plan.pastern], flatFoot = plan.splay ? (1 - Math.max(fold, dead)) : 0;
+    let p = [...top];
     for (let k = 0; k < LEG_BONES; k++) {
       const turn = angles[k] - leg.rest[k];
-      set(at + k, legFrame(Math.cos(turn), Math.sin(turn), up, across), [J[k][0], J[k][1], leg.z], [top[0] + x, top[1] + up[1] * y, top[2] + up[2] * y]);
-      if (k < 4) { x += long[k] * Math.cos(angles[k]); y += long[k] * Math.sin(angles[k]); }
+      // The foot of a splayed leg stands flat however far the leg leans out.
+      let u = up, v = across; if (k > 2 && flatFoot > 0) { const z = up[2] * (1 - flatFoot), l = Math.hypot(up[1], z) || 1; u = [0, up[1] / l, z / l]; v = [0, -u[2], u[1]]; }
+      set(at + k, legFrame(Math.cos(turn), Math.sin(turn), u, v), [J[k][0], J[k][1], leg.z], [...p]);
+      if (k < 4) { const rise = long[k] * Math.sin(angles[k]); p = [p[0] + long[k] * Math.cos(angles[k]), p[1] + u[1] * rise, p[2] + u[2] * rise]; }
     }
   }
   // Arms are held folded in front of the chest and swing a little against the stride.

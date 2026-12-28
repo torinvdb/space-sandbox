@@ -40,6 +40,7 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - A kill seen on the ground is real to the slow simulation, which removes the animal and feeds the pack. The slow simulation also makes its own kills, which are not acted out.
 - Body and head outlines are drawn by hand from anatomy books, not measured from scans. Random creatures borrow the nearest of these outlines.
 - Animals have the outer shape of muscle over bone, not a layer of simulated muscle. Skin does not slide, and fat, moult and antler growth are left out. Only the nearest six carry layered fur.
+- A crocodile walks with its body off the ground at every speed. It does not slide on its belly, and its gallop is that of any other four-legged animal.
 - Skin follows at most three bones using Dual-Quaternion Skinning to preserve joint volume, though simulated muscle bulge and sliding fascia are not yet modelled.
 - Limb proportions are measured for nine species. The other animals, and every random one, take theirs from a scale between a slow heavy animal and a runner. Horns and coat patterns are drawn from the planet's seed and can sit on a body that has other horns on Earth.
 - A hunter's success is not set directly. It follows from speed, turning, stamina and how soon it is seen, and was only compared with field studies in rough terms.

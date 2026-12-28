@@ -15,8 +15,8 @@ const coated = (hair) => BARE + (FURRED - BARE) * clamp(hair);
 /** The way each kind of ear points and opens on the right side of the head, its half width and how sharp its tip is, at rest. */
 function earSet(plan) {
   const head = headOf(plan);
-  if (head === 'feline') return { way: [-0.2, 1, 0.5], open: [0.86, 0, 0.5], broad: 0.56, point: 5, bow: 0.08, wide: 1 };
-  if (head === 'canine') return { way: [-0.12, 1, 0.24], open: [0.9, 0, 0.42], broad: 0.47, point: 1.5, bow: 0.05, wide: 1 };
+  if (head === 'feline') return { way: [-0.3, 0.9, 0.62], open: [0.8, 0.1, 0.55], broad: 0.56, point: 3, bow: 0.12, wide: 1, hair: 1, deep: 0.2 };
+  if (head === 'canine') return { way: [-0.16, 1, 0.3], open: [0.86, 0, 0.5], broad: 0.33, point: 1.5, bow: 0.04, wide: 1, hair: 1, deep: 0.22 };
   if (head === 'horse' || head === 'rhinoceros') return { way: [-0.05, 1, 0.24], open: [0.72, 0, 0.7], broad: head === 'horse' ? 0.25 : 0.31, point: 2.4, bow: 0.12 };
   if (head === 'ox') return { way: plan.horns === 'wide' ? [-0.6, -0.6, 1] : [-0.75, -0.5, 1], open: [0.75, -0.35, 0.3], broad: 0.29, point: 3, bow: -0.1 };
   if (head === 'giraffe') return { way: [-0.5, 0.42, 1], open: [0.8, 0.1, 0.5], broad: 0.25, point: 2, bow: 0.05 };
@@ -112,13 +112,13 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
     const across = [way[1] * open[2] - way[2] * open[1], way[2] * open[0] - way[0] * open[2], way[0] * open[1] - way[1] * open[0]], rows = [18, 6][q], turns = [14, 5][q], bone = code(side < 0 ? B.earLeft : B.earRight), leaf = [];
     for (let i = 0; i <= rows; i++) {
       const u = i / rows, half = set.broad * L * (0.42 + 0.58 * Math.sin(Math.PI * Math.min(1, 0.12 + u * 0.95)) ** 0.8) * Math.sqrt(Math.max(0, 1 - u ** set.point)), span = set.wide ? 2.3 - 1.45 * clamp(u * 2.4) : 2.75 - 1.75 * clamp(u * 1.5), R = half / Math.max(0.5, Math.sin(Math.min(span, Math.PI / 2))), thin = Math.min(R * 0.45, L * (0.05 - 0.028 * u)), ring = [];
-      const put = (r, a, v) => { const o = R * 0.35 - r * Math.cos(a), w = r * Math.sin(a), up = (u - 0.1) * L - 0.05 * L * Math.abs(v) * u; ring.push({ p: from.map((c, n) => c + way[n] * up + open[n] * (o + set.bow * L * u * u) + across[n] * w), inner: r < R }); };
+      const put = (r, a, v) => { const o = R * 0.35 - r * Math.cos(a), w = r * Math.sin(a), up = (u - (set.deep ?? 0.1)) * L * (0.9 + (set.deep ?? 0.1)) - 0.05 * L * Math.abs(v) * u; ring.push({ p: from.map((c, n) => c + way[n] * up + open[n] * (o + set.bow * L * u * u) + across[n] * w), inner: r < R }); };
       for (let j = 0; j <= turns; j++) { const v = (j / turns) * 2 - 1; put(R, v * span, v); }
       for (let j = turns; j >= 0; j--) { const v = (j / turns) * 2 - 1; put(R - thin, v * span * 0.96, v); }
       ring.push(ring[0]); leaf.push(ring);
     }
     // Each point takes the mean slope of the faces round it, except across the thin edge between outside and lining.
-    const lining = mix(coat.under, mul([0.3, 0.16, 0.13], 0.25 + 0.75 * clamp(coat.under[0] * 4)), 0.45), first = m.v.length, faces = [];
+    const lining = set.hair ? mix(plan.coat, coat.under, 0.55) : mix(coat.under, mul([0.3, 0.16, 0.13], 0.25 + 0.75 * clamp(coat.under[0] * 4)), 0.45), first = m.v.length, faces = [];
     for (const ring of leaf) for (const o of ring) o.n = [0, 0, 0];
     for (let i = 0; i < rows; i++) for (let j = 0; j + 1 < leaf[i].length; j++) {
       const c = [leaf[i][j], leaf[i][j + 1], leaf[i + 1][j], leaf[i + 1][j + 1]], e = c[1].p.map((v, n) => v - c[0].p[n] + c[3].p[n] - c[2].p[n]), f = c[2].p.map((v, n) => v - c[0].p[n] + c[3].p[n] - c[1].p[n]);
@@ -127,17 +127,17 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
       faces.push([c, i, edge ? unit(n) : null]);
     }
     const col = (o, row) => (o.inner ? mul(lining, 0.55 + 0.45 * clamp((row / rows) * 1.6)) : row > rows * 0.8 ? mix(plan.coat, dark, 0.7) : plan.coat);
-    for (const [c, i, flat] of faces) for (const [o, row] of [[c[0], i], [c[1], i], [c[2], i + 1], [c[1], i], [c[3], i + 1], [c[2], i + 1]]) m.push(o.p, flat ?? unit(o.n), o.p[0], o.p[1], col(o, row), o.inner ? coated(0.02) : coverOf(plan, 0.1), bone, o.inner ? 0.75 : 1);
+    for (const [c, i, flat] of faces) for (const [o, row] of [[c[0], i], [c[1], i], [c[2], i + 1], [c[1], i], [c[3], i + 1], [c[2], i + 1]]) m.push(o.p, flat ?? unit(o.n), o.p[0], o.p[1], col(o, row), o.inner ? coated(set.hair ? 0.3 : 0.02) : coverOf(plan, set.hair ? 0.16 : 0.1), bone, o.inner ? 0.75 : 1);
     place(first);
   }
 
   /** A photorealistic eyeball seated inside sculpted upper/lower eyelids: uv holds gaze-plane coordinates for sharp per-pixel iris/pupil/cornea shading. */
   function eye(e, side) {
-    const forward = hunter || head === 'mask', look = e.middle ? [1, 0.22, 0] : forward ? (cat ? [0.84, 0.08, 0.5] : [0.64, 0.1, 0.74]) : [0.18, 0.02, 0.98], gaze = unit([look[0], look[1], side * look[2]]);
+    const forward = hunter || head === 'mask', look = e.middle ? [1, 0.22, 0] : forward ? (cat ? [0.88, 0.02, 0.47] : [0.8, 0.04, 0.6]) : [0.18, 0.02, 0.98], gaze = unit([look[0], look[1], side * look[2]]);
     const up0 = [0, 1, 0], right = unit(cross(up0, gaze)), up = unit(cross(gaze, right));
     const iris = plan.iris ?? (hunter ? (cat ? [0.58, 0.36, 0.06] : [0.46, 0.26, 0.05]) : [0.09, 0.055, 0.03]);
     // Pupil type encoded in shade above 1.5: 2.0 round (hunter/bird), 2.25 vertical slit (feline/reptile), 2.5 horizontal slot (grazer).
-    const pupilKind = head === 'reptile' || cat ? 2.25 : hunter || head === 'beak' || head === 'mask' ? 2.0 : 2.5;
+    const pupilKind = head === 'reptile' || head === 'crocodile' ? 2.25 : hunter || head === 'beak' || head === 'mask' ? 2.0 : 2.5;
     const center = [e.at[0], e.at[1], side * e.at[2]], rings = q === 0 ? 18 : 7, sides = q === 0 ? 28 : 10, R = e.size;
     // Emit eyeball with exact local gaze-plane UVs so eyeAt() renders crisp iris fibers, limbal ring, pupil, sclera & cornea specular.
     const ringAt = (i, j) => {
@@ -158,15 +158,17 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
       m.push(...c); m.push(...b); m.push(...d);
     }
     // Sculpted upper and lower fleshy eyelids tightly framing the eye opening so it looks deeply set and intense.
-    if (q === 0 && !e.stalk) {
-      const lidCol = mix(coat.colour(e.at, 0), [0.025, 0.02, 0.018], 0.16), rimCol = [0.016, 0.012, 0.01];
+    if (q === 0 && !e.stalk && head !== 'beak') {
+      const lidCol = mix(hunter ? mix(plan.coat, coat.under, 0.25) : coat.colour(e.at, 0), [0.025, 0.02, 0.018], 0.2), rimCol = [0.016, 0.012, 0.01];
       const lid = (isUpper) => {
         const segs = 16, rows = [];
         for (let i = 0; i <= segs; i++) {
           const t = (i / segs) * 2 - 1, arch = Math.sqrt(Math.max(0, 1 - t * t));
           // Hooded upper lid shades the top of the iris; lower lid cups tightly beneath.
-          const openY = isUpper ? 0.24 + 0.34 * arch : -0.34 - 0.24 * arch;
-          const outerY = isUpper ? openY + 0.36 * (0.45 + 0.55 * arch) : openY - 0.3 * (0.45 + 0.55 * arch);
+          // The corners meet, the inner one lower than the outer, so the opening is a slanted almond in a hunter and rounder in the hunted.
+          const tilt = (hunter ? 0.2 : 0.08) * t * side * (right[0] > 0 ? 1 : -1) * (side > 0 ? -1 : 1), round = hunter ? 1 : 1.25;
+          const openY = tilt + (isUpper ? 0.46 * round * arch ** 1.1 : -0.42 * round * arch ** 1.2);
+          const outerY = isUpper ? Math.max(openY + 0.2, 1.02 * arch) : Math.min(openY - 0.2, -1.02 * arch);
           const row = [];
           for (let j = 0; j <= 2; j++) {
             const w = j / 2, yv = openY + (outerY - openY) * w, xv = t * 1.02;
@@ -185,7 +187,7 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
 
   function mouth(side) {
     const first = m.v.length;
-    if (!plan.swim) ball(m, at(head === 'beak' ? 0.62 : 0.955, head === 'beak' ? 0.24 : hunter ? 0.02 : 0.12, side * (hunter ? 0.12 : 0.2)), [k * 0.07, k * 0.055, k * 0.075], [0.006, 0.004, 0.004], coated(0), code(B.head), 5, 7);
+    if (!plan.swim) ball(m, at(head === 'beak' ? 0.62 : 0.955, head === 'beak' ? 0.24 : head === 'feline' ? 0.2 : head === 'canine' ? 0.1 : 0.12, side * (hunter ? 0.12 : 0.2)), [k * 0.07, k * 0.055, k * 0.075], [0.006, 0.004, 0.004], coated(0), code(B.head), 5, 7);
     place(first);
     const ivory = [0.62, 0.56, 0.42];
     if (head === 'canine' || head === 'feline') {
@@ -205,11 +207,11 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
     }
     if (head === 'crocodile') {
       // Teeth show with the mouth shut, upper and lower ones side by side. The fourth lower tooth is the longest and fits a notch behind the nose.
-      const wide = (f) => 0.8 - (f - 0.34) * 0.62 + 0.07 * clamp((f - 0.84) * 12);
-      for (let i = 0; i < 15; i++) {
-        const f = 0.33 + i * 0.044, big = 0.13 + 0.07 * Math.sin(i * 1.9), z = side * wide(f) * 0.93;
-        tube(B.head, [{ p: at(f, -0.19, z), r: k * 0.042 }, { p: at(f, -0.26 - big, z * 1.03), r: 0.001 }], 5, ivory);
-        const low = i === 12 ? 0.26 : 0.12; tube(B.jaw, [{ p: at(f + 0.022, -0.33, z * 0.93), r: k * 0.038 }, { p: at(f + 0.022, -0.25 + low, z * 0.99), r: 0.001 }], 5, ivory);
+      const wide = (f) => 0.9 - (f - 0.34) * 0.6 + 0.08 * clamp((f - 0.82) * 12);
+      for (let i = 0; i < 13; i++) {
+        const f = 0.34 + i * 0.049, big = 0.05 + 0.06 * Math.abs(Math.sin(i * 1.3)) + (i === 10 || i === 3 ? 0.08 : 0), z = side * wide(f) * 0.93;
+        tube(B.head, [{ p: at(f, -0.19, z), r: k * 0.052 }, { p: at(f, -0.26 - big, z * 1.03), r: 0.001 }], 5, ivory);
+        const low = i === 11 ? 0.22 : 0.04 + 0.05 * Math.abs(Math.sin(i * 2.3)); tube(B.jaw, [{ p: at(f + 0.022, -0.33, z * 0.93), r: k * 0.038 }, { p: at(f + 0.022, -0.25 + low, z * 0.99), r: 0.001 }], 5, ivory);
       }
     }
     if (head === 'reptile') for (let i = 0; i < 9; i++) { const f = 0.5 + i * 0.053, z = side * (0.5 - (f - 0.5) * 0.42), long = 0.16 + 0.07 * Math.sin(i * 2.1); tube(B.head, [{ p: at(f, -0.17, z), r: k * 0.034 }, { p: at(f - 0.008, -0.2 - long, z), r: 0.001 }], 5, ivory); }
@@ -320,6 +322,28 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
     if (plan.swim && plan.swim !== 'fluke') { const u = -plan.length * 0.28; stand(u, topAt(u, -1), back * 0.45 + 0.03, plan.length * 0.12, 0.8, -1); stand(u - 0.02, topAt(u, 1), back * 0.35 + 0.02, plan.length * 0.1, 0.8, 1); }
   }
 
+  /** The armour of a crocodile: keeled plates of bone in cross rows over the back, a shield on the nape, and a double fin of tall plates along the tail that joins into one. */
+  function armour(tall) {
+    const h = plan.length / 2, axis = [[s.spine[3][0], s.spine[3][1]], s.spine[1], [h * 0.8, plan.back], [-h * 0.6, plan.croup], s.dock, ...s.tail], bony = mix(plan.coat, dark, 0.3);
+    const top = (x, z) => { const i = Math.max(0, Math.min(axis.length - 2, axis.findIndex((p) => p[0] < x) - 1)), [a, b] = [axis[i], axis[i + 1]]; let y = mixed(a[1], b[1], clamp((x - a[0]) / (b[0] - a[0] || -1))) + g * 1.1; while (y > 0 && skin.distance(x, y, z) > 0) y -= 0.006; return y; };
+    /** One plate: long and wide at the foot, with a keel that rises toward its rear end. */
+    const plate = (x, z, long, wide, high) => {
+      const first = m.v.length, y = top(x, z), way = (top(x + 0.03, z) - top(x - 0.03, z)) / 0.06, out = z ? (top(x, z + 0.02) - top(x, z - 0.02)) / 0.04 : 0, up = unit([-way, 1, -out]), bone = bind([x, y, z]);
+      const on = (u, v, r) => [x + u * long + up[0] * r, y + u * long * way + v * wide * out + up[1] * r, z + v * wide + up[2] * r], hue = mul(mix(coat.colour([x, y, z], 0), bony, 0.35), 0.92 + 0.16 * Math.abs(Math.sin(x * 57 + z * 91)));
+      const foot = [on(0.5, -0.32, -0.012), on(0.5, 0.32, -0.012), on(0.1, 0.5, -0.012), on(-0.5, 0.42, -0.012), on(-0.5, -0.42, -0.012), on(0.1, -0.5, -0.012)], keel = [on(0.36, 0, high * 0.3), on(-0.36, 0, high)];
+      const face = (a, b, c) => { let n = unit(cross(b.map((e, i) => e - a[i]), c.map((e, i) => e - a[i]))); const mid = [0, 1, 2].map((i) => (a[i] + b[i] + c[i]) / 3), flip = n[0] * (mid[0] - x) + n[1] * (mid[1] - y + 0.05) + n[2] * (mid[2] - z) < 0; if (flip) n = n.map((e) => -e); for (const p of flip ? [a, c, b] : [a, b, c]) m.push(p, n, p[0], p[1], p === keel[1] ? mul(hue, 1.25) : hue, HIDE, bone, 0.95); };
+      face(foot[0], foot[1], keel[0]); face(foot[1], foot[2], keel[0]); face(foot[2], keel[1], keel[0]); face(foot[2], foot[3], keel[1]); face(foot[3], foot[4], keel[1]); face(foot[4], foot[5], keel[1]); face(foot[5], keel[0], keel[1]); face(foot[5], foot[0], keel[0]);
+      place(first);
+    };
+    if (q === 2) return;
+    // Seventeen cross rows of six on a Nile crocodile (Ross and Mayer 1983).
+    const rows = 17, x0 = h * 0.78, x1 = -h * 0.96, gap = (x0 - x1) / rows, half = g * (plan.broad ?? 1) * 0.72;
+    for (let i = 0; i <= rows; i++) { const x = x0 - i * gap, w = half * Math.sin(Math.PI * (0.24 + 0.52 * (i / rows))); for (const c of [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5]) plate(x, (c / 2.5) * w * 0.84, gap * 0.94, w * 0.34, tall * (Math.abs(c) > 2 ? 0.2 : 0.32)); }
+    const nape = mixed(s.spine[1][0], s.spine[2][0], 0.4); for (const [dx, z, big] of [[0.05, 0.05, 1], [0.05, 0.15, 0.8], [-0.06, 0.055, 1], [-0.06, 0.16, 0.7], [0.24, 0.05, 0.55], [0.24, 0.13, 0.5]]) for (const side of [-1, 1]) plate(nape + dx, z * side, 0.12 * big, 0.1 * big, tall * 0.7 * big);
+    const from = x1 - gap, to = s.tail[2][0], many = 30;
+    for (let i = 0; i < many; i++) { const u = i / many, x = mixed(from, to, u), one = u > 0.55, z = 0.085 * (1 - u / 0.6), long = ((from - to) / many) * 0.98, high = tall * (0.35 + 1.15 * Math.sin(Math.PI * Math.min(1, 0.12 + u * 0.95))); for (const side of one ? [0] : [-1, 1]) plate(x, z * side, long, one ? 0.03 : 0.045, high); if (u < 0.5) for (const side of [-1, 1]) plate(x, side * (z + 0.075 * (1 - u)), long, 0.07 * (1 - u), tall * 0.25); }
+  }
+
   /** What stands along the back or on the head: a sail, spines, plates, a mane or a frill. */
   function crest() {
     const kind = plan.crest, tall = plan.crestTall ?? 0.2, line = [], colour = plan.crestColour ?? mix(plan.coat, dark, 0.45);
@@ -327,6 +351,7 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
       const rows = [], n = [16, 8, 5][q]; for (let i = -n; i <= n; i++) { const a = (i / n) * 2.05, row = []; for (let j = 0; j <= 5; j++) { const r = k * 0.5 + tall * (j / 5) * (1 + (j === 5 && i & 1 ? 0.08 : 0)); row.push({ p: [...s.along(0.02 - 0.5 * (r - k * 0.5), Math.cos(a) * r + k * 0.1), Math.sin(a) * r], code: code(B.head), col: mix(plan.coat, colour, j / 5) }); } rows.push(row); }
       sheet(rows, 0.008, coverOf(plan, 0)); return;
     }
+    if (kind === 'scutes' && plan.squat) { armour(tall); return; }
     // The line of the back from the crown of the head to the root of the tail, on the skin.
     const n = [64, 30, 14][q], path = [s.poll, s.spine[2], s.spine[1], ...(plan.swim ? [s.spine[0]] : []), [plan.length * 0.3, plan.back], [0, plan.back], [-plan.length * 0.3, plan.croup], s.dock, ...(plan.tailThick && kind !== 'sail' ? s.tail.slice(0, 2) : [])].map((p) => [p[0], p[1], 0]);
     for (let i = 0; i <= n; i++) { const f = Math.min(path.length - 1.001, (i / n) * (path.length - 1)), j = Math.floor(f), p = bow(path, j, f - j), ahead = bow(path, j, Math.min(1, f - j + 0.05)), d = unit([ahead[0] - p[0], ahead[1] - p[1], 0]); let up = [-d[1], d[0], 0]; if (up[1] < 0) up = up.map((v) => -v); if (Math.abs(d[1]) > 0.9) up = [-1, 0, 0]; let t = skin.distance(p[0] - up[0] * 0.12, p[1] - up[1] * 0.12, 0) < 0 ? -0.12 : 0; while (t < 0.4 && skin.distance(p[0] + up[0] * t, p[1] + up[1] * t, 0) < 0) t += 0.006; line.push({ p: p.map((v, a) => v + up[a] * (t - 0.012)), up, u: i / n }); }
@@ -358,7 +383,7 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
       const own = Math.abs(Math.sin(p[0] * 911 + p[1] * 577 + p[2] * 353) * 4375.85) % 1, e = 0.014, d = (a) => skin.distance(p[0] + (a === 0 ? e : 0), p[1] + (a === 1 ? e : 0), p[2] + (a === 2 ? e : 0)) - skin.distance(p[0] - (a === 0 ? e : 0), p[1] - (a === 1 ? e : 0), p[2] - (a === 2 ? e : 0));
       const out = unit([d(0), d(1), d(2)]), face = clamp((p[0] - (s.poll[0] - 0.16)) * 6), fall = big.fall * clamp(0.35 + (s.poll[1] - p[1]) * 2.2);
       // Hair leaves the skin along its slope, is swept back, and hangs the more the longer it is.
-      const way = unit([out[0] * 0.45 - 0.8 * (1 - 0.45 * face), out[1] * 0.45 - 0.2 - 0.75 * fall, out[2] * 0.55]), across = unit(cross(way, out)), long = length * (0.7 + 0.6 * own) * (0.5 + 0.5 * amount), wide = long * (q ? 0.2 : 0.115) + 0.006, held = bind(p), shade = big.colour(p[0], p[1], Math.abs(p[2])), strip = [];
+      const ring = (big.ring ?? 0) * face, way = unit([out[0] * 0.45 - 0.8 * (1 - 0.45 * face), out[1] * (0.45 + 0.7 * ring) - 0.2 * (1 - ring) - 0.75 * fall * (1 - 0.35 * ring), out[2] * (0.55 + 0.75 * ring)]), across = unit(cross(way, out)), long = length * (0.7 + 0.6 * own) * (0.5 + 0.5 * amount), wide = long * (q ? 0.2 : big.fine ?? 0.115) + 0.004, held = bind(p), shade = big.colour(p[0], p[1], Math.abs(p[2])), strip = [];
       for (let i = 0; i <= rows; i++) {
         const t = i / rows, w = wide * Math.sin(Math.PI * Math.min(1, 0.2 + t * 0.76)) * (1 - 0.45 * t ** 2.2) + 0.0015, lift = long * big.puff * Math.sin(Math.PI * Math.min(1, t * 0.8));
         const mid = p.map((v, a) => v - out[a] * 0.01 + way[a] * long * t + out[a] * lift - (a === 1 ? long * 0.45 * big.fall * t * t : 0) + across[a] * long * 0.1 * Math.sin(t * 3.2 + own * 6.28)), col = mul(shade, (0.55 + 0.5 * Math.sqrt(t)) * (0.82 + 0.36 * own));
@@ -400,11 +425,11 @@ export function trimmer(m, plan, s, coat, skin, held, q) {
 /** The eyes, each moved out until it sits in the skin of the head. */
 export function eyesOnSkin(plan, s, skin) {
   // Hunters look ahead with both eyes, so theirs sit in the front of the face. The others see to the side.
-  const k = plan.skull, head = headOf(plan), ahead = head === 'feline' ? 0.8 : head === 'canine' || head === 'mask' ? 0.45 : 0, step = k * 0.02;
+  const k = plan.skull, head = headOf(plan), ahead = head === 'feline' ? 0.95 : head === 'canine' ? 0.88 : head === 'mask' ? 0.45 : 0, step = k * 0.02;
   return eyesOf(plan, s).map((e) => {
     if (e.stalk > 0) return e;
-    const p = [...e.at], way = e.middle ? [0, 1, 0] : [ahead * Math.cos(s.nod), ahead * Math.sin(s.nod), Math.sqrt(1 - ahead * ahead)], deep = e.size * (e.middle ? 0.6 : 0.72);
-    if (!e.middle) { p[2] = ahead ? k * 0.26 : 0; for (const i of [0, 1]) p[i] -= way[i] * k * 0.5; }
+    const p = [...e.at], raised = head === 'crocodile', way = raised && !e.middle ? [0.12, 0.42, 0.9] : e.middle ? [0, 1, 0] : [ahead * Math.cos(s.nod), ahead * Math.sin(s.nod), Math.sqrt(1 - ahead * ahead)], deep = e.size * (e.middle ? 0.6 : raised ? 0.3 : 0.72);
+    if (!e.middle) { p[2] = raised ? k * 0.3 : ahead ? k * (head === 'mask' ? 0.26 : head === 'feline' ? 0.36 : 0.3) : 0; for (const i of [0, 1]) p[i] -= way[i] * k * 0.5; }
     for (let n = 0; n < 70 && skin.distance(...p) < -deep; n++) for (const i of [0, 1, 2]) p[i] += way[i] * step;
     return { ...e, at: p };
   });
