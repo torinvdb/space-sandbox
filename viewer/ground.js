@@ -1,5 +1,5 @@
 import { CRAG_LODS, cragCells, gridIndex, pickCrags } from './crag.js';
-import { hidePanels, keepDetail, nextFrame, offerPictures, renderScale, rest, textureToCanvas } from './embed.js';
+import { hidePanels, keepDetail, nextFrame, offerPictures, offerStream, renderScale, rest, textureToCanvas, textureToRgba } from './embed.js';
 import { groundPath } from './sim/flight.js';
 import { beetlePose, MAX_BEETLES, POSE_FLOATS, SCALE } from './beetle.js';
 // The ground-level view. Plain WebGPU, no libraries.
@@ -1529,6 +1529,23 @@ function frame(now) {
 
 // Set the clock for the next frame (used to record clips). Returns the frames drawn so far.
 window.__seek = (t) => { state.time = t; return window.__frames || 0; };
+// Declarative Director hook for smooth ground/underwater camera, time-of-day, and weather choreography.
+window.__direct = (d = {}) => {
+  const setEl = (id, v) => { const e = $(id); if (e) e.value = String(v); };
+  if (d.x !== undefined) state.x = d.x;
+  if (d.z !== undefined) state.z = d.z;
+  if (d.h !== undefined) state.above = d.h;
+  if (d.yaw !== undefined) state.yaw = (d.yaw * Math.PI) / 180;
+  if (d.pitch !== undefined) state.pitch = (d.pitch * Math.PI) / 180;
+  if (d.t !== undefined) state.time = d.t;
+  if (d.hour !== undefined) setEl('hour', d.hour);
+  if (d.clouds !== undefined) setEl('clouds', d.clouds);
+  if (d.rain !== undefined) setEl('rain', d.rain);
+  if (d.wind !== undefined) setEl('wind', d.wind);
+  if (d.fov !== undefined) { state.fov = d.fov; setEl('lens', d.fov); }
+  if (d.exposure !== undefined) setEl('exposure', d.exposure);
+  return window.__frames || 0;
+};
 // A picture of the last frame offscreen, and of the next one on screen.
 window.__view.picture = offerPictures(async () => {
   await device.queue.onSubmittedWorkDone();
@@ -1538,5 +1555,14 @@ window.__view.picture = offerPictures(async () => {
   const picture = await textureToCanvas(device, texture);
   texture.destroy();
   return picture;
+});
+offerStream(async () => {
+  await device.queue.onSubmittedWorkDone();
+  if (colourTex) return textureToRgba(device, colourTex);
+  const texture = device.createTexture({ size: [canvas.width, canvas.height], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+  await new Promise((done) => { state.copy = { texture, done }; });
+  const res = await textureToRgba(device, texture);
+  texture.destroy();
+  return res;
 });
 requestAnimationFrame(frame);

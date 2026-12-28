@@ -19,12 +19,28 @@ function inside(root: string, path: string): string | null {
   return full === root || full.startsWith(root + sep) ? full : null;
 }
 
-export function startViewer(outRoot: string, port: number, host = '127.0.0.1'): Promise<{ server: Server; port: number }> {
+export function startViewer(
+  outRoot: string,
+  port: number,
+  host = '127.0.0.1',
+  onFrame?: (buf: Uint8Array) => void,
+): Promise<{ server: Server; port: number }> {
   const viewerRoot = resolve(fileURLToPath(new URL('../viewer', import.meta.url)));
   const dataRoot = resolve(outRoot);
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     let path = decodeURIComponent(url.pathname);
+    if (onFrame && req.method === 'POST' && path === '/__frame') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        onFrame(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+        res.writeHead(200);
+        res.end('ok');
+      });
+      return;
+    }
     if (await handleStudio(req, res, path, dataRoot)) return;
     if (path === '/api/planets') {
       // Single planets are out/<id>. Worlds of a star system are out/<system>/worlds/<body>.

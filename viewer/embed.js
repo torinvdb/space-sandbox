@@ -40,20 +40,42 @@ export function nextFrame(frame) {
   if (resting) waiting = frame; else requestAnimationFrame(frame);
 }
 
+let readCache = null;
+/** Reads an rgba8 texture back into a tightly packed Uint8Array, reusing the staging buffer across frames. */
+export async function textureToRgba(device, texture) {
+  const { width, height } = texture, rowBytes = Math.ceil((width * 4) / 256) * 256, bytes = rowBytes * height;
+  if (!readCache || readCache.device !== device || readCache.bytes !== bytes) {
+    readCache?.buffer.destroy();
+    readCache = { device, bytes, buffer: device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), out: new Uint8Array(width * height * 4) };
+  }
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture }, { buffer: readCache.buffer, bytesPerRow: rowBytes }, [width, height]);
+  device.queue.submit([encoder.finish()]);
+  await readCache.buffer.mapAsync(GPUMapMode.READ);
+  const raw = new Uint8Array(readCache.buffer.getMappedRange()), out = readCache.out;
+  if (rowBytes === width * 4) out.set(raw);
+  else for (let y = 0; y < height; y++) out.set(raw.subarray(y * rowBytes, y * rowBytes + width * 4), y * width * 4);
+  readCache.buffer.unmap();
+  return { data: out, width, height };
+}
+
 /** Reads an rgba8 texture back into a canvas. The canvas on screen cannot be read reliably. */
 export async function textureToCanvas(device, texture) {
-  const { width, height } = texture, rowBytes = Math.ceil((width * 4) / 256) * 256;
-  const buffer = device.createBuffer({ size: rowBytes * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const encoder = device.createCommandEncoder();
-  encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: rowBytes }, [width, height]);
-  device.queue.submit([encoder.finish()]);
-  await buffer.mapAsync(GPUMapMode.READ);
-  const raw = new Uint8Array(buffer.getMappedRange()), image = new ImageData(width, height);
-  for (let y = 0; y < height; y++) image.data.set(raw.subarray(y * rowBytes, y * rowBytes + width * 4), y * width * 4);
-  buffer.destroy();
+  const { data, width, height } = await textureToRgba(device, texture);
+  const image = new ImageData(new Uint8ClampedArray(data.buffer.slice(0)), width, height);
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
   canvas.getContext('2d').putImageData(image, 0, 0);
   return canvas;
+}
+
+/** Exposes zero-PNG binary RGBA frame streaming to a local HTTP collector (for direct FFmpeg NVENC encoding). */
+export function offerStream(readRgba) {
+  window.__streamFrame = async (url) => {
+    const { data, width, height } = await readRgba();
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-width': String(width), 'x-height': String(height) }, body: data });
+    if (!res.ok) throw new Error(`Frame stream failed: ${res.status}`);
+    return { width, height };
+  };
 }
 
 /** Offers one way to draw the current view into a canvas as a data URL and as a file. */

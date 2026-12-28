@@ -14,6 +14,7 @@ import { hash3, seedFromString } from './core/hash.ts';
 import { LANDFORMS, volcanoOf } from './core/landforms.ts';
 import { bakeRegion, type Coast } from './core/region.ts';
 import { CREATURE_FORMAT, ROLES, checkRole, creatureFile, removeCreature, roleOf, worldOf, writeCreature } from './creature.ts';
+import { launchWebGpuBrowser, runDirector } from './director.ts';
 import { runDoctor } from './doctor.ts';
 import { DEFAULTS, validateRecipe, type Recipe } from './recipe.ts';
 import { ANIMALS, TRAITS, animal, evolve, express, fitness, randomCreature, readGenome, type Genome } from '../viewer/sim/genome.js';
@@ -554,8 +555,8 @@ async function shot(planetArg: string | undefined, args: string[]) {
       if (value !== undefined) query.set(name, value);
     }
   }
-  // Headless Chromium has no GPU here, so WebGPU runs on the SwiftShader software renderer.
-  const browser = await playwright.chromium.launch({ args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=swiftshader', '--use-webgpu-adapter=swiftshader', '--ignore-gpu-blocklist'] });
+  // Use hardware GPU WebGPU when available (100-1000x faster than CPU), with --cpu fallback to SwiftShader.
+  const { browser } = await launchWebGpuBrowser(playwright, args.includes('--cpu'));
   try {
     const tab = await browser.newPage({ viewport: { width: w, height: h } });
     tab.on('console', (m: any) => { if (m.type() === 'error') process.stderr.write(m.text() + '\n'); });
@@ -710,6 +711,21 @@ switch (command) {
   case 'shot':
     print(await shot(target, rest));
     break;
+  case 'film': {
+    if (!target || target.startsWith('--')) fail('film needs a storyboard JSON file.', 'space-sandbox film trailers/powers-of-ten.json');
+    if (!existsSync(target)) fail(`Storyboard file not found: ${target}`, 'Pass a JSON storyboard file.');
+    const res = await runDirector(target, {
+      preview: rest.includes('--preview'),
+      cpu: rest.includes('--cpu'),
+      out: option(rest, '--out'),
+      width: rest.includes('--width') ? numberOption(rest, '--width', 1920, 320, 3840, true) : undefined,
+      height: rest.includes('--height') ? numberOption(rest, '--height', 1080, 180, 2160, true) : undefined,
+      fps: rest.includes('--fps') ? numberOption(rest, '--fps', 60, 12, 120, true) : undefined,
+      dataDir: option(rest, '--data'),
+    });
+    print(res);
+    break;
+  }
   case '--version':
   case 'version':
     console.log(VERSION);

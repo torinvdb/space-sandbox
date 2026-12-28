@@ -1,6 +1,7 @@
 // The creature lab: change any part of a creature, draw a random one, breed it, let it evolve to fit
 // a world, watch it move, and put it on a planet. Creatures are the plain files of sim/genome.js.
 import { CREATURE_WGSL } from './creature-shaders.js';
+import { offerStream, textureToRgba } from './embed.js';
 import { VERTEX_FLOATS } from './flora.js';
 import { exportGlb } from './gltf.js';
 import { uploadMesh } from './mesh.js';
@@ -188,16 +189,50 @@ if (!offscreen) {
 const start = params.get('genome') ? JSON.parse(params.get('genome')) : params.has('random') ? randomCreature(params.get('random'), { wild: num('wild', 0.6) }) : animal(params.get('like') ?? 'lion');
 await show(start).catch((e) => fail(e.message));
 if (offscreen) {
-  /** Draws one picture t seconds into the movement and returns its size and bytes. */
+  let simAt = -1, simAct = null, simBody = null, capTex = null;
+  const renderCreatureRgba = async (w, h, t) => {
+    const b = state.body;
+    // Step incrementally O(1) when advancing sequentially through a clip, instead of re-simulating from t=0 each frame.
+    if (simBody !== b || simAct !== state.act || t < simAt - 1e-6 || simAt < 0) {
+      Object.assign(b.a, { x: 0, walk: 0, speed: 0, flap: 0, breath: 0, feet: null });
+      move(b, state.act, 10, 0); Object.assign(b.a, { x: 0, walk: 0, flap: 0 }); b.a.feet = null; move(b, state.act, 0, 0);
+      for (let left = t; left > 1e-6; left -= 1 / 60) move(b, state.act, Math.min(left, 1 / 60), t - left);
+    } else if (t > simAt + 1e-6) {
+      let cur = simAt;
+      while (t - cur > 1e-6) { const step = Math.min(t - cur, 1 / 60); move(b, state.act, step, cur); cur += step; }
+    }
+    simBody = b; simAct = state.act; simAt = t;
+    if (!capTex || capTex.width !== w || capTex.height !== h) {
+      capTex?.destroy();
+      capTex = device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    }
+    const cam = cameraOf(b, state.act);
+    cam.aim = [cam.aim[0] + num('ax', 0), cam.aim[1] + num('ay', 0), 0];
+    draw(capTex.createView(), w, h, { ...b, gait: b.gait, camera: cam }, { bones: state.bones });
+    return textureToRgba(device, capTex);
+  };
+  /** Draws one picture t seconds into the movement and returns base64 PNG. */
   window.__picture = async (w, h, t) => {
-    const b = state.body; Object.assign(b.a, { x: 0, walk: 0, speed: 0, flap: 0, breath: 0, feet: null }); move(b, state.act, 10, 0); Object.assign(b.a, { x: 0, walk: 0, flap: 0 }); b.a.feet = null; move(b, state.act, 0, 0); for (let left = t; left > 1e-6; left -= 1 / 60) move(b, state.act, Math.min(left, 1 / 60), t - left);
-    const tex = device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }), row = Math.ceil((w * 4) / 256) * 256, read = device.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const cam = cameraOf(b, state.act); cam.aim = [cam.aim[0] + num('ax', 0), cam.aim[1] + num('ay', 0), 0]; draw(tex.createView(), w, h, { ...b, gait: b.gait, camera: cam }, { bones: state.bones }); const enc = device.createCommandEncoder(); enc.copyTextureToBuffer({ texture: tex }, { buffer: read, bytesPerRow: row }, [w, h]); device.queue.submit([enc.finish()]); await read.mapAsync(GPUMapMode.READ);
-    const all = new Uint8Array(read.getMappedRange()), out = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) out.set(all.subarray(y * row, y * row + w * 4), y * w * 4); read.unmap(); tex.destroy(); read.destroy();
-    const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0); const bytes = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer()); let text = ''; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text);
+    const { data } = await renderCreatureRgba(w, h, t);
+    const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data.buffer.slice(0)), w, h), 0, 0);
+    const bytes = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+    let text = ''; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text);
   };
   let at = num('t', 0.4); window.__frames = 9; window.__seek = (t) => { at = t; window.__frames += 2; return window.__frames - 2; };
-  window.__capture = async () => `data:image/png;base64,${await window.__picture(innerWidth, innerHeight, at)}`; window.__ready = true;
+  window.__direct = async (d = {}) => {
+    if (d.like && d.like !== state.genome?.name) { await show(animal(d.like)); simAt = -1; }
+    if (d.act !== undefined) state.act = d.act;
+    if (d.yaw !== undefined) state.orbit.yaw = d.yaw;
+    if (d.pitch !== undefined) state.orbit.pitch = d.pitch;
+    if (d.far !== undefined) state.orbit.far = d.far;
+    if (d.ax !== undefined || d.ay !== undefined) state.aimOff = [d.ax ?? state.aimOff[0], d.ay ?? state.aimOff[1]];
+    if (d.bones !== undefined) state.bones = Boolean(d.bones);
+    if (d.t !== undefined) at = d.t;
+    window.__frames += 2; return window.__frames - 2;
+  };
+  window.__capture = async () => `data:image/png;base64,${await window.__picture(innerWidth, innerHeight, at)}`;
+  offerStream(async () => renderCreatureRgba(innerWidth, innerHeight, at));
+  window.__ready = true;
 } else {
   litter(); let last = performance.now();
   const frame = (now) => {

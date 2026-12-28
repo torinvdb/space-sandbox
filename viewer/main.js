@@ -1,4 +1,4 @@
-import { embedded, hidePanels, keepDetail, nextFrame, offerPictures, renderScale, rest, tell, textureToCanvas } from './embed.js';
+import { embedded, hidePanels, keepDetail, nextFrame, offerPictures, offerStream, renderScale, rest, tell, textureToCanvas, textureToRgba } from './embed.js';
 import { cellOfDirection } from './cubesphere.js';
 import { direction, ease, landingHour, localHour, planetPath, sunLonFor, wrap } from './sim/flight.js';
 import { surfaceInfo } from './materials.js';
@@ -404,19 +404,35 @@ function frame(now) {
   window.__frames = (window.__frames || 0) + 1;
 }
 
-// Draws the current view into a texture of its own, for pictures.
-window.__view.picture = offerPictures(async () => {
-  const target = device.createTexture({ size: [canvas.width, canvas.height], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-  const shotPipeline = device.createRenderPipeline({
-    layout: 'auto', vertex: { module, entryPoint: 'vs' },
-    fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
-  });
+// Declarative Director hook for smooth orbital camera, sun angle, and cloud choreography.
+window.__direct = (d = {}) => {
+  if (d.lon !== undefined) state.lon = d.lon;
+  if (d.lat !== undefined) state.lat = d.lat;
+  if (d.dist !== undefined) state.dist = d.dist;
+  if (d.t !== undefined) state.time = d.t;
+  if (d.sun !== undefined) $('sun').value = String(d.sun);
+  if (d.season !== undefined) $('season').value = String(d.season);
+  if (d.clouds !== undefined) $('clouds').value = String(d.clouds);
+  if (d.aurora !== undefined) $('aurora').value = String(d.aurora);
+  if (d.exposure !== undefined) $('exposure').value = String(d.exposure);
+  return window.__frames || 0;
+};
+window.__seek = (t) => { state.time = t; return window.__frames || 0; };
+
+let shotTex = null, shotPipe = null;
+function renderToShotTex() {
+  if (!shotPipe) shotPipe = device.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] } });
+  if (!shotTex || shotTex.width !== canvas.width || shotTex.height !== canvas.height) {
+    shotTex?.destroy();
+    shotTex = device.createTexture({ size: [canvas.width, canvas.height], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+  }
   const encoder = device.createCommandEncoder();
-  const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(), loadOp: 'clear', storeOp: 'store' }] });
-  pass.setPipeline(shotPipeline); pass.setBindGroup(0, bindFor(shotPipeline)); pass.draw(3); pass.end();
+  const pass = encoder.beginRenderPass({ colorAttachments: [{ view: shotTex.createView(), loadOp: 'clear', storeOp: 'store' }] });
+  pass.setPipeline(shotPipe); pass.setBindGroup(0, bindFor(shotPipe)); pass.draw(3); pass.end();
   device.queue.submit([encoder.finish()]);
-  const picture = await textureToCanvas(device, target);
-  target.destroy();
-  return picture;
-});
+  return shotTex;
+}
+// Draws the current view into a texture of its own, for pictures and direct RGBA streaming.
+window.__view.picture = offerPictures(async () => textureToCanvas(device, renderToShotTex()));
+offerStream(async () => textureToRgba(device, renderToShotTex()));
 requestAnimationFrame(frame);

@@ -2,7 +2,7 @@
 // Bodies move on Kepler orbits or under full N-body gravity (sim/orbit.js).
 // Rocky worlds use the same baked colour maps as the planet view.
 import { loadPlanet } from './data.js';
-import { embedded, hidePanels, keepDetail, nextFrame, offerPictures, renderScale, rest, tell, textureToCanvas } from './embed.js';
+import { embedded, hidePanels, keepDetail, nextFrame, offerPictures, offerStream, renderScale, rest, tell, textureToCanvas, textureToRgba } from './embed.js';
 import { starColour } from './sim/starlight.js';
 import { AU_KM, G, Sim, SUN_EARTH_MASSES, centreMass, keplerState, period } from './sim/orbit.js';
 import { cometFacts, createDeepSpace } from './deepspace.js';
@@ -752,17 +752,32 @@ function render(targetView, tone, toneGroup, draws, lines) {
 
 // Sets the date in days, for recording a clip frame by frame. Returns the count of frames drawn so far.
 window.__seek = (days) => { jumpTo(days / DAYS_PER_YEAR); return window.__frames; };
+// Declarative Director hook for smooth automated camera and simulation choreography.
+window.__direct = (d = {}) => {
+  if (d.yaw !== undefined) state.yaw = d.yaw;
+  if (d.pitch !== undefined) state.pitch = d.pitch;
+  if (d.dist !== undefined) state.dist = d.dist;
+  if (d.focus !== undefined && d.focus !== state.focus) { state.focus = d.focus; state.blend = 1; }
+  if (d.exposure !== undefined) $('exposure').value = String(d.exposure);
+  if (d.boost !== undefined) $('boost').value = String(d.boost);
+  if (d.t !== undefined) jumpTo(d.t / DAYS_PER_YEAR);
+  return window.__frames || 0;
+};
 
-// Draws the current view into a texture of its own, for pictures.
-window.__view.picture = offerPictures(async () => {
-  const target = device.createTexture({ size: [canvas.width, canvas.height], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-  const tone = tonePipelineFor('rgba8unorm');
-  const group = device.createBindGroup({ layout: tone.getBindGroupLayout(0), entries: [{ binding: 0, resource: hdrView }, { binding: 1, resource: { buffer: toneBuffer } }] });
-  render(target.createView(), tone, group, state.pending.draws, state.pending.lines);
-  const picture = await textureToCanvas(device, target);
-  target.destroy();
-  return picture;
-});
+let capTarget = null, capTone = null;
+function captureIntoTarget() {
+  if (!capTone) capTone = tonePipelineFor('rgba8unorm');
+  if (!capTarget || capTarget.width !== canvas.width || capTarget.height !== canvas.height) {
+    capTarget?.destroy();
+    capTarget = device.createTexture({ size: [canvas.width, canvas.height], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+  }
+  const group = device.createBindGroup({ layout: capTone.getBindGroupLayout(0), entries: [{ binding: 0, resource: hdrView }, { binding: 1, resource: { buffer: toneBuffer } }] });
+  render(capTarget.createView(), capTone, group, state.pending.draws, state.pending.lines);
+  return capTarget;
+}
+// Draws the current view into a texture of its own, for pictures and direct RGBA streaming.
+window.__view.picture = offerPictures(async () => textureToCanvas(device, captureIntoTarget()));
+offerStream(async () => textureToRgba(device, captureIntoTarget()));
 
 await chooseSystem(first);
 requestAnimationFrame(frame);

@@ -1,5 +1,6 @@
 // One continuous view from the neighbourhood of a star, out of its galaxy, to the pattern the galaxies make.
 import { DISC_WGSL, MAP_WGSL, POST_WGSL, SPRITE_WGSL } from './cosmos-shaders.js';
+import { offerStream, textureToRgba } from './embed.js';
 import { layClusters, layGalaxies, layStars, SUN_RADIUS } from './sim/universe.js';
 
 const $ = (id) => document.getElementById(id), params = new URLSearchParams(location.search), num = (k, d) => (params.has(k) ? Number(params.get(k)) : d);
@@ -64,11 +65,26 @@ function draw(w, h) {
   $('zoom').value = Math.log10(ly);
 }
 
+window.__direct = (d = {}) => {
+  if (d.d !== undefined) zoomTo(d.d);
+  if (d.yaw !== undefined) state.yaw = d.yaw;
+  if (d.pitch !== undefined) state.pitch = d.pitch;
+  if (d.fov !== undefined) state.fov = d.fov;
+  if (d.exposure !== undefined) state.exposure = d.exposure;
+  if (d.t !== undefined) state.time = d.t;
+  return window.__frames || 0;
+};
+offerStream(async () => {
+  await device.queue.onSubmittedWorkDone();
+  return textureToRgba(device, T.out);
+});
 window.__capture = async () => {
-  const w = T.w, h = T.h, row = Math.ceil((w * 4) / 256) * 256, b = device.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), enc = device.createCommandEncoder();
-  enc.copyTextureToBuffer({ texture: T.out }, { buffer: b, bytesPerRow: row }, [w, h]); device.queue.submit([enc.finish()]); await b.mapAsync(GPUMapMode.READ);
-  const from = new Uint8Array(b.getMappedRange()), img = new ImageData(w, h); for (let y = 0; y < h; y++) img.data.set(from.subarray(y * row, y * row + w * 4), y * w * 4);
-  b.destroy(); const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(img, 0, 0); const blob = await c.convertToBlob(); return new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); });
+  await device.queue.onSubmittedWorkDone();
+  const { data, width: w, height: h } = await textureToRgba(device, T.out);
+  const img = new ImageData(new Uint8ClampedArray(data.buffer.slice(0)), w, h);
+  const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(img, 0, 0);
+  const blob = await c.convertToBlob();
+  return new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); });
 };
 
 let drag = null;
