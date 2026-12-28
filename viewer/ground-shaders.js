@@ -204,13 +204,24 @@ fn sunUnder() -> vec3f {
 // Sunlight focused by the waves onto something depth metres down. The pattern is the
 // one on the surface where that light came in, so it slides with the waves. It is
 // sharpest a few metres down and blurs out below about 20 m.
-fn causticAt(world: vec3f, depth: f32) -> f32 {
+// Chromatic-dispersed sunlight caustics under shallow water: subtle prism dispersion across RGB channels.
+fn causticRGB(world: vec3f, depth: f32) -> vec3f {
   let r = sunUnder();
   let at = world.xz + r.xz / max(r.y, 0.3) * depth - u.travel.xy;
   let rough = clamp(u.swell.x * 0.6 + u.weather.z * 0.5, 0.3, 1.5);
-  let c = caustic(at * (0.7 + 0.25 * rough), u.eye.w * (0.9 + 0.5 * rough));
-  let blur = smoothstep(3.0, 22.0, depth);
-  return mix(c * 2.2, 0.25, blur) * smoothstep(0.05, 0.6, depth) * exp(-depth * 0.04);
+  let scale = 0.72 + 0.24 * rough;
+  let t = u.eye.w * (0.9 + 0.48 * rough);
+  let disp = 0.045 * clamp(depth / 4.0, 0.15, 1.0);
+  let cr = caustic((at + vec2f(disp, -disp * 0.6)) * scale, t);
+  let cg = caustic(at * scale, t);
+  let cb = caustic((at - vec2f(disp, -disp * 0.6)) * scale, t);
+  let blur = smoothstep(3.5, 22.0, depth);
+  let raw = mix(vec3f(cr, cg, cb) * 2.4, vec3f(0.25), blur);
+  return raw * smoothstep(0.05, 0.55, depth) * exp(-depth * 0.038);
+}
+fn causticAt(world: vec3f, depth: f32) -> f32 {
+  let c = causticRGB(world, depth);
+  return (c.r + c.g + c.b) / 3.0;
 }
 // Light lost per metre of clear sea water: red goes first, blue last.
 const SEA_K = vec3f(0.14, 0.045, 0.03);
@@ -583,12 +594,13 @@ fn waterSurface(xz: vec2f) -> f32 {
   else { h = h11 + (1.0 - w.x) * (h01 - h11) + (1.0 - w.y) * (h10 - h11); }
   return select(h, -10000.0, h < -900.0);
 }
-// Light from the sky once the crowns overhead have had their share: dimmer, and green from the leaves it came through.
+// Light from the sky once the crowns overhead have had their share: warm dappled green foliage bounce prevents muddy shadows under closed canopies.
 // climb: how far above the ground.
 fn underCrowns(sky: vec3f, xz: vec2f, climb: f32) -> vec3f {
-  let closed = clamp((1.0 - textureSampleLevel(miscTex, smp, mapUv(vec3f(xz.x, 0.0, xz.y)), 0.0).a) * 1.7, 0.0, 1.0) * (1.0 - smoothstep(3.0, 11.0, climb)) * (1.0 - 0.35 * u.eyes.w);
-  let green = mix(vec3f(0.68, 0.8, 0.46), vec3f(0.85, 0.7, 0.45), clamp(u.eyes.w, 0.0, 1.0));
-  return mix(sky, dot(sky, vec3f(0.3, 0.45, 0.25)) * green * 1.15 + u.sunCol.rgb * max(u.sun.y, 0.0) * green * 0.035, closed * 0.85);
+  let closed = clamp((1.0 - textureSampleLevel(miscTex, smp, mapUv(vec3f(xz.x, 0.0, xz.y)), 0.0).a) * 1.6, 0.0, 1.0) * (1.0 - smoothstep(3.0, 12.0, climb)) * (1.0 - 0.35 * u.eyes.w);
+  let green = mix(vec3f(0.74, 0.88, 0.48), vec3f(0.92, 0.72, 0.42), clamp(u.eyes.w, 0.0, 1.0));
+  let dapple = 0.88 + 0.24 * vnoise(xz * 0.45);
+  return mix(sky, (dot(sky, vec3f(0.3, 0.45, 0.25)) * green * 1.32 + u.sunCol.rgb * max(u.sun.y, 0.0) * green * 0.065) * dapple, closed * 0.8);
 }
 // Standing grass seen from afar.
 fn sward(moist: f32, clumps: f32) -> vec3f {
@@ -950,14 +962,12 @@ fn beastAt(in: PIn) -> Beast {
   let a = (base + u32(first)) * 3u; let b = (base + u32(second)) * 3u;
   // A third bone and its share are packed with the shade (packShade in sim/gait.js).
   let packed = thirdOf(in.misc.z); let c = (base + u32(packed.x)) * 3u; let w = packed.y;
-  let r0 = mix(mix(bones[a], bones[b], share), bones[c], w); let r1 = mix(mix(bones[a + 1u], bones[b + 1u], share), bones[c + 1u], w); let r2 = mix(mix(bones[a + 2u], bones[b + 2u], share), bones[c + 2u], w);
-  // Fur is drawn as layers, each a little further out along the hairs, which lie back and down (Lengyel and others 2001).
+  // Fur is drawn as soft alpha-blended layers along the coat lie (Lengyel and others 2001),
+  // deformed by Dual-Quaternion Skinning (Kavan and others 2008) to prevent joint pinching.
   let k = shellOf(in.turn.w); let long = furLength(in.misc.x);
-  let p = vec4f(in.pos + (in.nrm * k + furLie(in.uv.y) * k * k * 0.9) * long, 1.0);
-  var o: Beast;
-  o.p = vec3f(dot(r0, p), dot(r1, p), dot(r2, p));
-  o.n = normalize(vec3f(dot(r0.xyz, in.nrm), dot(r1.xyz, in.nrm), dot(r2.xyz, in.nrm)));
-  return o;
+  let offset = (in.nrm * k + furLie(in.uv.y) * k * k * 0.85) * long;
+  let sk = dqSkin(in.pos + offset, in.nrm, bones[a], bones[a + 1u], bones[a + 2u], bones[b], bones[b + 1u], bones[b + 2u], bones[c], bones[c + 1u], bones[c + 2u], share, w);
+  return Beast(sk.p, sk.n);
 }
 
 // Where plants are pushed aside (sim/bend.js): the window's centre square, then a shift for each square.
@@ -1580,16 +1590,23 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
   let wetBank = smoothstep(0.5 + reachUp, reachUp * 0.6, select(-under, in.world.y, onShore)) * select(step(-900.0, level), 1.0, onShore);
   let rainWet = u.air.w * (1.0 - b.z);
   let wet = max(max(wetBank, rainWet), gloss);
+  // Subtle sedimentary geological strata bands & fracture depth on exposed cliff walls.
+  if (wall > 0.12) {
+    let strataY = in.world.y * 0.42 + 1.4 * fbm(p * 0.035, 3) + 0.35 * sin(p.x * 0.04 - p.y * 0.03);
+    let band = 0.5 + 0.5 * sin(strataY * 3.8 + 1.5 * sin(strataY * 1.3));
+    let ledge = smoothstep(0.08, 0.22, abs(fract(strataY * 0.65) - 0.5));
+    albedo *= mix(1.0, (0.78 + 0.36 * band) * (0.86 + 0.14 * ledge), wall * 0.72);
+  }
   albedo *= mix(1.0, 0.55, wet);
   if ((u.sea.z == 3.0 || u.sea.z == 4.0) && level > -900.0 && under > 0.8) {
     let kelp = u.sea.z == 4.0;
-    // Reef rock: old coral under a skin of turf and pink crust, broken pieces round its foot, and white coral sand in the channels.
+    // Reef rock: old coral under a skin of coralline pink crust and turf, with bright white carbonate coral sand in the channels.
     let live = smoothstep(0.1, 0.8, reefProud(p) + select(0.0, 3.4 * (fbm(p * 0.09, 4) - 0.42) + 0.3, kelp) + 1.4 * smoothstep(0.86, 0.72, slope.y) + 0.5 * (vnoise(p * 0.17) - 0.5) + 0.5 * (n2 - 0.5)) * smoothstep(0.8, 1.6, under);
     let q3 = select(p, select(in.world.xy, in.world.zy, abs(slope.x) > abs(slope.z)), slope.y < 0.72);
-    let white = select(vec3f(0.62, 0.57, 0.46), vec3f(0.36, 0.33, 0.27), kelp) * (0.86 + 0.22 * fbm(p * 1.9, 3)) * mix(1.0, 0.8, smoothstep(0.55, 0.75, fbm(p * 0.3 + 3.0, 3)));
+    let white = select(vec3f(0.76, 0.72, 0.60), vec3f(0.36, 0.33, 0.27), kelp) * (0.88 + 0.2 * fbm(p * 1.9, 3)) * mix(1.0, 0.84, smoothstep(0.55, 0.75, fbm(p * 0.3 + 3.0, 3)));
     let lumps = cellAt(q3 * 2.3 + 2.4 * vec2f(fbm(q3 * 1.4, 2), fbm(q3 * 1.4 + 9.0, 2))); let bits = cellAt(q3 * 6.3);
-    let turf = mix(vec3f(0.13, 0.12, 0.06), vec3f(0.24, 0.19, 0.11), fbm(q3 * 2.7, 3)); let crust = vec3f(0.34, 0.17, 0.2);
-    var skin = mix(turf, crust, smoothstep(0.52, 0.66, fbm(q3 * 1.3 + 21.0, 3))); skin = mix(skin, coralHue(lumps.id) * 0.7, select(1.0, 0.0, kelp) * smoothstep(0.72, 0.8, fract(lumps.id * 5.7)) * smoothstep(0.5, 0.25, lumps.d + 0.3 * (n2 - 0.5)) * 0.8);
+    let turf = mix(vec3f(0.16, 0.14, 0.09), vec3f(0.28, 0.22, 0.14), fbm(q3 * 2.7, 3)); let crust = vec3f(0.48, 0.21, 0.28);
+    var skin = mix(turf, crust, smoothstep(0.46, 0.64, fbm(q3 * 1.3 + 21.0, 3))); skin = mix(skin, coralHue(lumps.id) * 0.82, select(1.0, 0.0, kelp) * smoothstep(0.66, 0.78, fract(lumps.id * 5.7)) * smoothstep(0.5, 0.24, lumps.d + 0.3 * (n2 - 0.5)) * 0.85);
     skin *= mix(0.5, 1.0, smoothstep(0.0, 0.3, lumps.edge + 0.25 * vnoise(q3 * 5.0))) * (0.72 + 0.4 * smoothstep(0.0, 0.25, bits.edge)) * (0.7 + 0.6 * fbm(q3 * 9.0, 3));
     let rubble = smoothstep(0.02, 0.3, live) * (1.0 - smoothstep(0.35, 0.8, live)) * smoothstep(0.1, 0.25, bits.edge) * step(0.45, fract(bits.id * 3.3));
     albedo = mix(mix(white, vec3f(0.4, 0.35, 0.27) * (0.7 + 0.5 * bits.id), rubble * 0.8), skin, smoothstep(0.3, 0.7, live));
@@ -1614,7 +1631,7 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
   // from the rest of the sky comes from all round and goes a little further.
   var sunKeep = vec3f(1.0); var skyKeep = vec3f(1.0);
   var sunDir = u.sun.xyz;
-  var causticGain = 0.0;
+  var causticGain = vec3f(0.0);
   if (under > 0.0 && level > -900.0) {
     // Seen from above, the colour lost on the way back up to the eye is folded in here too.
     let k = select(select(vec3f(0.9, 0.3, 0.22), COAST_K, u.shore.w > 0.0 && abs(level) < 0.05), SEA_K, u.sea.y > 0.5);
@@ -1622,7 +1639,7 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
     sunDir = down;
     sunKeep = exp(-k * under / max(down.y, 0.3));
     skyKeep = exp(-k * under * 1.2);
-    causticGain = causticAt(in.world, under) * 1.6;
+    causticGain = causticRGB(in.world, under) * 1.75;
     albedo *= wayUp(in.world, under, k);
   }
 
@@ -1633,7 +1650,7 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
   let vis = shadowAt(receiver, 0.0012) * hillShade(p, in.world.y - loadBilinear(heightTex, mapUv(in.world)) + 0.5) * cloudShadow(in.world) * q.z * mix(1.0, cut3, wall);
   // Diffuse bounce from the opposite bank softens deep wall shadows.
   let sky = underCrowns(skyLight(n), p, 0.0) * nook * mix(0.35, 1.0, nook3) * (1.0 + 0.42 * wall);
-  var col = albedo * (u.sunCol.rgb * ndl * vis * sunKeep * (1.0 + causticGain) + sky * skyKeep);
+  var col = albedo * (u.sunCol.rgb * ndl * vis * sunKeep * (vec3f(1.0) + causticGain) + sky * skyKeep);
   col += bare * (localLight(in.world, n) + fireLight(in.world, n)) + ember;
   if (u.lava.z > 0.0 && in.world.y < u.lava.w + 30.0) {
     // A lava lake: plates of cooling crust drift apart, and the melt shows orange between them.
@@ -1661,7 +1678,8 @@ fn seenThrough(p: vec2f, view: vec3f, sun: vec3f, layer: i32, gx: vec2f, gy: vec
     let fres = 0.03 + 0.97 * pow(1.0 - max(dot(nn, v), 0.0), 5.0);
     let h = normalize(v + u.sun.xyz);
     let spec = pow(max(dot(nn, h), 0.0), mix(40.0, 600.0, puddle)) * mix(0.4, 6.0, puddle);
-    col = mix(col, mix(skyLookup(reflect(-v, nn) + vec3f(0.0, 0.02, 0.0)), underCloud() * 1.6, u.windDir.w), fres * shine * mix(0.5, 1.0, puddle));
+    let reflSky = underCrowns(mix(skyLookup(reflect(-v, nn) + vec3f(0.0, 0.02, 0.0)), underCloud() * 1.6, u.windDir.w), p, 0.0);
+    col = mix(col, reflSky, fres * shine * mix(0.45, 0.95, puddle));
     col += u.sunCol.rgb * spec * vis * shine;
   }
   return vec4f(col, 1.0);
@@ -1982,10 +2000,13 @@ fn reefProud(xz: vec2f) -> f32 {
   return mapUnder(heightTex, xz) - 0.125 * (mapUnder(heightTex, xz + vec2f(r, 0.0)) + mapUnder(heightTex, xz - vec2f(r, 0.0)) + mapUnder(heightTex, xz + vec2f(0.0, r)) + mapUnder(heightTex, xz - vec2f(0.0, r))
     + mapUnder(heightTex, xz + vec2f(d, d)) + mapUnder(heightTex, xz - vec2f(d, d)) + mapUnder(heightTex, xz + vec2f(d, -d)) + mapUnder(heightTex, xz + vec2f(-d, d)));
 }
-// Colours of living coral. Most of it is tan, olive or mustard from the algae in its skin; blue, pink and violet are the exceptions.
+// Rich natural Indo-Pacific coral reef diversity: warm ochres, rose/pink acropora, violet staghorn, amber brain coral, turquoise tips.
 fn coralHue(own: f32) -> vec3f {
-  var hues = array<vec3f, 10>(vec3f(0.5, 0.36, 0.19), vec3f(0.42, 0.35, 0.16), vec3f(0.62, 0.47, 0.2), vec3f(0.36, 0.4, 0.2), vec3f(0.55, 0.42, 0.3), vec3f(0.28, 0.42, 0.3), vec3f(0.46, 0.27, 0.16), vec3f(0.3, 0.38, 0.52), vec3f(0.62, 0.34, 0.34), vec3f(0.42, 0.3, 0.46));
-  return hues[min(u32(sqrt(own) * own * 10.0), 9u)];
+  var hues = array<vec3f, 10>(
+    vec3f(0.68, 0.42, 0.20), vec3f(0.76, 0.34, 0.32), vec3f(0.78, 0.58, 0.20), vec3f(0.48, 0.32, 0.62), vec3f(0.72, 0.42, 0.50),
+    vec3f(0.24, 0.52, 0.48), vec3f(0.62, 0.34, 0.22), vec3f(0.28, 0.44, 0.68), vec3f(0.78, 0.46, 0.36), vec3f(0.56, 0.52, 0.28)
+  );
+  return hues[min(u32(own * 10.0), 9u)];
 }
 // ---- Plants and rocks -------------------------------------------------------
 @vertex fn vsPlant(in: PIn) -> POut {
@@ -2042,10 +2063,16 @@ fn coralHue(own: f32) -> vec3f {
   let ragged = smoothstep(2.0, 4.5, log2(max(fw.x * 2048.0, fw.y * 1024.0)));
   if (leaf && tex.a < mix(0.42, 0.12 + 0.72 * speck, ragged)) { discard; }
   if (!hide && fallen(tile, in.uv, in.own, in.world, in.down)) { discard; }
-  var fur = Fur(1.0, 0.5, 0.0, 0.0);
+  var fur = Fur(1.0, 0.5, 0.5, 0.0);
+  if (hide && in.misc.z > 1.5 && in.down >= 1.0) { discard; }
   if (hide && in.misc.z < 1.5) {
-    fur = furAt(vec3f(in.uv, in.own.x), hairOf(in.misc.x), shellOf(in.down), max(fw.x, fw.y));
-    if (fur.cover < 0.5) { discard; }
+    let sh = select(0.0, shellOf(in.down), in.down >= 1.0);
+    if (isHairCard(in.misc.x)) {
+      if (sh > 0.0 || cardMask(in.uv, in.own.x * 19.0 + in.world.y * 7.0) < 0.42) { discard; }
+    } else {
+      fur = furAt(vec3f(in.uv, in.own.x), normalize(in.nrm + vec3f(0.0, 1e-5, 0.0)), hairOf(in.misc.x), sh, max(fw.x, fw.y));
+      if (sh > 0.0 && fur.cover < 0.02) { discard; }
+    }
   }
   let blade = bladeTile(tile);
   var cut: Cut;
@@ -2226,8 +2253,9 @@ fn coralHue(own: f32) -> vec3f {
       let a = p.x * 5.1 + p.z * 2.3 + bend.x * 2.2 + bend.y; let b = p.y * 5.3 - p.x * 1.9 + p.z * 3.7 + bend.z * 2.2;
       let ridge = sin(a + 1.6 * sin(b * 0.7)) * mix(0.35, 1.0, near);
       let slope = cos(a + 1.6 * sin(b * 0.7)) * near;
-      albedo *= mix(vec3f(0.45, 0.62, 0.42), vec3f(1.35, 1.2, 1.0), smoothstep(-0.7, 0.6, ridge));
-      n = normalize(n - slope * 0.5 * normalize(vec3f(5.1, 1.0, 2.3)));
+      let septa = 0.5 + 0.5 * sin(b * 9.5 + a * 3.2);
+      albedo *= mix(vec3f(0.36, 0.56, 0.34), vec3f(1.42, 1.24, 1.02) * (0.9 + 0.2 * septa * near), smoothstep(-0.68, 0.58, ridge));
+      n = normalize(n - slope * 0.62 * normalize(vec3f(5.1, 1.0, 2.3)));
     } else if (tile == -34.0) {
       // A thicket of short upright branches seen from above: pale tips, and dark gaps between them.
       let seen = 1.0 - smoothstep(0.012, 0.05, pixel); let b1 = cellAt(in.uv * 21.0); let b2 = cellAt(in.uv * 47.0 + 5.0);
@@ -2285,7 +2313,7 @@ fn coralHue(own: f32) -> vec3f {
   if (hide && in.misc.z < 1.5) {
     // A wing's skin or a feather is thinner than the depth test can tell its two faces apart, so whichever is drawn is lit as the face toward the eye.
     if (dot(n, u.eye.xyz - in.world) < -0.1 * distance(u.eye.xyz, in.world)) { n = -n; }
-    let own = hideAt(skinOf(albedo), n, vec3f(in.uv, in.own.x), in.misc.x, fur, select(0.0, shellOf(in.down), in.down >= 1.0), max(fw.x, fw.y), 1.0 - u.air.w); albedo = own.albedo; n = own.n;
+    let own = hideAt(skinOf(albedo), n, vec3f(in.uv, in.own.x), in.uv, in.misc.x, fur, select(0.0, shellOf(in.down), in.down >= 1.0), max(fw.x, fw.y), 1.0 - u.air.w); albedo = own.albedo; n = own.n;
   }
   if (u.airX.w > 0.0 && !animal(in.misc.x) && tile != -26.0 && in.world.y > loadBilinear(waterTex, mapUv(in.world))) {
     // Snow settles on branches, stones and whatever leaves face up.
@@ -2380,14 +2408,14 @@ fn coralHue(own: f32) -> vec3f {
     if (bead > 0.0) { col += bead * (u.sunCol.rgb * vis * 2.2 * pow(max(dot(n, normalize(v + u.sun.xyz)), 0.0), 700.0) + in.sky * (0.05 + 0.6 * pow(1.0 - abs(dot(n, v)), 4.0))); }
   }
   if (soft) {
-    // Light through a leaf from behind: the veins hold it back and show dark.
-    let through = (pow(max(dot(-v, u.sun.xyz), 0.0), 3.0) * 0.6 + max(-facing, 0.0) * 0.25) * select(1.0, (1.0 - 0.55 * cut.vein) * select(1.0, 0.4, tile == -21.0), blade);
-    col += albedo * vec3f(1.25, 1.3, 0.55) * u.sunCol.rgb * through * vis * shade;
+    // Light through a leaf from behind: the veins hold it back and show dark, glowing warm emerald-gold in sunlight.
+    let through = (pow(max(dot(-v, u.sun.xyz), 0.0), 2.8) * 0.72 + max(-facing, 0.0) * 0.3) * select(1.0, (1.0 - 0.55 * cut.vein) * select(1.0, 0.4, tile == -21.0), blade);
+    col += albedo * vec3f(1.28, 1.36, 0.52) * u.sunCol.rgb * through * vis * shade;
   }
   if (hide) {
     let light = u.sunCol.rgb * vis;
     if (in.misc.z > 1.5) {
-      if (in.own.x > 1.0 - 2.05 * fract(in.down)) { col = vec3f(0.05, 0.04, 0.034) * (in.sky + light * ndl); } else { col = eyeAt(albedo, n, v, u.sun.xyz, light, in.sky); }
+      if (in.own.x > 1.0 - 2.05 * fract(in.down)) { col = vec3f(0.05, 0.04, 0.034) * (in.sky + light * ndl); } else { col = eyeAt(albedo, n, v, in.uv, in.misc.z, u.sun.xyz, light, in.sky); }
     } else {
       // The way the hair lies, carried from the body at rest to the picture.
       let lie = furLie(in.uv.y).xy; let det = ux.x * uy.y - ux.y * uy.x; let way = (dpx * (lie.x * uy.y - lie.y * uy.x) + dpy * (lie.y * ux.x - lie.x * ux.y)) * sign(det);
@@ -2400,10 +2428,11 @@ fn coralHue(own: f32) -> vec3f {
   let deep = surface - in.world.y;
   if (surface > -900.0 && deep > 0.0) {
     let k = select(select(vec3f(0.9, 0.3, 0.22), COAST_K, u.shore.w > 0.0), SEA_K, u.sea.y > 0.5);
-    col *= exp(-k * deep * mix(1.2, 1.0 / max(sunUnder().y, 0.3), 0.6)) * (1.0 + causticAt(in.world, deep) * 1.2) * wayUp(in.world, deep, k);
+    col *= exp(-k * deep * mix(1.2, 1.0 / max(sunUnder().y, 0.3), 0.6)) * (vec3f(1.0) + causticRGB(in.world, deep) * 1.3) * wayUp(in.world, deep, k);
   }
   col += albedo * (localLight(in.world, n) + fireLight(in.world, n)) + ember;
   if (tile == -9.0) { col += vec3f(1.0, 0.4, 0.1) * 0.8 * pow(max(1.0 - in.misc.z * 8.0, 0.0), 2.0); }
+  if (hide && in.down >= 1.0 && in.misc.z < 1.5) { return vec4f(col * fur.cover, fur.cover); }
   return vec4f(col, 1.0);
 }
 
@@ -2876,13 +2905,37 @@ fn nightSky(rd: vec3f) -> vec3f {
   let horizon = smoothstep(-0.02, 0.15, rd.y);
   // Sky lit by the moon: a faint blue that brightens toward the horizon.
   col += vec3f(0.035, 0.05, 0.1) * u.moon.w * (1.3 - 0.8 * max(rd.y, 0.0)) / max(horizon, 0.3);
-  let moon = smoothstep(0.99985, 0.9999, dot(rd, u.moon.xyz)) * 40.0 + pow(max(dot(rd, u.moon.xyz), 0.0), 600.0) * 0.6;
+  // Belt of Venus antitwilight rose band opposite the setting/rising sun, just above Earth's shadow.
+  let twilight = smoothstep(-0.14, -0.02, u.sun.y) * (1.0 - smoothstep(0.01, 0.1, u.sun.y));
+  if (twilight > 0.01) {
+    let anti = smoothstep(-0.2, 0.75, -dot(rd, u.sun.xyz));
+    let band = smoothstep(0.01, 0.09, rd.y) * (1.0 - smoothstep(0.09, 0.28, rd.y));
+    col += vec3f(0.14, 0.075, 0.115) * twilight * anti * band * (1.0 - u.windDir.w);
+  }
+  // 3D phase-lit lunar disc with subtle lunar maria albedo and soft atmospheric halo.
+  let mDot = dot(rd, u.moon.xyz);
+  var moonLight = vec3f(0.75, 0.8, 0.9) * pow(max(mDot, 0.0), 600.0) * 0.55;
+  let moonRad = 0.0145;
+  if (mDot > 0.9996) {
+    let mUp = normalize(select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(u.moon.y) > 0.9));
+    let mX = normalize(cross(mUp, u.moon.xyz)); let mY = cross(u.moon.xyz, mX);
+    let local = vec2f(dot(rd, mX), dot(rd, mY)) / moonRad;
+    let r2 = dot(local, local);
+    if (r2 < 1.0) {
+      let z = sqrt(1.0 - r2);
+      let sN = normalize(mX * local.x + mY * local.y - u.moon.xyz * z);
+      let phase = smoothstep(-0.04, 0.16, dot(sN, u.sun.xyz));
+      let maria = 0.74 + 0.26 * vnoise(local * 3.8 + vec2f(2.1, 4.7)) * (0.75 + 0.25 * vnoise(local * 9.5));
+      let limb = smoothstep(1.0, 0.84, r2);
+      moonLight += vec3f(0.86, 0.85, 0.8) * maria * (0.04 + 0.96 * phase) * 38.0 * limb;
+    }
+  }
   col += meteors(rd);
   if (u.glow.w > 0.0) {
     let ring = Aurora(u.glow.rgb, u.glowHigh.rgb, u.ring.xyz, u.ring.w, u.glow.w, 1.0, u.eye.w * 6.0);
     col += auroraAlong(shapeTex, smp, ring, vec3f(0.0, 1.0 + u.eye.y / u.air.z, 0.0), rd, u.sun.xyz, -1.0, 0.5, 1.0) * 0.55;
   }
-  return (col * horizon * (0.25 + 0.75 * (1.0 - u.windDir.w)) * dark) + vec3f(0.75, 0.8, 0.9) * moon * min(u.moon.w * 8.0, 1.0) * (1.0 - u.windDir.w);
+  return (col * horizon * (0.25 + 0.75 * (1.0 - u.windDir.w)) * dark) + moonLight * min(u.moon.w * 8.0, 1.0) * (1.0 - u.windDir.w);
 }
 // How far the scene is at a pixel, 1e9 for open sky.
 fn sceneAt(px: vec2i, ro: vec3f, rd: vec3f) -> f32 {

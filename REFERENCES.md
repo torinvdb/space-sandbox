@@ -211,3 +211,7 @@ Every technique in this repository is written from a published source or a permi
 | `viewer/sim/gait.js` | Wave that runs down the body of a swimmer | Lighthill, "Aquatic animal propulsion of high hydromechanical efficiency", Journal of Fluid Mechanics 44 (1970) | Published, simplified |
 | `viewer/flesh.js` | Shape of skulls and heads | Goldfinger, "Animal Anatomy for Artists" (2004) | Guide only, own shapes |
 | `viewer/roamers.js` | Smaller parties of heavier animals | Damuth, "Population density and body size in mammals", Nature 290 (1981) | Published finding |
+| `viewer/sim/surface.js` | Volume-preserving lambda/mu mesh fairing | Taubin, "A Signal Processing Approach to Fair Surface Design", SIGGRAPH 1995 | Paper |
+| `viewer/hide-shaders.js` | Dual-Quaternion Skinning for volume-preserving joint bends | Kavan, Collins, Zara, O'Sullivan, "Geometric Skinning with Approximate Dual Quaternion Blending", ACM TOG 27(4) (2008) | Paper |
+| `viewer/hide-shaders.js` | Dual-lobe hair fiber reflectance and backscatter | Marschner, Jensen, Cammarano, Worley, Hanrahan, "Light Scattering from Human Hair Fibers", ACM TOG 22(3) (2003) | Paper |
+| `viewer/gltf.js` | Binary glTF 2.0 (.glb) mesh export container | Khronos Group, "glTF 2.0 Specification" (2021) | Public specification |

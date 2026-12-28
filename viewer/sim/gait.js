@@ -13,8 +13,8 @@ export const LEG_BONES = 5, WING_BONES = 3, WINGS = BONES.length + MOST_LIMBS * 
 export const CODE = 64;
 /** A third bone, its share (0 to 1) and the shade (0 to 1) in one number of at least 4096. The shader takes them apart again (thirdOf and shadeOf). */
 export const packShade = (shade, bone, share) => Math.max(1, Math.round(shade * 255)) * 4096 + Math.round(share * 63) * CODE + bone;
-/** Tile numbers of an animal's outside: a fish's scales or a small bird's feathers, large feathers, a reptile's scales, thick hide, bare skin and horn, and the longest hair. SHELLS is how many layers fur is drawn in. */
-export const SCALES = -26.48, FEATHERED = -26.465, SCALED = -26.45, HIDE = -26.425, BARE = -26.4, FURRED = -26, SHELLS = 12;
+/** Tile numbers of an animal's outside: a fish's scales or a small bird's feathers, large feathers, a reptile's scales, thick hide, hair cards (mane/tuft without shell extrusion), bare skin and horn, and the longest hair. SHELLS is how many layers fur is drawn in. */
+export const SCALES = -26.48, FEATHERED = -26.465, SCALED = -26.45, HIDE = -26.43, HAIR_CARD = -26.415, BARE = -26.4, FURRED = -26, SHELLS = 14;
 const B = Object.fromEntries(BONES.map((name, i) => [name, i]));
 const G = 9.81, TAU = Math.PI * 2, HIP = 0.78, DEG = Math.PI / 180;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), mix = (a, b, t) => a + (b - a) * t;
@@ -214,11 +214,15 @@ export function pose(s, a, gait, out, o = 0) {
   const slope = clamp((front - rear) / span, -0.7, 0.7) * (1 - fly), tip = Math.atan(slope) * 0.85 + (a.nose ?? 0);
   // Walking, the body vaults over each stiff leg; trotting, it sinks onto the leg and springs off it (Cavagna and others 1977).
   const air = clamp((frac(a.walk) - gait.down) / (1 - gait.down), 0, 1);
-  const bob = 0.012 * (1 - gait.trot) * going * Math.cos(2 * w - 0.6) - 0.026 * trot * Math.cos(2 * (w - TAU * gait.down * 0.5)) + 0.04 * run * Math.sin(w - 2.4) + pronk * (1.5 * air * (1 - air) - 0.05 * Math.sin(Math.PI * clamp(frac(a.walk) / gait.down, 0, 1)));
+  // Subtle stance-load suspension dip softens impact on each foot strike.
+  let loadSum = 0;
+  for (let i = 0; i < a.feet.length; i++) if (a.feet[i].down) loadSum += Math.sin(Math.PI * clamp(a.feet[i].held, 0, 1));
+  const cushion = a.feet.length ? -0.012 * going * (loadSum / a.feet.length) : 0;
+  const bob = 0.014 * (1 - gait.trot) * going * Math.cos(2 * w - 0.6) - 0.028 * trot * Math.cos(2 * (w - TAU * gait.down * 0.5)) + 0.044 * run * Math.sin(w - 2.4) + cushion + pronk * (1.5 * air * (1 - air) - 0.05 * Math.sin(Math.PI * clamp(frac(a.walk) / gait.down, 0, 1)));
   const sink = s.belly - 0.015, height = Math.min(rear, front) * 0.35 + (rear + front) * 0.325 + fly * 0.06 * Math.sin(TAU * (a.flap ?? 0) + 0.6) - Math.abs(slope) * 0.05 - 0.03 * run + bob - crouch * (hunter ? 0.24 : 0.12) - (low[0] + low[1]) * 0.5 * sink * (1 - dead) - dead * (plan.back - plan.girth * 0.7) * (1 - swim);
   const breath = Math.sin(a.breath ?? 0) * (1 - dead);
-  // The back folds and stretches at a gallop, most in a hunter, and swings from side to side at a walk.
-  const flex = (pairs === 1 ? 0.04 : hunter ? 0.36 : 0.15) * run * Math.cos(w + 0.35), sway = 0.045 * going * (1 - run) * Math.sin(w), bend = clamp(a.lean ?? 0, -0.6, 0.6);
+  // The back folds and stretches at a gallop, most in a hunter, and counter-twists from pelvis to chest at a walk/trot.
+  const flex = (pairs === 1 ? 0.04 : hunter ? 0.34 : 0.15) * run * Math.cos(w + 0.35), sway = 0.055 * going * (1 - run) * Math.sin(w), hipRoll = 0.055 * going * (1 - run) * Math.sin(w + 0.35), bend = clamp(a.lean ?? 0, -0.6, 0.6);
   const pitch = (tip + 0.07 * run * Math.sin(w - 0.4) - 0.03 * down + ((low[0] - low[1]) * sink) / (s.hinge.chest[0] - s.hinge.pelvis[0] + 0.26 * plan.length)) * (1 - dead) * (pairs > 1 ? 1 : 0.3) + (pairs === 1 ? (plan.erect ?? 0) * (1 - 0.45 * run) * (1 - fly) * (1 - down) : 0);
   const M = new Array(BONE_COUNT), P = new Array(BONE_COUNT), R = new Array(BONE_COUNT);
   const set = (i, m, from, at) => { M[i] = m; R[i] = from; P[i] = at; };
@@ -230,9 +234,9 @@ export function pose(s, a, gait, out, o = 0) {
   const roll = clamp(a.bank ?? 0, -0.5, 0.5) * (1 - rest) + dead * 1.5;
   set(B.loin, times(turnZY(pitch, 0), turnX(roll)), [0, plan.back - 0.05, 0], [0, plan.back - 0.05 + height, 0]);
   const dip = grazing(s).dip * down + 0.05 * (a.kneel ?? 0);
-  hang(B.pelvis, B.loin, s.hinge.pelvis, flex * 0.9 - (hunter ? 0.1 * low[0] : 0) + heave(1.4, 0.1), -bend * 0.4 + sway + swing(1.4, 0.13), 0.05 * going * (1 - run) * Math.sin(w + 0.4));
-  hang(B.ribs, B.loin, s.hinge.ribs, -flex * 0.5 - dip * 0.35 + heave(0.5, 0.04), bend * 0.25 - sway * 0.6 + swing(0.5, 0.05));
-  hang(B.chest, B.ribs, s.hinge.chest, -flex * 0.4 - dip * 0.65 - 0.04 * down + heave(0, 0.05), bend * 0.25 - sway * 0.5 + swing(0, 0.06), -0.03 * going * (1 - run) * Math.sin(w + 0.4));
+  hang(B.pelvis, B.loin, s.hinge.pelvis, flex * 0.9 - (hunter ? 0.1 * low[0] : 0) + heave(1.4, 0.1), -bend * 0.4 + sway + swing(1.4, 0.13), hipRoll);
+  hang(B.ribs, B.loin, s.hinge.ribs, -flex * 0.5 - dip * 0.35 + heave(0.5, 0.04) + 0.01 * breath, bend * 0.25 - sway * 0.65 + swing(0.5, 0.05));
+  hang(B.chest, B.ribs, s.hinge.chest, -flex * 0.4 - dip * 0.65 - 0.04 * down + heave(0, 0.05), bend * 0.25 - sway * 0.55 + swing(0, 0.06), -hipRoll * 0.65);
   // Neck and head. The head keeps itself level against the pitching of the body, as a runner's does.
   const graze = grazing(s).angle * down, nodding = 0.06 * going * (1 - run) * (1 - gait.trot * 0.7) * Math.sin(2 * w + 0.8) - 0.12 * run * Math.sin(w - 0.4);
   const stretch = (hunter ? -0.42 : -0.3) * run - (hunter ? 0.5 : 0.2) * crouch - 0.9 * dead, raise = ((a.up ?? 0) * 0.24 * (1 - down) - pitch * (pairs === 1 ? 0.45 : 0.7) * (1 - down)) * (1 - dead), look = (a.look ?? 0) * (1 - 0.6 * down) * (1 - dead);
@@ -263,16 +267,20 @@ export function pose(s, a, gait, out, o = 0) {
       top = carry(b, [J[0][0], J[0][1], leg.z]);
     } else top = carry(body, [J[0][0], J[0][1], leg.z]);
     if (fly > 0) { const off = [J[4][0] - 0.05 - 0.2 * (leg.fore ? 0 : 1), leg.fore ? 0.34 : 0.3]; f[0] = mix(f[0], off[0], fly); f[1] = mix(f[1], off[1], fly); }
-    // The foot. Under load the fetlock sinks toward the ground; at the end the heel lifts and the hoof rolls over its toe, then trails.
+    // The foot. Under load the fetlock sinks toward the ground; at break-over the heel lifts smoothly and trails in a natural arc without hyper-bending the wrist/pastern.
     const flat = Math.atan(slope), going2 = foot.down && a.speed > 0.05 ? 1 : 0, load = foot.down ? mix(0.42, weight * Math.sin(Math.PI * clamp(foot.held, 0, 1)), going * going2) : 0;
-    const quick = Math.max(gait.trot, pronk), curl = mix(0.95, 1.75, quick) * (leg.fore ? 1 : 0.8);
-    let heel = foot.down ? ramp(hunter ? 0.55 : 0.68, 1, foot.held) * going * (hunter ? 0.95 : 0.8) : foot.share > 0 ? mix((hunter ? 0.95 : 0.8) * going, 0, ramp(0, 0.8, foot.share)) + curl * Math.sin(Math.PI * Math.min(1, foot.share * 1.06) ** 0.75) * Math.min(1, going + 0.4) : 0;
-    const sag = (load - 0.42) * (hunter ? 11 : 17) * DEG, toe = [f[0] + plan.foot, f[1], f[2]];
+    const quick = Math.max(gait.trot, pronk), curl = mix(0.32, 0.55, quick) * (leg.fore ? 0.78 : 0.72);
+    let heel = foot.down
+      ? ramp(hunter ? 0.62 : 0.7, 1, foot.held) * going * (hunter ? 0.62 : 0.58)
+      : foot.share > 0
+        ? Math.min(0.75, mix((hunter ? 0.6 : 0.55) * going, 0, ramp(0, 0.58, foot.share)) + curl * Math.sin(Math.PI * Math.min(1, foot.share * 1.25)) * (1 - ramp(0.62, 0.85, foot.share)) * Math.min(1, going + 0.3))
+        : 0;
+    const sag = (load - 0.42) * (hunter ? 10 : 15) * DEG, toe = [f[0] + plan.foot, f[1], f[2]];
     const ankle = () => {
-      const r = flat - heel, cx = toe[0] - plan.foot * Math.cos(r) - plan.sole * Math.sin(r), cy = toe[1] - plan.foot * Math.sin(r) + plan.sole * Math.cos(r), p = leg.rest[3] + sag * (heel > 0 ? 1 - Math.min(1, heel) : 1) - heel * 1.02 + flat * 0.5;
+      const r = flat - heel * 0.68, cx = toe[0] - plan.foot * Math.cos(r) - plan.sole * Math.sin(r), cy = toe[1] - plan.foot * Math.sin(r) + plan.sole * Math.cos(r), p = leg.rest[3] + sag * (heel > 0 ? 1 - Math.min(1, heel) : 1) - heel * (hunter ? 0.42 : 0.6) + flat * 0.5;
       return { r, p, x: cx - plan.pastern * Math.cos(p), y: cy - plan.pastern * Math.sin(p) };
     };
-    const tie = leg.fore ? (foot.share > 0 ? Math.min(1, Math.sin(Math.PI * foot.share ** 0.7) * 1.5) * 1.55 : 0) : 1;
+    const tie = leg.fore ? (foot.share > 0 ? Math.min(0.85, Math.sin(Math.PI * Math.min(1, foot.share * 1.15)) * 0.9) : 0) : 1;
     let hoof = ankle(), dx, dy, dz, b0, bent;
     for (let k = 0; k < 7; k++) {
       dx = hoof.x - top[0]; dy = hoof.y - top[1]; dz = toe[2] - top[2]; b0 = Math.hypot(dy, dz) || 1;
@@ -307,15 +315,16 @@ export function pose(s, a, gait, out, o = 0) {
     for (let k = 0; k < LEG_BONES; k++) hang(at + k, k ? at + k - 1 : B.chest, [arm.at[k][0], arm.at[k][1], arm.z], turns[k], k ? 0 : Math.sign(arm.z) * 0.12);
   });
   if (s.wing) {
-    // A folded wing lies back along the flank with its front edge uppermost, drawn in to under half its span as the feathers
-    // slide over each other. In flight the hand trails the arm, and bends on the way up. A fin only sculls.
+    // A folded wing Z-folds compactly high against the upper flank (arm back, forearm forward-up, hand tucked back)
+    // so even a wide bat/dragon wing stays cleanly above the legs and ground. In flight the hand trails the arm.
     const open = Math.max(a.spread ?? 0, fly, swim), shut = 1 - open, up2 = Math.sin(TAU * (a.flap ?? 0)), late = Math.sin(TAU * (a.flap ?? 0) - 0.9), big = swim ? 0.3 : 0.75 * fly + 0.06 * (a.spread ?? 0);
+    const skinWing = plan.wings.kind === 'skin';
     for (const [i, out] of [-1, 1].entries()) {
       const at = WINGS + i * WING_BONES, J = s.wing.map(([x, y, z]) => [x, y, z * out]);
-      hang(at, B.chest, J[0], 1.32 * shut, out * (1.5 * shut - 0.12 * open), out * (-big * up2 - 0.1 * open));
-      const k = mix(plan.wings.kind === 'skin' ? 0.4 : 0.55, 1, open); M[at] = M[at].map((v, e) => (e % 3 === 2 ? v * k : v));
-      hang(at + 1, at, J[1], 0, out * 0.06 * shut, out * -big * 0.45 * late);
-      hang(at + 2, at + 1, J[2], 0, out * (0.05 * shut + 0.25 * fly * Math.max(0, late)), out * -big * 0.6 * late);
+      hang(at, B.chest, J[0], (skinWing ? -0.14 : 1.05) * shut, out * ((skinWing ? 1.16 : 1.38) * shut - 0.12 * open), out * (-big * up2 - 0.1 * open + (skinWing ? -0.48 : 0.12) * shut));
+      const k = mix(skinWing ? 0.34 : 0.52, 1, open); M[at] = M[at].map((v, e) => (e % 3 === 2 ? v * k : v));
+      hang(at + 1, at, J[1], (skinWing ? -0.06 : 0.0) * shut, out * ((skinWing ? -0.32 : -0.45) * shut), out * (-big * 0.45 * late + (skinWing ? -0.22 : 0) * shut));
+      hang(at + 2, at + 1, J[2], (skinWing ? -0.08 : 0.0) * shut, out * ((skinWing ? 0.42 : 0.48) * shut + 0.25 * fly * Math.max(0, late)), out * (-big * 0.6 * late + (skinWing ? 0.28 : 0) * shut));
     }
   }
   // Breathing swells the ribs from side to side.

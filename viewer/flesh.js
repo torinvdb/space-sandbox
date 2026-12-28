@@ -21,7 +21,12 @@ export function hornLines(plan, s) {
   if (plan.horns === 'ram') return [one(0.045, true, tip(-0.3, 0.2, 0.2), tip(-0.66, -0.06, 0.4), tip(-0.62, -0.5, 0.56), tip(-0.2, -0.62, 0.68), tip(0.06, -0.3, 0.78))];
   // One horn in the middle of the snout, and a crown of straight ones.
   if (plan.horns === 'nose') return [{ ...one(k * 0.42, false, tip(0.12, 0.4, 0), tip(0.02, 1, 0)), middle: true }];
-  if (plan.horns === 'crown') return [one(0.018, false, tip(-0.2, 0.5, 0.1), tip(-0.32, 1, 0.12)), ...[0.55, 0.8].map((u, i) => one(0.015, false, tip(-0.35 - 0.1 * i, 0.4 * u, 0.35 * u), tip(-0.8, 0.8 * u, 0.7 * u)))];
+  // A dragon's crown of horns sweeps gracefully backward in an arch rather than stiff straight spikes.
+  if (plan.horns === 'crown') return [
+    one(0.022, true, tip(-0.28, 0.38, 0.14), tip(-0.62, 0.72, 0.24), tip(-0.96, 0.92, 0.22)),
+    one(0.015, true, tip(-0.34, 0.24, 0.28), tip(-0.7, 0.44, 0.48), tip(-0.95, 0.52, 0.56)),
+    one(0.012, false, tip(-0.28, 0.08, 0.34), tip(-0.56, 0.14, 0.54)),
+  ];
   return [one(0.02, false, tip(-0.14, 0.26, 0.16), tip(-0.3, 0.54, 0.36), tip(-0.25, 0.92, 0.5), tip(0, 1.27, 0.45)),
     tine(0.012, tip(-0.05, 0.08, 0.05), tip(0.15, 0.24, 0.12), tip(0.3, 0.46, 0.14)), tine(0.011, tip(-0.3, 0.54, 0.36), tip(-0.02, 0.7, 0.46), tip(0.14, 0.92, 0.52)), tine(0.0095, tip(-0.26, 0.86, 0.48), tip(-0.4, 1.08, 0.58), tip(-0.42, 1.28, 0.62))];
 }
@@ -29,13 +34,13 @@ export function hornLines(plan, s) {
 // Outlines of heads from the back of the skull (0) to the tip of the nose (1): place, top, bottom and half width, in
 // units of plan.skull. Drawn after the skulls and living heads in Goldfinger, Animal Anatomy for Artists (2004).
 const HEADS = {
-  canine: { skull: [[-0.14, 0.4, -0.6, 0.5], [0.06, 0.78, -0.56, 0.76], [0.26, 0.8, -0.42, 0.74], [0.4, 0.56, -0.34, 0.54], [0.56, 0.36, -0.32, 0.4], [0.78, 0.3, -0.3, 0.32], [0.97, 0.24, -0.2, 0.25]], jaw: [[0.05, -0.25, -0.84, 0.5], [0.28, -0.36, -0.82, 0.42], [0.58, -0.32, -0.68, 0.29], [0.92, -0.26, -0.5, 0.2]] },
-  feline: { skull: [[-0.14, 0.5, -0.66, 0.66], [0.1, 0.9, -0.62, 0.9], [0.36, 0.94, -0.5, 0.88], [0.52, 0.8, -0.46, 0.7], [0.68, 0.56, -0.46, 0.46], [0.94, 0.42, -0.44, 0.42]], jaw: [[0.08, -0.28, -0.94, 0.68], [0.36, -0.28, -0.92, 0.62], [0.64, -0.26, -0.8, 0.55], [0.87, -0.26, -0.78, 0.47]] },
-  deer: { skull: [[-0.1, 0.55, -0.7, 0.55], [0.08, 0.92, -0.64, 0.76], [0.27, 0.92, -0.54, 0.8], [0.44, 0.66, -0.48, 0.56], [0.65, 0.48, -0.44, 0.43], [0.86, 0.4, -0.34, 0.4], [1.0, 0.14, -0.2, 0.33]], jaw: [[0.07, -0.3, -1.26, 0.4], [0.24, -0.42, -1.16, 0.36], [0.48, -0.4, -0.86, 0.26], [0.74, -0.32, -0.66, 0.24], [0.95, -0.22, -0.48, 0.26]] },
-  ox: { skull: [[-0.08, 0.5, -0.7, 0.72], [0.1, 0.74, -0.62, 0.9], [0.3, 0.7, -0.54, 0.86], [0.5, 0.56, -0.48, 0.66], [0.7, 0.5, -0.44, 0.58], [0.88, 0.5, -0.4, 0.64], [1.0, 0.24, -0.26, 0.54]], jaw: [[0.08, -0.3, -1.08, 0.5], [0.3, -0.42, -1.02, 0.44], [0.62, -0.38, -0.8, 0.38], [0.92, -0.26, -0.66, 0.46]] },
-  reptile: { skull: [[-0.12, 0.42, -0.34, 0.66], [0.1, 0.7, -0.32, 0.92], [0.3, 0.72, -0.28, 0.84], [0.5, 0.46, -0.25, 0.62], [0.75, 0.38, -0.22, 0.5], [0.97, 0.26, -0.14, 0.36]], jaw: [[0.0, -0.2, -0.64, 0.82], [0.28, -0.24, -0.62, 0.76], [0.62, -0.22, -0.46, 0.52], [0.94, -0.17, -0.34, 0.34]] },
+  canine: { skull: [[-0.14, 0.44, -0.58, 0.54], [0.06, 0.82, -0.56, 0.8], [0.24, 0.84, -0.44, 0.76], [0.38, 0.58, -0.34, 0.54], [0.54, 0.36, -0.3, 0.38], [0.78, 0.31, -0.27, 0.3], [0.98, 0.24, -0.18, 0.23]], jaw: [[0.06, -0.22, -0.82, 0.52], [0.28, -0.32, -0.78, 0.44], [0.58, -0.26, -0.62, 0.29], [0.92, -0.18, -0.44, 0.2]] },
+  feline: { skull: [[-0.14, 0.54, -0.64, 0.7], [0.1, 0.94, -0.62, 0.94], [0.34, 0.96, -0.5, 0.9], [0.5, 0.82, -0.46, 0.72], [0.68, 0.62, -0.44, 0.52], [0.94, 0.46, -0.42, 0.44]], jaw: [[0.08, -0.24, -0.92, 0.7], [0.36, -0.24, -0.9, 0.64], [0.66, -0.22, -0.78, 0.56], [0.89, -0.22, -0.74, 0.48]] },
+  deer: { skull: [[-0.1, 0.56, -0.68, 0.56], [0.08, 0.92, -0.62, 0.76], [0.27, 0.92, -0.52, 0.78], [0.44, 0.64, -0.46, 0.54], [0.66, 0.46, -0.42, 0.4], [0.88, 0.38, -0.32, 0.36], [1.0, 0.16, -0.18, 0.3]], jaw: [[0.07, -0.28, -1.2, 0.42], [0.24, -0.4, -1.1, 0.36], [0.48, -0.36, -0.82, 0.26], [0.74, -0.28, -0.62, 0.23], [0.96, -0.18, -0.44, 0.24]] },
+  ox: { skull: [[-0.08, 0.52, -0.7, 0.74], [0.1, 0.78, -0.62, 0.92], [0.3, 0.74, -0.54, 0.88], [0.5, 0.58, -0.48, 0.66], [0.7, 0.52, -0.44, 0.58], [0.88, 0.5, -0.4, 0.64], [1.0, 0.26, -0.26, 0.54]], jaw: [[0.08, -0.28, -1.06, 0.52], [0.3, -0.4, -1.0, 0.46], [0.62, -0.36, -0.78, 0.38], [0.92, -0.24, -0.64, 0.46]] },
+  reptile: { skull: [[-0.14, 0.52, -0.36, 0.76], [0.08, 0.86, -0.34, 1.02], [0.28, 0.84, -0.3, 0.92], [0.48, 0.56, -0.26, 0.68], [0.74, 0.44, -0.22, 0.52], [0.98, 0.32, -0.14, 0.38]], jaw: [[0.0, -0.18, -0.66, 0.86], [0.28, -0.22, -0.64, 0.78], [0.62, -0.2, -0.48, 0.54], [0.95, -0.15, -0.34, 0.36]] },
   beak: { skull: [[-0.1, 0.52, -0.62, 0.62], [0.12, 0.86, -0.6, 0.8], [0.32, 0.8, -0.42, 0.68], [0.46, 0.5, -0.22, 0.42], [0.72, 0.42, -0.14, 0.27], [0.92, 0.2, -0.2, 0.13], [1.0, -0.12, -0.34, 0.05]], jaw: [[0.08, -0.4, -0.74, 0.5], [0.36, -0.3, -0.56, 0.42], [0.56, -0.2, -0.4, 0.28], [0.9, -0.2, -0.32, 0.08]] },
-  shark: { skull: [[-0.3, 0.9, -0.9, 0.9], [0.1, 0.86, -0.8, 0.95], [0.45, 0.72, -0.5, 0.86], [0.78, 0.52, -0.26, 0.66], [1, 0.3, -0.04, 0.38]], jaw: [[0.0, -0.5, -0.98, 0.7], [0.3, -0.52, -0.92, 0.6], [0.58, -0.42, -0.62, 0.4]] },
+  shark: { skull: [[-0.32, 0.88, -0.86, 0.88], [0.08, 0.82, -0.76, 0.92], [0.44, 0.64, -0.46, 0.78], [0.78, 0.42, -0.22, 0.54], [1.04, 0.22, -0.04, 0.24]], jaw: [[0.0, -0.46, -0.92, 0.66], [0.3, -0.48, -0.84, 0.54], [0.58, -0.38, -0.54, 0.34]] },
   whale: { skull: [[-0.25, 0.95, -0.85, 0.85], [0.12, 0.96, -0.7, 0.84], [0.36, 0.72, -0.5, 0.66], [0.5, 0.18, -0.24, 0.4], [0.78, 0.06, -0.2, 0.26], [1, 0.0, -0.18, 0.18]], jaw: [[0.05, -0.4, -0.88, 0.62], [0.42, -0.32, -0.62, 0.44], [0.72, -0.24, -0.42, 0.26], [0.99, -0.2, -0.34, 0.17]] },
   mask: { skull: [[-0.42, 0.7, -0.4, 0.5], [-0.1, 1.24, -0.5, 0.92], [0.24, 1.2, -0.46, 0.98], [0.5, 0.74, -0.4, 0.72], [0.76, 0.36, -0.36, 0.46], [0.96, 0.1, -0.3, 0.3]], jaw: [[0.12, -0.36, -0.72, 0.5], [0.45, -0.38, -0.74, 0.42], [0.8, -0.32, -0.6, 0.26]] },
 };
@@ -62,7 +67,9 @@ export function flesh(s, least) {
     round = 0.07;
     const low = plan.pairs === 1 ? -0.1 : 0, trunk = TRUNK.map(([u, top, bottom, wide]) => {
       const x = -h * 0.96 + u * h * 1.86, line = u < 0.3 ? plan.croup + (back - plan.croup) * (u / 0.3) : back, up = line + top * g + hump * 0.9 * Math.exp(-(((u - 0.74) / 0.15) ** 2)), flank = Math.exp(-(((u - 0.2) / 0.22) ** 2)), down = back - 2 * g * (bottom - (tuck * 0.55 + low) * flank - tuck * 0.12 * clamp((0.7 - u) * 3));
-      return [x, (up + down) / 2, (up - down) / 2, wide * g * broad];
+      // Sleek runners taper laterally toward the brisket so foreleg elbows articulate cleanly outside the ribcage.
+      const narrow = !heavy && plan.pairs > 1 && u > 0.65 && u < 0.9 ? 0.84 : 1;
+      return [x, (up + down) / 2, (up - down) / 2, wide * g * broad * narrow];
     });
     run(trunk, (i) => (i < 3 ? B.pelvis : i < 4 ? B.loin : i < 6 ? B.ribs : B.chest));
     if (!plan.wings || plan.pairs !== 1) both(B.pelvis, [-h * 0.5, plan.croup - g * 0.2, g * 0.42 * broad], [-h * 0.66, plan.croup - g * 0.32, g * 0.4 * broad], 0.03, 0.042);
@@ -93,32 +100,40 @@ export function flesh(s, least) {
     if (thick > 0.075) both(B.neck, [n1[0], n1[1] - thick * 0.2, thick * 0.52], [h * 0.84, plan.point + 0.04, g * 0.38 * broad], thick * 0.36, 0.05 * t);
     if (thick > 0.075) both(B.crest, [n2[0], n2[1] - thick * 0.1, thick * 0.44], [n1[0], n1[1] - thick * 0.2, thick * 0.52], thick * 0.28, thick * 0.36);
   }
-  // A hunter's mane stands off the neck and throat, fullest behind the cheeks.
+  // A hunter's mane: subtle muscular neck fullness underneath, while trims.js builds the flowing layered hair locks.
   if (hunter && plan.marks === 'mane' && !plan.swim) {
-    round = 0.05; const r = thick * 0.95;
-    add(B.throat, [n3[0] - 0.035, n3[1] - 0.01], [n2[0] - 0.02, n2[1] - 0.03], Math.max(r * 0.95, plan.skull * 1.18), r * 1.18, 0.95);
-    add(B.crest, [n2[0] - 0.02, n2[1] - 0.03], [n1[0] + 0.02, n1[1] - 0.05], r * 1.18, r * 1.3, 0.8);
-    add(B.neck, [n3[0] - 0.01, n3[1] - thick * 0.7], [h * 0.86, plan.point + 0.03], r * 0.7, r * 0.75, 0.85);
+    round = 0.045; const r = thick * 0.78;
+    add(B.throat, [n3[0] - 0.04, n3[1] - 0.02], [n2[0] - 0.02, n2[1] - 0.04], Math.max(r * 0.88, plan.skull * 0.94), r * 0.95, 0.88);
+    add(B.crest, [n2[0] - 0.02, n2[1] - 0.04], [n1[0] + 0.02, n1[1] - 0.06], r * 0.95, r * 1.02, 0.78);
+    add(B.neck, [n3[0] - 0.02, n3[1] - thick * 0.65], [h * 0.84, plan.point + 0.01], r * 0.6, r * 0.65, 0.82);
   }
   // Head: the skull and upper jaw move as one, the lower jaw on its hinge.
   const k = plan.skull, at = (f, up, z = 0) => [...along(f, up * k), z * k], section = ([f, top, bottom, wide]) => [...along(f, ((top + bottom) / 2) * k), ((top - bottom) / 2) * k, wide * k];
-  round = 0.022;
-  run(head.skull.map(section), () => B.head);
-  // Brow over the eye, cheekbone below it, and the chewing muscle that fills the angle of the jaw.
-  const brow = plan.eye[1], bulk = headOf(plan) === 'feline' ? 0.3 : headOf(plan) === 'canine' ? 0.24 : 0.2;
   round = 0.02;
-  if (!plan.eyes || plan.eyes.count >= 2) both(B.head, at(plan.eye[0] - 0.1, brow + 0.22, 0.46), at(plan.eye[0] + 0.05, brow + 0.17, 0.42), k * 0.17, k * 0.14);
+  run(head.skull.map(section), () => B.head);
+  // Sculpted orbital framing: strong supraorbital brow ridge, zygomatic cheekbone arch, nasal bridge, and chewing masseter.
+  const brow = plan.eye[1], bulk = headOf(plan) === 'feline' ? 0.32 : headOf(plan) === 'canine' ? 0.26 : headOf(plan) === 'reptile' ? 0.28 : 0.22;
+  round = 0.018;
+  if (!plan.eyes || plan.eyes.count >= 2) {
+    // Supraorbital brow overhang frames the eye from above so it sits naturally in an orbital socket.
+    both(B.head, at(plan.eye[0] - 0.14, brow + 0.24, 0.42), at(plan.eye[0] + 0.09, brow + 0.2, 0.44), k * 0.19, k * 0.16);
+    both(B.head, at(plan.eye[0] - 0.16, brow - 0.02, 0.56), at(plan.eye[0] - 0.06, brow + 0.12, 0.52), k * 0.14, k * 0.12);
+  }
   if (![HEADS.beak, HEADS.mask, HEADS.shark, HEADS.whale].includes(head)) {
-    both(B.head, at(plan.eye[0] - 0.14, brow - 0.42, 0.56), at(plan.eye[0] + 0.18, brow - 0.42, 0.34), k * 0.16, k * 0.12);
-    both(B.jaw, at(0.1, hunter ? -0.3 : -0.5, 0.46), at(0.27, hunter ? -0.52 : -0.7, 0.4), k * bulk * 1.3, k * bulk);
+    both(B.head, at(plan.eye[0] - 0.14, brow - 0.34, 0.58), at(plan.eye[0] + 0.2, brow - 0.36, 0.36), k * 0.18, k * 0.14);
+    both(B.jaw, at(0.08, hunter ? -0.28 : -0.48, 0.48), at(0.28, hunter ? -0.48 : -0.68, 0.42), k * bulk * 1.32, k * bulk);
+    // Defined, gracefully tapered nasal bridge ridge along the snout (sleeker on canine/deer, bolder on feline/ox).
+    const bridge = head === HEADS.feline ? [0.18, 0.14] : head === HEADS.canine ? [0.12, 0.08] : head === HEADS.deer ? [0.11, 0.075] : [0.16, 0.12];
+    add(B.head, at(0.44, 0.46), at(0.92, 0.28), k * bridge[0], k * bridge[1], 0.85);
   }
   if (head === HEADS.canine || head === HEADS.feline) {
-    // The lips and the pads the whiskers grow from.
-    const cat = head === HEADS.feline; both(B.head, at(0.68, cat ? -0.2 : -0.16, cat ? 0.28 : 0.18), at(cat ? 0.95 : 0.94, cat ? -0.22 : -0.14, cat ? 0.27 : 0.13), k * (cat ? 0.3 : 0.24), k * (cat ? 0.31 : 0.2));
-    add(B.head, at(0.94, cat ? 0.26 : 0.1), at(cat ? 1.05 : 1.0, cat ? 0.18 : 0.06), k * 0.18, k * 0.15, cat ? 1.5 : 1.2);
-    if (cat) add(B.jaw, at(0.86, -0.62), at(0.95, -0.66), k * 0.26, k * 0.24, 1.2);
+    // Sculpted whisker pads, upper lip folds, fleshy nose pad (rhinarium), and defined chin.
+    const cat = head === HEADS.feline;
+    both(B.head, at(0.66, cat ? -0.16 : -0.14, cat ? 0.32 : 0.2), at(cat ? 0.96 : 0.95, cat ? -0.18 : -0.12, cat ? 0.3 : 0.14), k * (cat ? 0.31 : 0.24), k * (cat ? 0.32 : 0.21));
+    add(B.head, at(0.92, cat ? 0.28 : 0.12), at(cat ? 1.06 : 1.02, cat ? 0.18 : 0.06), k * 0.2, k * 0.16, cat ? 1.55 : 1.25);
+    add(B.jaw, at(0.84, cat ? -0.58 : -0.44), at(0.96, cat ? -0.62 : -0.42), k * (cat ? 0.28 : 0.18), k * (cat ? 0.25 : 0.15), 1.25);
   }
-  if (head === HEADS.deer || head === HEADS.ox) both(B.head, at(0.88, 0.12, heavy ? 0.3 : 0.17), at(0.97, 0.04, heavy ? 0.32 : 0.18), k * (heavy ? 0.2 : 0.15), k * (heavy ? 0.2 : 0.13));
+  if (head === HEADS.deer || head === HEADS.ox) both(B.head, at(0.88, 0.12, heavy ? 0.3 : 0.18), at(0.98, 0.04, heavy ? 0.32 : 0.19), k * (heavy ? 0.21 : 0.16), k * (heavy ? 0.2 : 0.14));
   run(head.jaw.map(section), () => B.jaw);
   if (hump > 0.1 && !hunter && head === HEADS.ox) { round = 0.06; add(B.head, at(-0.1, 0.5), at(0.3, 0.42), k * 0.62, k * 0.42, 1); add(B.jaw, at(0.3, -0.9), at(0.42, -1.5), k * 0.34, k * 0.12, 0.7); }
   // Stalks for eyes that stand off the head.
@@ -137,19 +152,22 @@ export function flesh(s, least) {
     const on = (j, f, x = 0, z = 0) => [J[j][0] + (J[j + 1][0] - J[j][0]) * f + x, J[j][1] + (J[j + 1][1] - J[j][1]) * f, leg.z + z * out];
     if (leg.fore) {
       const shoulder = leg.body === B.chest, blade = !shoulder ? leg.body : out < 0 ? B.bladeLeft : B.bladeRight, hi = shoulder ? [s.blade[0], s.blade[1] - 0.05] : [J[0][0] - 0.02, back - g * 0.5];
-      round = 0.02;
+      // Seat upper arm and elbow cleanly outside the lower chest wall so galloping never drags ribcage skin forward.
+      const armZ = out * Math.max(Math.abs(leg.z) * 1.06, g * broad * (heavy ? 0.56 : 0.62));
+      const shPt = [J[0][0], J[0][1], armZ], elPt = [J[1][0], J[1][1], armZ * 0.97], elbow = [J[1][0] - 0.02 * t, J[1][1] + 0.018, armZ * 0.98];
+      round = 0.018;
       // Shoulder blade: one muscle in front of its ridge and one behind.
-      add(blade, [hi[0] + 0.04, hi[1], leg.z * 0.66], [J[0][0] - 0.01, J[0][1] + 0.03, leg.z * 1.02], 0.046 * t, 0.058 * t, 0.6);
-      add(blade, [hi[0] - 0.04, hi[1] - 0.01, leg.z * 0.7], [J[0][0] - 0.05, J[0][1] + 0.02, leg.z * 1.04], 0.052 * t, 0.057 * t, 0.58);
-      // Upper arm, and the triceps filling the angle behind it to the point of the elbow.
-      const elbow = [J[1][0] - 0.03 * t, J[1][1] + 0.022, leg.z * 1.02];
-      add(b, J[0], J[1], 0.062 * t, 0.046 * t, 0.76);
-      add(b, [hi[0] - 0.08, hi[1] - 0.13, leg.z * 0.98], elbow, 0.082 * t, 0.04 * t, 0.58);
-      add(b, [J[0][0] - 0.055, J[0][1] - 0.015, leg.z * 1.12], [elbow[0] + 0.012, elbow[1] + 0.045, leg.z * 1.1], 0.036 * t, 0.026 * t, 0.7);
-      round = 0.022;
-      add(b + 1, elbow, on(1, 0.12, -0.012), 0.021 * t, 0.03 * t);
-      add(b + 1, on(1, 0.0, 0.008, 0.004), on(1, 0.58, 0.005), 0.046 * t, 0.022 * t, 0.84);
-      add(b + 1, on(1, 0.04, -0.024 * t), on(1, 0.7, -0.011), 0.034 * t, 0.015 * t, 0.88);
+      add(blade, [hi[0] + 0.04, hi[1], leg.z * 0.68], [J[0][0] - 0.01, J[0][1] + 0.03, armZ], 0.044 * t, 0.054 * t, 0.6);
+      add(blade, [hi[0] - 0.04, hi[1] - 0.01, leg.z * 0.72], [J[0][0] - 0.045, J[0][1] + 0.02, armZ], 0.048 * t, 0.052 * t, 0.58);
+      // Upper arm & triceps: tighter SDF melt preserves a crisp anatomical axillary (armpit) crease.
+      round = 0.013;
+      add(b, shPt, elPt, 0.054 * t, 0.039 * t, 0.76);
+      add(blade, [hi[0] - 0.04, hi[1] - 0.08, armZ * 0.88], [J[0][0] - 0.025, J[0][1] - 0.03, armZ * 0.96], 0.054 * t, 0.044 * t, 0.6);
+      add(b, [J[0][0] - 0.032, J[0][1] - 0.01, armZ], elbow, 0.044 * t, 0.028 * t, 0.72);
+      round = 0.018;
+      add(b + 1, elbow, [on(1, 0.14, -0.01)[0], on(1, 0.14, -0.01)[1], armZ * 0.94], 0.02 * t, 0.029 * t);
+      add(b + 1, [elPt[0] + 0.008, elPt[1], armZ * 0.98], on(1, 0.58, 0.005), 0.044 * t, 0.022 * t, 0.84);
+      add(b + 1, [on(1, 0.04, -0.022 * t)[0], on(1, 0.04, -0.022 * t)[1], armZ * 0.96], on(1, 0.7, -0.011), 0.032 * t, 0.015 * t, 0.88);
       add(b + 1, on(1, 0.6), on(1, 0.95), 0.021 * t, 0.02 * t);
       // The knee is a wrist: broad and flat in front, a small bone standing out behind.
       add(b + 1, on(1, 0.95, 0.003), on(2, 0.06, 0.002), 0.0245 * t, 0.0225 * t, 1.08);
@@ -243,7 +261,7 @@ function swimmer({ plan, dock, tail, poll }, add, run) {
     list.push([back + (front - back) * u, u > 0.62 ? lerp(y, poll[1], ((u - 0.62) / 0.38) ** 2) : y, r, r * lerp(flat, Math.max(flat, 0.86), u)]);
   }
   run(list, (i) => { const x = (list[i][0] + list[i + 1][0]) / 2, h = plan.length / 2; return x < dock[0] ? B.dock : x < -h * 0.4 ? B.pelvis : x < 0 ? B.loin : x < h * 0.34 ? B.ribs : x < h * 0.8 ? B.chest : B.throat; });
-  const [a, b, c] = tail, r = 0.2 * g; add(B.tail, a, b, r, r * 0.62, 0.9); add(B.tuft, b, [lerp(b[0], c[0], 0.5), c[1]], r * 0.62, r * 0.4, 0.8);
+  const [a, b, c] = tail, r = 0.2 * g; add(B.tail, a, b, r * 0.92, r * 0.48, 0.76); add(B.tuft, b, [lerp(b[0], c[0], 0.65), c[1]], r * 0.46, r * 0.14, 0.62);
 }
 
 /** Every eye on the right side and in the middle of the head: where it sits, its size, and the stalk it stands on. plan.eyes holds count, size, spread and stalk. */

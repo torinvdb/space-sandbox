@@ -2,6 +2,8 @@
 // a world, watch it move, and put it on a planet. Creatures are the plain files of sim/genome.js.
 import { CREATURE_WGSL } from './creature-shaders.js';
 import { VERTEX_FLOATS } from './flora.js';
+import { exportGlb } from './gltf.js';
+import { uploadMesh } from './mesh.js';
 import { ANIMALS, GROUPS, TRAITS, animal, evolve, express, fitness, mutate, randomCreature, readGenome, roleOf, speedOf } from './sim/genome.js';
 import { BONE_COUNT, gaitAt, plantAll, pose, SHELLS, skeleton, stepFeet } from './sim/gait.js';
 
@@ -22,14 +24,18 @@ const layout = device.createPipelineLayout({ bindGroupLayouts: [own, shade] }), 
 const over = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one' } };
 const pipe = (vs, fs, vertex, depthStencil, blend) => device.createRenderPipeline({ layout, vertex: { module, entryPoint: vs, buffers: vertex }, fragment: { module, entryPoint: fs, targets: [{ format, blend }] }, depthStencil, multisample: { count: SAMPLES } });
 const P = {
-  body: pipe('vsBody', 'fsBody', buffers, depthOf(true)), glass: pipe('vsBody', 'fsBody', buffers, depthOf(false), over), floor: pipe('vsFloor', 'fsFloor', [], depthOf(true)), back: pipe('vsBack', 'fsBack', [], depthOf(false, 'less-equal')),
+  body: pipe('vsBody', 'fsBody', buffers, depthOf(true)),
+  fur: pipe('vsBody', 'fsBody', buffers, depthOf(false, 'less-equal'), over),
+  glass: pipe('vsBody', 'fsBody', buffers, depthOf(false), over),
+  floor: pipe('vsFloor', 'fsFloor', [], depthOf(true)),
+  back: pipe('vsBack', 'fsBack', [], depthOf(false, 'less-equal')),
   shadow: device.createRenderPipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [own] }), vertex: { module, entryPoint: 'vsShadow', buffers }, depthStencil: { ...depthOf(true), depthBias: 2, depthBiasSlopeScale: 1.5 } }),
 };
 const uniforms = new Float32Array(60), uniformStep = 256, uniformBuffer = device.createBuffer({ size: uniformStep * 3, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), boneData = new Float32Array(BONE_COUNT * 12), boneBuffer = device.createBuffer({ size: boneData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
 // Three sets of numbers: the skin, its layers of fur, and the skin as a faint shell.
 const groups = [0, 1, 2].map((i) => device.createBindGroup({ layout: own, entries: [{ binding: 0, resource: { buffer: uniformBuffer, offset: i * uniformStep, size: 240 } }, { binding: 1, resource: { buffer: boneBuffer } }] }));
 const shadowTex = device.createTexture({ size: [SHADOW, SHADOW], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }), shadowGroup = device.createBindGroup({ layout: shade, entries: [{ binding: 0, resource: shadowTex.createView() }, { binding: 1, resource: device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' }) }] });
-const upload = (data) => { const buffer = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(buffer, 0, data); return { buffer, count: data.length / VERTEX_FLOATS }; };
+const upload = (data) => uploadMesh(device, data);
 
 const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); }, cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const times = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
@@ -45,12 +51,12 @@ function draw(target, w, h, what, { bones = false, furry = true } = {}) {
   uniforms.set([...eye, Math.sin(-c.pitch), ...sun, 0, 5.2, 4.6, 3.75, 0, 0.5, 0.66, 0.88, 0, 0.2, 0.19, 0.19, 0, 0.055, 0.085, 0.115, size > 3 ? 5 : size > 0.8 ? 1 : 0.25], 32);
   [[1, 0], [SHELLS, 0], [1, 1]].forEach((v, i) => { uniforms.set([...v, a.x, size * Math.max(1, c.reach / 2)], 56); device.queue.writeBuffer(uniformBuffer, i * uniformStep, uniforms); });
   pose(s, a, gait, boneData); device.queue.writeBuffer(boneBuffer, 0, boneData);
-  const enc = device.createCommandEncoder(), shown = bones && what.frame ? what.frame : what.mesh, put = (p, m, n = 1, first = 0) => { p.setVertexBuffer(0, m.buffer); p.draw(m.count, n, 0, first); };
+  const enc = device.createCommandEncoder(), shown = bones && what.frame ? what.frame : what.mesh, put = (p, m, n = 1, first = 0) => { p.setVertexBuffer(0, m.buffer); p.setIndexBuffer(m.index, 'uint32'); p.drawIndexed(m.count, n, 0, 0, first); };
   const sp = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: shadowTex.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 } });
   sp.setPipeline(P.shadow); sp.setBindGroup(0, groups[0]); put(sp, what.mesh); sp.end();
   const t = targets(w, h), p = enc.beginRenderPass({ colorAttachments: [{ view: t.colour, resolveTarget: target, loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, 1] }], depthStencilAttachment: { view: t.depth, depthLoadOp: 'clear', depthStoreOp: 'discard', depthClearValue: 1 } });
   p.setBindGroup(0, groups[0]); p.setBindGroup(1, shadowGroup); p.setPipeline(P.back); p.draw(3); p.setPipeline(P.floor); p.draw(6); p.setPipeline(P.body); put(p, shown);
-  if (!bones && furry && s.plan.skin === 'fur') { p.setBindGroup(0, groups[1]); put(p, what.mesh, SHELLS, 1); }
+  if (!bones && furry && s.plan.skin === 'fur') { p.setPipeline(P.fur); p.setBindGroup(0, groups[1]); put(p, what.mesh, SHELLS, 1); }
   if (bones) { p.setPipeline(P.glass); p.setBindGroup(0, groups[2]); put(p, what.mesh); }
   p.end(); device.queue.submit([enc.finish()]);
 }
@@ -62,7 +68,7 @@ function targets(w, h) {
 }
 
 // ---- The creature -----------------------------------------------------------
-const state = window.__lab = { genome: null, body: null, act: params.get('act') ?? 'walk', bones: params.has('bones'), litter: [], world: null, worlds: [], orbit: { yaw: num('yaw', 0.55), pitch: num('pitch', 0.16), far: num('far', offscreen ? 2.35 : Math.min(5.5, 2.35 * Math.max(1, 1.45 * innerWidth / Math.max(300, innerWidth - 600)))) }, ready: false, group: GROUPS[0], still: params.has('still') };
+const state = window.__lab = { genome: null, body: null, act: params.get('act') ?? 'walk', bones: params.has('bones'), spin: false, aimOff: [0, 0], litter: [], world: null, worlds: [], orbit: { yaw: num('yaw', 0.55), pitch: num('pitch', 0.16), far: num('far', offscreen ? 2.35 : Math.min(5.5, 2.35 * Math.max(1, 1.45 * innerWidth / Math.max(300, innerWidth - 600)))) }, ready: false, group: GROUPS[0], still: params.has('still') };
 const worker = new Worker('creature-worker.js', { type: 'module' }), waiting = new Map(); let asked = 0;
 worker.onerror = (e) => fail(e.message || 'The model could not be built.');
 worker.onmessage = ({ data }) => { waiting.get(data.id)?.(data); waiting.delete(data.id); };
@@ -87,8 +93,8 @@ async function show(genome, { fine = true, panel = true } = {}) {
   if (panel) { drawSliders(); } facts(); if (!(state.act in acts(genome))) state.act = genome.life === 'land' ? 'walk' : 'swim'; drawActs();
   const put = async (q) => {
     const { mesh, frame } = await build(genome, q, true); if (mine !== turn) return;
-    const plan = express(genome), s = skeleton(plan), old = state.body; state.body = { mesh: upload(mesh), frame: upload(frame), s, plan, q, a: old?.a ?? { x: 0, y: 0, z: 0, turn: 0, walk: 0, speed: 0, breath: 0, flap: 0 } }; Object.assign(state.body.a, { size: genome.size, feet: null });
-    old?.mesh.buffer.destroy(); old?.frame.buffer.destroy(); if (q === 0) state.ready = true;
+    const plan = express(genome), s = skeleton(plan), old = state.body; state.body = { raw: mesh, mesh: upload(mesh), frame: upload(frame), s, plan, q, a: old?.a ?? { x: 0, y: 0, z: 0, turn: 0, walk: 0, speed: 0, breath: 0, flap: 0 } }; Object.assign(state.body.a, { size: genome.size, feet: null });
+    old?.mesh.buffer.destroy(); old?.mesh.index?.destroy(); old?.frame.buffer.destroy(); old?.frame.index?.destroy(); if (q === 0) state.ready = true;
   };
   if (!state.body || !fine) await put(1);
   if (mine === turn && fine) await new Promise((done) => { quick = setTimeout(() => put(0).then(done), state.body && !offscreen ? 180 : 0); });
@@ -106,7 +112,7 @@ function move(body, act, dt, time) {
   if (swim) a.feet = []; else if (dt > 0 && a.feet) stepFeet(body.s, a, gait, dt, () => 0); else plantAll(body.s, a, gait, () => 0);
   if (a.fly > 0.01 || swim) a.y = 0;
 }
-const cameraOf = (body, act) => ({ ...framing(body.plan, body.s, act), ...state.orbit });
+const cameraOf = (body, act) => { const f = framing(body.plan, body.s, act); return { ...f, aim: [f.aim[0] + state.aimOff[0], f.aim[1] + state.aimOff[1], f.aim[2]], ...state.orbit }; };
 
 // ---- Panels -----------------------------------------------------------------
 const said = (text) => { $('said').textContent = text; }, round = (v) => (Math.abs(v) >= 100 ? Math.round(v) : Number(v.toPrecision(3)));
@@ -145,7 +151,7 @@ async function litter() {
   for (const { c, genome } of cells) {
     const { mesh } = await build(genome, 1); if (mine !== state.litterTurn) return;
     const plan = express(genome), s = skeleton(plan), a = { x: 0, y: 0, z: 0, turn: 0, walk: 0.1, speed: 0.4, size: genome.size, breath: 0, flap: 0.1, feet: [] }, gait = gaitAt(a.speed, a.size, { pairs: Math.max(1, s.pairs) }), m = upload(mesh); if (!plan.swim) plantAll(s, a, gait, () => 0);
-    const cc = c.getContext('webgpu'); cc.configure({ device, format, alphaMode: 'opaque' }); draw(cc.getCurrentTexture().createView(), c.width, c.height, { mesh: m, s, a, gait, camera: { ...framing(plan, s, 'walk'), yaw: 0.5, pitch: 0.14, far: 2.3 } }, { furry: false }); await device.queue.onSubmittedWorkDone(); m.buffer.destroy();
+    const cc = c.getContext('webgpu'); cc.configure({ device, format, alphaMode: 'opaque' }); draw(cc.getCurrentTexture().createView(), c.width, c.height, { mesh: m, s, a, gait, camera: { ...framing(plan, s, 'walk'), yaw: 0.5, pitch: 0.14, far: 2.3 } }, { furry: false }); device.queue.onSubmittedWorkDone().then(() => { m.buffer.destroy(); m.index?.destroy(); });
   }
 }
 const ask = async (route, body) => { const r = await fetch(`/api/studio/${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), v = await r.json(); if (!r.ok) throw new Error(v.errors?.join(' ') ?? 'The studio could not do that.'); return v; };
@@ -166,6 +172,12 @@ if (!offscreen) {
   $('name').addEventListener('change', () => { state.genome = { ...state.genome, name: $('name').value.trim() || 'creature' }; });
   $('place').addEventListener('click', async () => { try { const r = await ask('creature/place', { planet: $('planet').value, role: $('role').value, creature: state.genome }); said(`${state.genome.name} now lives there. Open a place there to meet it.`); } catch (e) { said(e.message); } });
   $('save').addEventListener('click', () => { const url = URL.createObjectURL(new Blob([`${JSON.stringify({ format: 'space-sandbox-creature-1', ...state.genome }, null, 2)}\n`], { type: 'application/json' })), a = document.createElement('a'); a.href = url; a.download = `${state.genome.name.replace(/[^\w-]+/g, '-')}.creature.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+  $('glb').addEventListener('click', () => { if (!state.body?.raw) return; const bytes = exportGlb(state.body.raw, { name: state.genome.name, scale: state.genome.size }), url = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' })), a = document.createElement('a'); a.href = url; a.download = `${state.genome.name.replace(/[^\w-]+/g, '-')}.glb`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); said(`Exported ${state.genome.name}.glb (${Math.round(bytes.byteLength / 1024)} KB)`); });
+  const setCam = (yaw, pitch, far, ax = 0, ay = 0) => { state.spin = false; pressed($('camSpin'), false); Object.assign(state.orbit, { yaw, pitch, far }); state.aimOff = [ax, ay]; };
+  $('cam34').addEventListener('click', () => setCam(0.55, 0.16, 2.3));
+  $('camSide').addEventListener('click', () => setCam(0, 0.08, 2.2));
+  $('camHead').addEventListener('click', () => setCam(0.45, 0.12, 0.95, (state.body?.s.poll[0] ?? 0.5) * 0.5, (state.body?.s.poll[1] ?? 1.0) * 0.25));
+  $('camSpin').addEventListener('click', () => { state.spin = !state.spin; pressed($('camSpin'), state.spin); });
   $('open').addEventListener('click', () => $('file').click()); $('file').addEventListener('change', async () => { try { await show(readGenome(JSON.parse(await $('file').files[0].text()))); litter(); said(''); } catch (e) { said(e.message); } $('file').value = ''; });
   fetch('/api/planets').then((r) => r.json()).then((ids) => { $('planet').append(new Option('Earth', ''), ...ids.map((id) => new Option(id.replace('/worlds/', ' '), id))); if (params.get('planet')) $('planet').value = params.get('planet'); pickWorld(); }).catch(() => {});
   let held = null; canvas.addEventListener('pointerdown', (e) => { held = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); }); canvas.addEventListener('pointerup', () => { held = null; });
@@ -191,7 +203,7 @@ if (offscreen) {
   const frame = (now) => {
     const dt = Math.min(0.05, (now - last) / 1000), scale = Math.min(2, devicePixelRatio), w = Math.max(1, Math.round(canvas.clientWidth * scale)), h = Math.max(1, Math.round(canvas.clientHeight * scale)); last = now;
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-    if (state.body) { move(state.body, state.act, state.still ? 0 : dt, now / 1000); draw(context.getCurrentTexture().createView(), w, h, { ...state.body, gait: state.body.gait, camera: cameraOf(state.body, state.act) }, { bones: state.bones }); }
+    if (state.body) { if (state.spin) state.orbit.yaw += dt * 0.55; move(state.body, state.act, state.still ? 0 : dt, now / 1000); draw(context.getCurrentTexture().createView(), w, h, { ...state.body, gait: state.body.gait, camera: cameraOf(state.body, state.act) }, { bones: state.bones }); }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

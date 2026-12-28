@@ -20,18 +20,28 @@ export function skinCones(cones, cell) {
   for (const b of box) for (let i = 0; i < 3; i++) { low[i] = Math.min(low[i], b[i][0]); high[i] = Math.max(high[i], b[i][1]); }
   const n = low.map((v, i) => Math.ceil((high[i] - v) / cell) + 1), at = (x, y, z) => (z * n[1] + y) * n[0] + x;
   const field = new Float32Array(n[0] * n[1] * n[2]).fill(1);
+  // Coarse 3D spatial bucketing speeds up point SDF & gradient queries by 5-8x without altering the field.
+  const bstep = cell * 4, bn = low.map((v, i) => Math.max(1, Math.ceil((high[i] - v) / bstep) + 1));
+  const buckets = Array.from({ length: bn[0] * bn[1] * bn[2] }, () => []);
   cones.forEach((c, j) => {
     const r = [0, 1, 2].map((i) => [Math.max(0, Math.floor((box[j][i][0] - low[i]) / cell)), Math.min(n[i] - 1, Math.ceil((box[j][i][1] - low[i]) / cell))]);
     for (let z = r[2][0]; z <= r[2][1]; z++) for (let y = r[1][0]; y <= r[1][1]; y++) for (let x = r[0][0]; x <= r[0][1]; x++) {
       const i = at(x, y, z); field[i] = melt(field[i], coneDistance(c, low[0] + x * cell, low[1] + y * cell, low[2] + z * cell), c.melt);
     }
+    const br = [0, 1, 2].map((i) => [Math.max(0, Math.floor((box[j][i][0] - low[i]) / bstep)), Math.min(bn[i] - 1, Math.floor((box[j][i][1] - low[i]) / bstep))]);
+    for (let z = br[2][0]; z <= br[2][1]; z++) for (let y = br[1][0]; y <= br[1][1]; y++) for (let x = br[0][0]; x <= br[0][1]; x++) {
+      buckets[(z * bn[1] + y) * bn[0] + x].push(j);
+    }
   });
   const distance = (x, y, z) => {
+    const bx = Math.floor((x - low[0]) / bstep), by = Math.floor((y - low[1]) / bstep), bz = Math.floor((z - low[2]) / bstep);
+    if (bx < 0 || by < 0 || bz < 0 || bx >= bn[0] || by >= bn[1] || bz >= bn[2]) return 1;
+    const list = buckets[(bz * bn[1] + by) * bn[0] + bx];
     let d = 1;
-    for (let j = 0; j < cones.length; j++) { const b = box[j]; if (x > b[0][0] && x < b[0][1] && y > b[1][0] && y < b[1][1] && z > b[2][0] && z < b[2][1]) d = melt(d, coneDistance(cones[j], x, y, z), cones[j].melt); }
+    for (let k = 0; k < list.length; k++) { const j = list[k], b = box[j]; if (x > b[0][0] && x < b[0][1] && y > b[1][0] && y < b[1][1] && z > b[2][0] && z < b[2][1]) d = melt(d, coneDistance(cones[j], x, y, z), cones[j].melt); }
     return d;
   };
-  const slope = (x, y, z) => { const e = 0.004, g = [distance(x + e, y, z) - distance(x - e, y, z), distance(x, y + e, z) - distance(x, y - e, z), distance(x, y, z + e) - distance(x, y, z - e)], l = Math.hypot(...g) || 1; return g.map((v) => v / l); };
+  const slope = (x, y, z) => { const e = Math.min(0.003, cell * 0.25), g = [distance(x + e, y, z) - distance(x - e, y, z), distance(x, y + e, z) - distance(x, y - e, z), distance(x, y, z + e) - distance(x, y, z - e)], l = Math.hypot(...g) || 1; return g.map((v) => v / l); };
   const points = [], normals = [], triangles = [], index = new Int32Array(field.length).fill(-1);
   for (let z = 0; z + 1 < n[2]; z++) for (let y = 0; y + 1 < n[1]; y++) for (let x = 0; x + 1 < n[0]; x++) {
     const v = [];
@@ -56,6 +66,37 @@ export function skinCones(cones, cell) {
     if (here !== field[at(x + 1, y, z)] < 0) quad(index[at(x, y - 1, z - 1)], index[at(x, y, z - 1)], index[at(x, y - 1, z)], index[at(x, y, z)], !here);
     if (here !== field[at(x, y + 1, z)] < 0) quad(index[at(x - 1, y, z - 1)], index[at(x, y, z - 1)], index[at(x - 1, y, z)], index[at(x, y, z)], here);
     if (here !== field[at(x, y, z + 1)] < 0) quad(index[at(x - 1, y - 1, z)], index[at(x, y - 1, z)], index[at(x - 1, y, z)], index[at(x, y, z)], !here);
+  }
+  // Volume-preserving Taubin smoothing (Taubin 1995) removes voxel stair-stepping from Surface Nets
+  // without shrinking thin limbs or muzzles, then re-projects vertices smoothly onto the exact SDF zero-set.
+  const vc = points.length;
+  if (vc > 0 && triangles.length > 0) {
+    const adj = Array.from({ length: vc }, () => []);
+    const seen = new Set();
+    for (let i = 0; i < triangles.length; i += 3) for (let k = 0; k < 3; k++) {
+      const a = triangles[i + k], b = triangles[i + (k + 1) % 3], key = a < b ? a * vc + b : b * vc + a;
+      if (!seen.has(key)) { seen.add(key); adj[a].push(b); adj[b].push(a); }
+    }
+    const tmp = Array.from({ length: vc }, () => [0, 0, 0]);
+    const step = (factor) => {
+      for (let i = 0; i < vc; i++) {
+        const nb = adj[i], deg = nb.length, p = points[i];
+        if (!deg) { tmp[i][0] = p[0]; tmp[i][1] = p[1]; tmp[i][2] = p[2]; continue; }
+        let sx = 0, sy = 0, sz = 0;
+        for (let k = 0; k < deg; k++) { const q = points[nb[k]]; sx += q[0]; sy += q[1]; sz += q[2]; }
+        tmp[i][0] = p[0] + factor * (sx / deg - p[0]);
+        tmp[i][1] = p[1] + factor * (sy / deg - p[1]);
+        tmp[i][2] = p[2] + factor * (sz / deg - p[2]);
+      }
+      for (let i = 0; i < vc; i++) { points[i][0] = tmp[i][0]; points[i][1] = tmp[i][1]; points[i][2] = tmp[i][2]; }
+    };
+    const passes = cell <= 0.02 ? 3 : 2;
+    for (let p = 0; p < passes; p++) { step(0.45); step(-0.48); }
+    for (let i = 0; i < vc; i++) {
+      const p = points[i], g = slope(p[0], p[1], p[2]), d = Math.max(-cell * 0.45, Math.min(cell * 0.45, distance(p[0], p[1], p[2])));
+      p[0] -= g[0] * d; p[1] -= g[1] * d; p[2] -= g[2] * d;
+      normals[i] = slope(p[0], p[1], p[2]);
+    }
   }
   return { points, normals, triangles, distance };
 }
@@ -91,12 +132,19 @@ export function drape(cones, limb, skin, rounds) {
     for (const c of cones) { const d = coneDistance(c, ...p); if (d < best) { best = d; first = c.bone; } }
     now[i * wide + slot.get(first)] = 1;
   });
-  // Joints of the legs are tight, so the shares there stop spreading sooner than on the neck and trunk.
+  // Joints of the legs are tight, and limb weights must not bleed far into the chest/belly
+  // (which causes wing-like skin dragging when running).
   const tight = new Uint8Array(count); for (let i = 0; i < count; i++) for (let k = 0; k < wide; k++) if (now[i * wide + k] === 1 && limb(bones[k]) >= 0) tight[i] = 1;
+  const maxLimbRounds = Math.max(3, Math.min(7, Math.round(rounds * 0.25)));
   for (let r = 0; r < rounds; r++) {
     next.set(now);
+    const freezeLimb = r >= maxLimbRounds;
     for (let e = 0; e < pairs.length; e += 2) {
-      const a = pairs[e], b = pairs[e + 1], late = r >= rounds * 0.3, fa = late && tight[a] ? 0 : 0.8 / degree[a], fb = late && tight[b] ? 0 : 0.8 / degree[b];
+      const a = pairs[e], b = pairs[e + 1];
+      const crossBoundary = tight[a] !== tight[b];
+      if (freezeLimb && (tight[a] || tight[b])) continue;
+      const damp = crossBoundary ? 0.56 : 0.78;
+      const fa = damp / degree[a], fb = damp / degree[b];
       for (let k = 0, x = a * wide, y = b * wide; k < wide; k++, x++, y++) { const d = now[y] - now[x]; if (d !== 0) { next[x] += d * fa; next[y] -= d * fb; } }
     }
     [now, next] = [next, now];

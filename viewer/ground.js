@@ -171,6 +171,7 @@ const pipes = {
   post: device.createRenderPipeline({ layout: postPipeLayout, vertex: { module: postModule, entryPoint: 'vsFull' }, fragment: { module: postModule, entryPoint: 'fs', targets: [{ format: HDR }] } }),
   terrain: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsTerrain' }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn }),
   plant: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsPlant', buffers: plantBuffers }, fragment: { module: sceneModule, entryPoint: 'fsPlant', targets: [{ format: HDR }] }, depthStencil: depthOn }),
+  plantFur: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsPlant', buffers: plantBuffers }, fragment: { module: sceneModule, entryPoint: 'fsPlant', targets: [{ format: HDR, blend: premultiplied }] }, depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less-equal' } }),
   crags: CRAG_LODS.map(({ side }) => device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsCrag', constants: { cragSide: side }, buffers: cragBuffers }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn })),
   shadowCrags: CRAG_LODS.map(({ side }) => device.createRenderPipeline({ layout: lightPipeLayout, vertex: { module: shadowModule, entryPoint: 'vsCrag', constants: { cragSide: side }, buffers: cragBuffers }, depthStencil: { ...depthOn, depthBias: 2, depthBiasSlopeScale: 2.5 } })),
   detail: device.createRenderPipeline({ layout: mainPipeLayout, vertex: { module: sceneModule, entryPoint: 'vsDetail' }, fragment: { module: sceneModule, entryPoint: 'fsTerrain', targets: [{ format: HDR }] }, depthStencil: depthOn }),
@@ -1437,12 +1438,14 @@ function frame(now) {
     });
     pass.setIndexBuffer(state.indexBuffer, 'uint32');
   };
-  const drawPlants = (pass, fur) => {
-    pass.setVertexBuffer(1, state.instanceBuffer);
-    for (const d of state.draws) { const copies = fur ? d.count : d.cast; if (copies) drawMesh(pass, fur ? d.model : d.shade, copies, d.first); }
+  const drawPlants = (pass, mode = 'shadow') => {
+    if (mode !== 'fur') {
+      pass.setVertexBuffer(1, state.instanceBuffer);
+      for (const d of state.draws) { const copies = mode === 'opaque' ? d.count : d.cast; if (copies) drawMesh(pass, mode === 'opaque' ? d.model : d.shade, copies, d.first); }
+    }
     for (const [draws, instances] of [[state.lifeDraws, state.life?.instances], [state.flockDraws, state.flocks.instances], [state.roamDraws, state.roamers.instances]]) if (draws.length) {
       pass.setVertexBuffer(1, instances);
-      for (const d of draws) if (fur || !d.fur) drawMesh(pass, d.model, d.count, d.first);
+      for (const d of draws) if (mode === 'fur' ? d.fur : !d.fur) drawMesh(pass, d.model, d.count, d.first);
     }
   };
   {
@@ -1477,7 +1480,11 @@ function frame(now) {
     pass.setPipeline(pipes.terrain); pass.setIndexBuffer(state.indexBuffer, 'uint32'); pass.drawIndexed(state.indexCount);
     drawCrags(pass, pipes.crags);
     if (state.detailOn) { pass.setPipeline(pipes.detail); pass.setIndexBuffer(detailBuffer, 'uint32'); pass.drawIndexed(detailIndex.length); pass.setIndexBuffer(state.indexBuffer, 'uint32'); }
-    if (state.draws.length) { pass.setPipeline(pipes.plant); drawPlants(pass, true); pass.setIndexBuffer(state.indexBuffer, 'uint32'); }
+    if (state.draws.length) {
+      pass.setPipeline(pipes.plant); drawPlants(pass, 'opaque');
+      pass.setPipeline(pipes.plantFur); drawPlants(pass, 'fur');
+      pass.setIndexBuffer(state.indexBuffer, 'uint32');
+    }
     if (!OFF.has('water')) { pass.setPipeline(pipes.water); pass.drawIndexed(state.indexCount); }
     if (state.surf && !OFF.has('water')) { pass.setBindGroup(0, state.seaBind); pass.setPipeline(pipes.sea); pass.setIndexBuffer(seaBuffer, 'uint32'); pass.drawIndexed(seaIndex.length);
       const sites = inWater || OFF.has('spray') ? 0 : state.surf.spray(eye, state.roamers.splashes);

@@ -82,12 +82,21 @@ describe('creature traits', () => {
 });
 
 describe('the creature command', () => {
-  it('makes, changes and saves a creature', () => {
-    const cwd = folder(), made = cli(['creature', '--like', 'wolf', '--set', 'leg=1.4', '--out', 'long.json'], cwd);
+  it('makes, changes and saves a creature, and exports glTF binary (.glb)', () => {
+    const cwd = folder(), made = cli(['creature', '--like', 'wolf', '--set', 'leg=1.4', '--out', 'long.json', '--glb', 'wolf.glb'], cwd);
     expect(made.code).toBe(0);
     expect(made.out.creature.leg).toBe(1.4);
     expect(JSON.parse(readFileSync(join(cwd, 'long.json'), 'utf8')).leg).toBe(1.4);
     expect(cli(['creature', 'long.json'], cwd).out.creature).toEqual(made.out.creature);
+    const glb = readFileSync(join(cwd, 'wolf.glb'));
+    const view = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
+    expect(view.getUint32(0, true)).toBe(0x46546c67); // "glTF"
+    expect(view.getUint32(4, true)).toBe(2);
+    expect(view.getUint32(8, true)).toBe(glb.byteLength);
+    const jsonLen = view.getUint32(12, true);
+    const json = JSON.parse(glb.subarray(20, 20 + jsonLen).toString('utf8'));
+    expect(json.asset.version).toBe('2.0');
+    expect(json.meshes[0].primitives[0].attributes).toMatchObject({ POSITION: 0, NORMAL: 1, TEXCOORD_0: 2, COLOR_0: 3 });
   });
   it('says what is wrong and what to do about it', () => {
     const cwd = folder();

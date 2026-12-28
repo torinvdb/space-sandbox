@@ -434,26 +434,39 @@ export const TREE_TOPS = { ...Object.fromEntries(Object.entries(TREES).map(([kin
 function palm(seed, q) {
   const r = rng(seed), m = new Mesh();
   const height = 9 * (0.8 + 0.5 * r());
-  const bark = [0.34, 0.3, 0.245], leaf = [0.09, 0.175, 0.045];
+  const bark = [0.34, 0.3, 0.245], leaf = [0.09, 0.175, 0.045], dry = [0.34, 0.25, 0.12];
   const bend = [(r() - 0.5) * 0.5, 0, (r() - 0.5) * 0.5];
   const path = [];
-  const segs = q === 0 ? 8 : 4;
+  const segs = q === 0 ? 16 : q === 1 ? 7 : 4;
   for (let i = 0; i <= segs; i++) {
     const t = i / segs;
-    path.push({ p: [bend[0] * t * t * height, t * height - (i === 0 ? 0.7 : 0.15), bend[2] * t * t * height], r: 0.17 * (1 - 0.35 * t) + (i === 0 ? 0.13 : 0) });
+    const scar = q === 0 ? 1 + 0.045 * Math.sin(t * 48) : 1;
+    const crownSwell = t > 0.9 ? 1 + 0.22 * ((t - 0.9) / 0.1) : 1;
+    path.push({ p: [bend[0] * t * t * height, t * height - (i === 0 ? 0.7 : 0.15), bend[2] * t * t * height], r: (0.17 * (1 - 0.35 * t) * scar * crownSwell) + (i === 0 ? 0.14 : 0) });
   }
-  m.tube(path, q === 0 ? 7 : 4, bark, -5, (pt) => { const h = Math.max(0, pt[1] / height); return h * h * 0.22; });
+  m.tube(path, q === 0 ? 11 : q === 1 ? 6 : 4, bark, -5, (pt) => { const h = Math.max(0, pt[1] / height); return h * h * 0.22; });
   const top = path[segs].p;
-  const fronds = q === 0 ? 17 : q === 1 ? 11 : 7;
+  // Cluster of coconuts and fibrous dead drooping lower skirt fronds tucked beneath the crown at close range.
+  if (q === 0) {
+    for (let c = 0; c < 5; c++) {
+      const ca = (c / 5) * 6.283 + r() * 0.4;
+      ball(m, [top[0] + Math.cos(ca) * 0.17, top[1] - 0.16 - 0.06 * (c % 2), top[2] + Math.sin(ca) * 0.17], [0.095, 0.115, 0.095], c % 2 ? [0.22, 0.15, 0.07] : [0.18, 0.22, 0.06], -1, 0.22, 4, 7);
+    }
+    for (let d0 = 0; d0 < 4; d0++) {
+      const da = (d0 / 4) * 6.283 + r() * 0.8;
+      leafBlade(m, [top[0], top[1] - 0.18, top[2]], norm([Math.cos(da) * 0.65, -0.75, Math.sin(da) * 0.65]), [0, 1, 0], 2.1 + 0.5 * r(), 0.28, -24, mul(dry, 0.85 + 0.3 * r()), 0.4, 0.62, 4, 0.4, 0.35);
+    }
+  }
+  const fronds = q === 0 ? 20 : q === 1 ? 11 : 7;
   for (let f = 0; f < fronds; f++) {
     const a = (f / fronds) * 6.283 + r() * 0.5;
-    const rise = 0.9 - 1.5 * (f % 3) / 3 + (r() - 0.5) * 0.3;
+    const rise = 0.95 - 1.55 * (f % 3) / 3 + (r() - 0.5) * 0.28;
     let d = norm([Math.cos(a), rise, Math.sin(a)]);
-    const len = 3.6 * (0.8 + 0.4 * r());
+    const len = 3.7 * (0.8 + 0.4 * r());
     const pieces = q === 0 ? 4 : 2;
     if (q === 0) {
       // Close up: a frond of narrow leaflets, folded into a V along its stem and drooping at the tip.
-      leafBlade(m, top, d, [0, 1, 0], len, 0.34, -24, mul(leaf, 0.85 + 0.3 * r()), 0.5, 0.75 + 0.25 * r(), 6, 0.45, 0.5);
+      leafBlade(m, top, d, [0, 1, 0], len, 0.35, -24, mul(leaf, 0.85 + 0.3 * r()), 0.5, 0.75 + 0.25 * r(), 6, 0.45, 0.5);
       continue;
     }
     let p = top;
@@ -537,25 +550,40 @@ const CLUMPS = {
 
 function cactus(seed, q) {
   const r = rng(seed), m = new Mesh();
-  const col = [0.1, 0.19, 0.08];
-  const column = (base, d, len, rad, segs) => {
-    const path = [];
-    for (let i = 0; i <= segs; i++) {
-      const t = i / segs;
-      path.push({ p: add(base, mul(d, len * t)), r: rad * (i === segs ? 0.45 : 0.9 + 0.1 * Math.sin(t * 3)) });
-    }
-    m.tube(path, q === 0 ? 9 : 5, col, -6, () => 0, 1);
-    return path;
+  const baseCol = [0.085, 0.175, 0.072], ridgeCol = [0.145, 0.23, 0.105];
+  const ribs = q === 0 ? 14 : 9, sides = q === 0 ? ribs * 2 : q === 1 ? 14 : 6;
+  // Fluted pleated saguaro column with rounded dome cap and curved sweeping arms.
+  const fluted = (centerAt, radAt, rows, ribCount, isArm) => {
+    const e = 0.025;
+    turned(m, (t, a) => {
+      const c = centerAt(t), next = centerAt(Math.min(1, t + e)), prev = centerAt(Math.max(0, t - e));
+      const d = norm(sub(next, prev)), s1 = perp(d), s2 = cross(d, s1);
+      const dome = t > 0.9 ? Math.sqrt(Math.max(0.01, 1 - ((t - 0.9) / 0.1) ** 2)) : 1;
+      const pleat = q < 2 ? 1 + (isArm ? 0.11 : 0.13) * Math.cos(a * ribCount) * Math.min(1, (1 - t) * 7) : 1;
+      const rad = radAt(t) * dome * pleat;
+      return add(add(c, mul(s1, Math.cos(a) * rad)), mul(s2, Math.sin(a) * rad));
+    }, rows, sides, (t, a) => {
+      const crest = 0.5 + 0.5 * Math.cos(a * ribCount);
+      const woody = t < 0.08 && !isArm ? 1 - t / 0.08 : 0;
+      return mix3(mix3(baseCol, ridgeCol, crest * 0.85), [0.16, 0.13, 0.08], woody * 0.65);
+    }, -6, () => 0, (t, a) => 0.72 + 0.28 * (0.5 + 0.5 * Math.cos(a * ribCount)));
   };
   const h = 3.2 * (0.7 + 0.6 * r());
-  column([0, -0.1, 0], [0, 1, 0], h, 0.22, q === 0 ? 6 : 3);
+  fluted((t) => [Math.sin(t * 2.1 + seed) * 0.04, -0.1 + (h + 0.1) * t, Math.cos(t * 1.9 + seed) * 0.04],
+    (t) => 0.23 * (0.86 + 0.18 * Math.sin(t * Math.PI * 0.85)), q === 0 ? 12 : q === 1 ? 6 : 4, ribs, false);
   const arms = Math.floor(r() * 3.4);
   for (let a = 0; a < arms; a++) {
-    const ang = r() * 6.283, y = h * (0.35 + 0.3 * r());
-    const out = [Math.cos(ang), 0.15, Math.sin(ang)];
-    const elbow = add([0, y, 0], mul(out, 0.6));
-    column([0, y, 0], norm(out), 0.6, 0.15, 2);
-    column(elbow, [0, 1, 0], h * (0.25 + 0.25 * r()), 0.15, q === 0 ? 4 : 2);
+    const ang = a * 2.2 + r() * 1.4, y0 = h * (0.32 + 0.3 * r()), reach = 0.48 + 0.22 * r(), armH = h * (0.28 + 0.24 * r());
+    const cx = Math.cos(ang), cz = Math.sin(ang);
+    // Smoothly curved J-elbow transitioning from horizontal stem into vertical fluted arm.
+    fluted((t) => {
+      if (t < 0.35) {
+        const u = t / 0.35, bend = (u * Math.PI) / 2;
+        return [cx * (0.1 + reach * Math.sin(bend)), y0 + 0.22 * (1 - Math.cos(bend)), cz * (0.1 + reach * Math.sin(bend))];
+      }
+      const u = (t - 0.35) / 0.65;
+      return [cx * (0.1 + reach), y0 + 0.22 + armH * u, cz * (0.1 + reach)];
+    }, (t) => 0.155 * (t < 0.15 ? 0.62 + 0.38 * (t / 0.15) : 0.92 + 0.1 * Math.sin(t * 3.1)), q === 0 ? 10 : q === 1 ? 5 : 3, Math.max(8, ribs - 4), true);
   }
   return m.done();
 }
@@ -568,10 +596,14 @@ function boulder(seed, q, colour = [0.27, 0.26, 0.245], tile = -3, size = [1, 1,
   for (let i = 0; i < 9; i++) bumps.push({ d: norm([r() - 0.5, r() - 0.5, r() - 0.5]), a: 0.12 + 0.25 * r() });
   const squash = [(0.8 + 0.5 * r()) * size[0], (0.5 + 0.3 * r()) * size[1], (0.8 + 0.5 * r()) * size[2]];
   const shape = (d) => {
-    let rad = 0.75;
-    // Flat cuts through a ball give the facets of broken rock.
+    let rad = 0.76;
+    // Flat cleavage planes and stepped sedimentary bedding give natural fractured rock forms.
     for (const b of bumps) rad = Math.min(rad, (0.62 + b.a) / Math.max(0.2, dot(d, b.d) + 0.55));
-    if (big) rad += 0.028 * Math.sin(d[0] * 7.3 + seed) * Math.sin(d[1] * 6.1 + d[2] * 3.7) + 0.016 * Math.sin(d[2] * 14.9 + d[0] * 5.3) * Math.sin(d[1] * 12.7 + seed);
+    if (big) {
+      const strata = 0.022 * Math.sin(d[1] * 14.0 + d[0] * 3.2 + seed) * (0.5 + 0.5 * Math.cos(d[2] * 5.7));
+      const detail = 0.028 * Math.sin(d[0] * 7.3 + seed) * Math.sin(d[1] * 6.1 + d[2] * 3.7) + 0.017 * Math.sin(d[2] * 15.3 + d[0] * 5.7) * Math.sin(d[1] * 13.1 + seed);
+      rad += strata + detail;
+    }
     return [d[0] * rad * squash[0], d[1] * rad * squash[1] + 0.1, d[2] * rad * squash[2]];
   };
   const faces = [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]], [[0, 1, 0], [0, 0, 1], [1, 0, 0]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]], [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [0, 1, 0], [1, 0, 0]]];
@@ -618,15 +650,21 @@ function fallenStick(variant, q) {
   }
   return m.done();
 }
-/** A drift of dead leaves on the ground, each curled a little, in browns, rust and ochre. */
+/** A drift of dead leaves on the ground, each curled and veined, in browns, rust, russet and ochre. */
 function leafLitter(variant, q) {
   const r = rng(6001 + variant * 17), m = new Mesh();
-  const cols = [[0.42, 0.25, 0.1], [0.55, 0.36, 0.12], [0.36, 0.16, 0.08], [0.3, 0.24, 0.12], [0.6, 0.45, 0.18]];
-  const count = q === 0 ? 14 : q === 1 ? 7 : 3;
+  const cols = [[0.42, 0.24, 0.095], [0.56, 0.36, 0.115], [0.36, 0.145, 0.068], [0.28, 0.21, 0.105], [0.62, 0.44, 0.16], [0.48, 0.18, 0.065]];
+  const count = q === 0 ? 15 : q === 1 ? 7 : 3;
   for (let i = 0; i < count; i++) {
-    const a = r() * 6.28, rad = 0.4 * Math.sqrt(r());
-    const base = [Math.cos(a) * rad, 0.008 + 0.012 * r(), Math.sin(a) * rad];
-    const turnA = r() * 6.28, size = 0.08 + 0.06 * r();
+    const a = r() * 6.28, rad = 0.42 * Math.sqrt(r());
+    const base = [Math.cos(a) * rad, 0.008 + 0.014 * r(), Math.sin(a) * rad];
+    const turnA = r() * 6.28, size = 0.085 + 0.065 * r();
+    if (q === 0) {
+      const dir = norm([Math.cos(turnA), 0.18 * (r() - 0.35), Math.sin(turnA)]);
+      const up = norm([(r() - 0.5) * 0.35, 1, (r() - 0.5) * 0.35]);
+      leafBlade(m, base, dir, up, size, 0.58 + 0.2 * r(), -20, pick(r, cols), 0.04, 0.68 + 0.32 * r(), 2, 0.35, -0.35 + 0.7 * r());
+      continue;
+    }
     const along = [Math.cos(turnA) * size, 0.015 * (r() - 0.3), Math.sin(turnA) * size];
     const across = mul(norm([-Math.sin(turnA), 0, Math.cos(turnA)]), size * 0.45);
     m.card(sub(base, mul(along, 0.5)), across, along, 0, pick(r, cols), 0.05, 0.7 + 0.3 * r(), null, 0);
@@ -646,11 +684,15 @@ function coral(seed, variant, q) {
   const r = rng(seed);
   const col = CORAL_COLOURS[Math.floor(r() * CORAL_COLOURS.length)];
   if (variant === 2) {
-    // A dome of brain coral, a little lopsided, in at the foot where it meets the rock.
-    const m = new Mesh(), wide = 0.62 + 0.3 * r(), high = 0.5 + 0.25 * r(), turn = r() * 6.283, tint = mul(col, 0.75);
-    const lump = (t, a) => 1 + 0.07 * Math.sin(3 * a + turn) * (1 - t) + 0.05 * Math.sin(5 * a - turn * 2 + 4 * t);
-    turned(m, (t, a) => { const rise = -0.35 + 1.92 * t, rad = wide * Math.cos(rise) * lump(t, a); return [Math.cos(a) * rad, 0.18 + high * Math.sin(rise), Math.sin(a) * rad]; },
-      q === 0 ? 14 : q === 1 ? 7 : 4, q === 0 ? 28 : q === 1 ? 14 : 8, () => tint, -27, undefined, (t) => 0.45 + 0.55 * Math.min(1, t * 2.2));
+    // A dome of brain coral with sculpted meandering 3D labyrinth ridges and recessed grooves.
+    const m = new Mesh(), wide = 0.62 + 0.3 * r(), high = 0.5 + 0.25 * r(), turn = r() * 6.283, tint = mul(col, 0.78);
+    const groove = (t, a) => {
+      const warp = 1.4 * Math.sin(a * 4 + t * 7 + turn) + 0.8 * Math.cos(a * 7 - t * 9);
+      return Math.sin(a * 11 + t * 18 + warp) * Math.sin(Math.PI * Math.min(1, t * 1.15));
+    };
+    const lump = (t, a) => 1 + 0.07 * Math.sin(3 * a + turn) * (1 - t) + 0.05 * Math.sin(5 * a - turn * 2 + 4 * t) + (q === 0 ? 0.036 * groove(t, a) : 0);
+    turned(m, (t, a) => { const rise = -0.35 + 1.92 * t, rad = wide * Math.cos(rise) * lump(t, a); return [Math.cos(a) * rad, 0.18 + high * Math.sin(rise) + (q === 0 ? 0.016 * groove(t, a) : 0), Math.sin(a) * rad]; },
+      q === 0 ? 18 : q === 1 ? 8 : 4, q === 0 ? 34 : q === 1 ? 14 : 8, (t, a) => mul(tint, 0.82 + 0.28 * (0.5 + 0.5 * groove(t, a))), -27, undefined, (t, a) => (0.45 + 0.55 * Math.min(1, t * 2.2)) * (0.85 + 0.15 * groove(t, a)));
     return m.done();
   }
   return tree({ ...STAGHORN, bark: col }, seed, q);
@@ -1166,48 +1208,80 @@ function ventSmoke(variant, q) {
   }
   return m.done();
 }
-/** Jellyfish: a bell over trailing tentacles. The bell pulses; the deep kind glows. */
+/** Jellyfish: a ribbed translucent dome with scalloped lappets, frilled oral arms, and sinuous trailing tentacles. */
 function jellyfish(variant, q) {
   const r = rng(variant * 31 + 5), m = new Mesh();
   const glow = variant === 2;
   const tile = glow ? -16 : -13;
-  const col = [[0.6, 0.64, 0.75], [0.75, 0.38, 0.14], [0.25, 0.65, 1.0]][variant];
-  const sides = q === 0 ? 12 : 7;
-  const bell = [];
-  for (let i = 0; i <= 5; i++) { const t = i / 5; bell.push({ p: [0, 0.26 * Math.sin(t * Math.PI / 2) , 0], r: 0.32 * Math.cos(t * Math.PI / 2) + 0.002 }); }
-  m.tube(bell, sides, col, tile, () => 1, glow ? 0.6 : 1);
-  if (q < 2) m.tube(bell.map((s) => ({ p: [0, s.p[1] - 0.04, 0], r: s.r * 0.7 })), sides, mul(col, 0.7), tile, () => 1, glow ? 0.9 : 0.6);
-  const tentacles = q === 0 ? 14 : 6;
+  const col = [[0.66, 0.72, 0.86], [0.85, 0.42, 0.14], [0.22, 0.72, 1.0]][variant];
+  const core = [[0.82, 0.56, 0.72], [0.92, 0.62, 0.28], [0.55, 0.9, 1.0]][variant];
+  const rows = q === 0 ? 14 : q === 1 ? 8 : 5, sides = q === 0 ? 28 : q === 1 ? 14 : 8;
+  // Sculpted umbrella bell with subtle radial lobes and inward-curled scalloped margin.
+  turned(m, (t, a) => {
+    const phi = t * Math.PI * 0.58, lobe = 1 + 0.045 * Math.cos(a * 8) * Math.sin(phi * 1.4);
+    const rad = 0.33 * Math.sin(phi) * lobe + 0.003;
+    const y = 0.27 * Math.cos(phi) - 0.03 * Math.sin(phi * 2) * (1 - 0.5 * Math.cos(a * 8));
+    return [Math.cos(a) * rad, y, Math.sin(a) * rad];
+  }, rows, sides, (t, a) => mix3(core, col, Math.min(1, t * 1.35 + 0.1 * Math.cos(a * 8))), tile, () => 1, (t) => (glow ? 0.65 + 0.35 * t : 0.7 + 0.3 * t));
+  // Inner gonad / subumbrella dome for translucent layered depth.
+  if (q < 2) turned(m, (t, a) => {
+    const phi = t * Math.PI * 0.52, rad = 0.22 * Math.sin(phi) * (1 + 0.08 * Math.cos(a * 4)) + 0.002;
+    return [Math.cos(a) * rad, 0.2 * Math.cos(phi) + 0.01, Math.sin(a) * rad];
+  }, q === 0 ? 8 : 4, q === 0 ? 18 : 8, (t) => mul(core, 0.75 + 0.25 * (1 - t)), tile, () => 1, () => (glow ? 0.95 : 0.65));
+  const tentacles = q === 0 ? 22 : q === 1 ? 10 : 5;
   for (let i = 0; i < tentacles; i++) {
-    const a = (i / tentacles) * 6.28, len = (variant === 1 ? 1.8 : 0.9) * (0.7 + 0.5 * r());
-    const s0 = [Math.cos(a) * 0.3, 0.01, Math.sin(a) * 0.3];
-    const path = [];
-    for (let k = 0; k <= 4; k++) { const t = k / 4; path.push({ p: add(s0, [-Math.cos(a) * 0.08 * t, -len * t, -Math.sin(a) * 0.08 * t]), r: 0.006 }); }
-    m.tube(path, 3, mul(col, 1.1), tile, (p) => 2 + Math.min(1, -p[1] / len), glow ? 0.8 : 1);
+    const a = (i / tentacles) * 6.283, len = (variant === 1 ? 1.9 : 1.05) * (0.7 + 0.5 * r());
+    const s0 = [Math.cos(a) * 0.29, -0.02, Math.sin(a) * 0.29];
+    const segs = q === 0 ? 9 : 4, path = [], phase = r() * 6.28;
+    for (let k = 0; k <= segs; k++) {
+      const t = k / segs, wave = 0.05 * Math.sin(t * 7 + phase) * t;
+      path.push({ p: add(s0, [(-Math.cos(a) * 0.07 + Math.sin(a) * wave) * t, -len * t, (-Math.sin(a) * 0.07 - Math.cos(a) * wave) * t]), r: 0.0055 * (1 - 0.65 * t) + 0.001 });
+    }
+    m.tube(path, q === 0 ? 4 : 3, mul(col, 1.1), tile, (p) => 2 + Math.min(1, -p[1] / len), glow ? 0.85 : 1);
   }
-  if (variant !== 2 && q === 0) for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * 6.28 + 0.4;
-    const path = [];
-    for (let k = 0; k <= 4; k++) { const t = k / 4; path.push({ p: [Math.cos(a) * 0.05 * (1 + t), -0.7 * t, Math.sin(a) * 0.05 * (1 + t)], r: 0.03 * (1 - 0.6 * t) }); }
-    m.tube(path, 4, mul(col, 1.15), tile, (p) => 2 + Math.min(1, -p[1] / 0.7));
+  // Four ribbon-like frilled oral arms descending from the center.
+  if (variant !== 2 && q < 2) for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * 6.283 + 0.4, armLen = variant === 1 ? 1.1 : 0.78;
+    ribbon(m, [Math.cos(a) * 0.04, 0.03, Math.sin(a) * 0.04], [Math.cos(a) * 0.08, -1, Math.sin(a) * 0.08], [-Math.sin(a), 0, Math.cos(a)], armLen, 0.065, q === 0 ? 12 : 5, core, mul(col, 0.85), (_, t) => 2 + t * 0.85, 0.45, i * 1.7, 2);
   }
   return m.done();
 }
-/** A crab, facing +z so that it walks sideways along x. Legs are marked to move. */
+/** A crab, facing +z so that it walks sideways along x. Sculpted carapace, articulated curved legs, and chelae pincers. */
 function crab(variant, q) {
   const m = new Mesh();
-  const col = [[0.62, 0.16, 0.08], [0.58, 0.47, 0.32], [0.82, 0.8, 0.74]][variant];
-  ball(m, [0, 0.09, 0], [0.12, 0.05, 0.09], (p) => mul(col, 0.8 + 0.3 * Math.max(0, p[1] - 0.07) * 15), -12, 0, q === 0 ? 4 : 3, q === 0 ? 8 : 5);
+  const col = [[0.64, 0.16, 0.07], [0.58, 0.46, 0.3], [0.84, 0.8, 0.72]][variant];
+  const belly = mul(col, 0.72), dark = mul(col, 0.45);
+  // Sculpted trapezoidal notched carapace (wider in front with subtle marginal serrations).
+  turned(m, (t, a) => {
+    const phi = t * Math.PI, ca = Math.cos(a), sa = Math.sin(a), s = Math.sin(phi), y0 = Math.cos(phi);
+    const frontW = 1 + 0.16 * Math.max(0, sa), notch = 1 + 0.04 * Math.cos(a * 10) * Math.max(0, sa);
+    const dome = y0 > 0 ? 0.052 * y0 : 0.032 * y0;
+    return [ca * 0.13 * s * frontW * notch, 0.088 + dome + 0.008 * Math.cos(ca * 5) * Math.max(0, y0), sa * 0.095 * s * (sa < 0 ? 0.88 : 1)];
+  }, q === 0 ? 10 : 5, q === 0 ? 22 : 10, (t, a) => (Math.cos(t * Math.PI) > 0 ? mul(col, 0.82 + 0.34 * Math.sin(t * Math.PI) + 0.1 * Math.cos(a * 6)) : belly), -12, () => 0);
   for (const side of [-1, 1]) {
+    // Four articulated walking legs (coxa -> merus -> carpus -> propodus -> pointed dactyl tip).
     for (let i = 0; i < 4; i++) {
-      const z = -0.06 + 0.035 * i;
-      m.tube([{ p: [side * 0.1, 0.08, z], r: 0.014 }, { p: [side * 0.2, 0.14, z * 1.4], r: 0.011 }, { p: [side * 0.28, 0.0, z * 1.8], r: 0.006 }], 3, mul(col, 0.9), -12, (p) => (Math.abs(p[0]) > 0.12 ? 1 : 0));
+      const z = -0.062 + 0.038 * i, fan = (i - 1.5) * 0.035, reach = i === 3 ? 0.92 : 1;
+      const pts = [
+        { p: [side * 0.1, 0.078, z], r: 0.015 },
+        { p: [side * 0.185 * reach, 0.132, z + fan * 0.7], r: 0.014 },
+        { p: [side * 0.245 * reach, 0.115, z + fan * 1.1], r: 0.011 },
+        { p: [side * 0.285 * reach, 0.055, z + fan * 1.4], r: 0.008 },
+        { p: [side * 0.305 * reach, 0.0, z + fan * 1.6], r: 0.0025 },
+      ];
+      m.tube(pts, q === 0 ? 6 : 3, mul(col, 0.88), -12, (p) => (Math.abs(p[0]) > 0.115 ? 1 : 0), 1, (p, u) => mix3(col, dark, u * 0.45));
     }
-    // Claws reach forward.
-    const elbow = [side * 0.12, 0.12, 0.14], hand = [side * 0.08, 0.1, 0.22];
-    m.tube([{ p: [side * 0.07, 0.09, 0.07], r: 0.015 }, { p: elbow, r: 0.014 }, { p: hand, r: 0.02 }], 3, col, -12, () => 0);
-    ball(m, add(hand, [0, 0, 0.03]), [0.03, 0.022, 0.04], mul(col, 1.1), -12, 0, 3, 4);
-    if (q === 0) ball(m, [side * 0.03, 0.15, 0.08], [0.008, 0.02, 0.008], [0.05, 0.05, 0.05], -12, 0, 2, 4);
+    // Muscular cheliped arm and curved dual-finger pincer (propodus + movable dactyl).
+    const shoulder = [side * 0.085, 0.082, 0.07], elbow = [side * 0.155, 0.105, 0.135], wrist = [side * 0.125, 0.105, 0.195];
+    m.tube([{ p: shoulder, r: 0.017 }, { p: elbow, r: 0.02 }, { p: wrist, r: 0.024 }], q === 0 ? 7 : 4, col, -12, () => 0);
+    // Fixed lower finger and curved upper pincer claw.
+    m.tube([{ p: wrist, r: 0.026 }, { p: [side * 0.08, 0.095, 0.245], r: 0.022 }, { p: [side * 0.035, 0.085, 0.265], r: 0.005 }], q === 0 ? 7 : 4, mul(col, 1.08), -12, () => 0);
+    m.tube([{ p: [side * 0.105, 0.115, 0.215], r: 0.014 }, { p: [side * 0.065, 0.122, 0.255], r: 0.011 }, { p: [side * 0.032, 0.104, 0.268], r: 0.003 }], q === 0 ? 6 : 3, dark, -12, () => 0);
+    // Stalked compound eyes.
+    if (q < 2) {
+      m.tube([{ p: [side * 0.038, 0.115, 0.082], r: 0.0055 }, { p: [side * 0.044, 0.152, 0.096], r: 0.005 }], 5, col, -12, () => 0);
+      ball(m, [side * 0.045, 0.158, 0.098], [0.0085, 0.009, 0.0085], [0.02, 0.02, 0.025], -12, 0, 4, 7);
+    }
   }
   return m.done();
 }
@@ -1234,48 +1308,106 @@ const BIRDS = [
   { body: [0.05, 0.05, 0.06], wing: [0.06, 0.06, 0.07], tip: [0.04, 0.04, 0.05] },
   { body: [0.4, 0.28, 0.16], wing: [0.34, 0.24, 0.14], tip: [0.15, 0.1, 0.06] },
 ];
-/** A bird in flight, nose along +x. Wing vertices carry their reach for the wingbeat. */
+/** A bird in flight, nose along +x. Sculpted aerodynamic fuselage, cambered multi-segment wings with primaries, and fanned tail. */
 function bird(variant, q) {
   const m = new Mesh(), b = BIRDS[variant];
-  ball(m, [0, 0, 0], [0.24, 0.06, 0.065], (p) => (p[1] < -0.02 && variant === 2 ? [0.7, 0.62, 0.5] : b.body), -11, 0, 3, q === 0 ? 6 : 4);
-  ball(m, [0.25, 0.03, 0], [0.06, 0.05, 0.05], b.body, -11, 0, 3, 4);
-  tri(m, [0.3, 0.03, -0.012], [0.38, 0.02, 0], [0.3, 0.03, 0.012], [0.8, 0.6, 0.15], -11, 0);
-  tri(m, [-0.2, 0, 0], [-0.38, 0.01, -0.09], [-0.38, 0.01, 0.09], b.wing, -11, 0);
+  const under = variant === 2 ? [0.74, 0.65, 0.52] : b.body;
+  // Smooth aerodynamic torso -> neck -> head profile.
+  turned(m, (t, a) => {
+    const x = -0.24 + 0.56 * t, ca = Math.cos(a), sa = Math.sin(a);
+    const body = Math.sin(Math.PI * Math.min(1, t * 1.12)) ** 0.72 * (t < 0.72 ? 0.072 : 0.052);
+    const neck = t > 0.66 && t < 0.84 ? 0.72 : 1, head = t >= 0.84 ? 1.15 * Math.sin(Math.PI * Math.min(1, (t - 0.8) / 0.22)) ** 0.5 : 1;
+    const r = Math.max(0.004, body * neck * head);
+    const lift = t > 0.68 ? 0.032 * Math.sin(((t - 0.68) / 0.32) * Math.PI * 0.65) : 0;
+    return [x, lift + sa * r * 0.92, ca * r];
+  }, q === 0 ? 14 : 6, q === 0 ? 12 : 6, (t, a) => (Math.sin(a) < -0.15 ? under : b.body), -11, () => 0);
+  // Sculpted beak (hooked on raptor variant 2) and dark eyes.
+  m.tube([{ p: [0.31, 0.036, 0], r: 0.015 }, { p: [0.37, 0.03, 0], r: 0.008 }, { p: [0.41, variant === 2 ? 0.014 : 0.025, 0], r: 0.0015 }], q === 0 ? 6 : 3, variant === 1 ? [0.06, 0.06, 0.07] : [0.85, 0.64, 0.14], -11, () => 0);
+  if (q === 0) for (const s of [-1, 1]) ball(m, [0.285, 0.046, s * 0.036], [0.009, 0.009, 0.006], [0.01, 0.01, 0.012], -11, 0, 3, 5);
+  // Fanned tail feathers.
+  const tSegs = q === 0 ? 6 : 3;
+  for (let i = 0; i < tSegs; i++) {
+    const u0 = (i / tSegs) * 2 - 1, u1 = ((i + 1) / tSegs) * 2 - 1;
+    const r0 = 0.22 - 0.02 * u0 * u0, r1 = 0.22 - 0.02 * u1 * u1;
+    tri(m, [-0.21, 0.005, u0 * 0.025], [-0.21 - r0, 0.008, u0 * 0.12], [-0.21 - r1, 0.008, u1 * 0.12], b.wing, -11, 0);
+    tri(m, [-0.21, 0.005, u0 * 0.025], [-0.21 - r1, 0.008, u1 * 0.12], [-0.21, 0.005, u1 * 0.025], b.tip, -11, 0);
+  }
+  // Cambered swept airfoil wings with smooth spanwise taper & dihedral.
+  const spanSegs = q === 0 ? 10 : 4, chordSegs = q === 0 ? 3 : 1;
   for (const s of [-1, 1]) {
-    const root0 = [0.1, 0.01, s * 0.05], root1 = [-0.08, 0.01, s * 0.05];
-    const mid0 = [0.08, 0.02, s * 0.42], mid1 = [-0.1, 0.02, s * 0.42];
-    const tip = [-0.12, 0.0, s * 0.82];
-    const reach = (p) => Math.min(1, Math.abs(p[2]) / 0.82) + 0.001;
-    tri(m, root0, mid0, root1, b.wing, -11, reach);
-    tri(m, root1, mid0, mid1, b.wing, -11, reach);
-    tri(m, mid0, tip, mid1, b.tip, -11, reach);
+    const reach = (p) => Math.min(1, Math.abs(p[2]) / 0.86) + 0.001;
+    const pt = (u, v) => {
+      const z = s * (0.045 + 0.82 * u);
+      const lead = u < 0.45 ? 0.12 + 0.05 * (u / 0.45) : 0.17 - 0.22 * ((u - 0.45) / 0.55) ** 1.4;
+      const chord = 0.2 * (u < 0.45 ? 1.0 - 0.08 * u : Math.max(0.14, 1 - 0.86 * ((u - 0.45) / 0.55) ** 1.35));
+      const camber = 0.026 * Math.sin(Math.PI * v) * (1 - 0.65 * u) + 0.03 * Math.sin(Math.PI * u) * (1 - 0.3 * u);
+      return [lead - chord * v, 0.015 + camber, z];
+    };
+    for (let i = 0; i < spanSegs; i++) for (let j = 0; j < chordSegs; j++) {
+      const u0 = i / spanSegs, u1 = (i + 1) / spanSegs, v0 = j / chordSegs, v1 = (j + 1) / chordSegs;
+      const col = u0 > 0.68 ? b.tip : b.wing;
+      const a = pt(u0, v0), c = pt(u1, v0), d = pt(u0, v1), e = pt(u1, v1);
+      tri(m, a, c, d, col, -11, reach); tri(m, d, c, e, col, -11, reach);
+    }
   }
   return m.done();
 }
-/** A butterfly: two pairs of coloured wings on a thin body. */
+/** A butterfly: scalloped curved forewings & hindwings with rich venation bands, segmented body, and clubbed antennae. */
 function butterfly(variant, q) {
   const m = new Mesh();
-  const [inner, edge] = [[[0.95, 0.45, 0.05], [0.05, 0.03, 0.02]], [[0.1, 0.35, 0.95], [0.05, 0.08, 0.2]], [[0.95, 0.92, 0.6], [0.6, 0.55, 0.25]]][variant];
-  m.tube([{ p: [0.025, 0, 0], r: 0.004 }, { p: [-0.025, 0, 0], r: 0.003 }], 3, [0.05, 0.04, 0.03], -14, () => 0);
+  const [inner, mid, edge] = [
+    [[0.96, 0.48, 0.04], [0.85, 0.32, 0.02], [0.04, 0.03, 0.025]],
+    [[0.08, 0.48, 0.98], [0.04, 0.24, 0.72], [0.03, 0.05, 0.14]],
+    [[0.96, 0.92, 0.54], [0.86, 0.76, 0.28], [0.35, 0.28, 0.12]],
+  ][variant];
+  m.tube([{ p: [0.024, 0.002, 0], r: 0.0045 }, { p: [0.008, 0.003, 0], r: 0.0055 }, { p: [-0.012, 0.001, 0], r: 0.0038 }, { p: [-0.03, -0.001, 0], r: 0.0018 }], q === 0 ? 6 : 3, [0.04, 0.035, 0.03], -14, () => 0);
+  if (q === 0) for (const s of [-1, 1]) m.tube([{ p: [0.024, 0.003, s * 0.002], r: 0.0008 }, { p: [0.036, 0.011, s * 0.009], r: 0.0006 }, { p: [0.042, 0.015, s * 0.014], r: 0.0013 }], 4, [0.05, 0.04, 0.03], -14, () => 0);
+  const segs = q === 0 ? 7 : 3;
   for (const s of [-1, 1]) {
-    const reach = (p) => (Math.abs(p[2]) > 0.002 ? 1 : 0);
-    const c = (p) => (Math.abs(p[2]) > 0.045 ? edge : inner);
-    tri(m, [0.01, 0, s * 0.003], [0.04, 0.005, s * 0.05], [0.0, 0.005, s * 0.065], c, -14, reach);
-    tri(m, [0.01, 0, s * 0.003], [0.0, 0.005, s * 0.065], [-0.012, 0, s * 0.02], c, -14, reach);
-    tri(m, [-0.005, 0, s * 0.003], [-0.008, 0.002, s * 0.045], [-0.035, 0, s * 0.035], c, -14, reach);
+    const reach = (p) => Math.min(1, Math.abs(p[2]) / 0.068);
+    // Curved scalloped forewing fan + hindwing fan.
+    const fan = (origin, a0, a1, radOf, colOf) => {
+      for (let i = 0; i < segs; i++) {
+        const u0 = i / segs, u1 = (i + 1) / segs, ang0 = a0 + (a1 - a0) * u0, ang1 = a0 + (a1 - a0) * u1;
+        const r0 = radOf(u0), r1 = radOf(u1);
+        const m0 = [origin[0] + Math.cos(ang0) * r0 * 0.55, 0.006, s * (0.003 + Math.sin(ang0) * r0 * 0.55)];
+        const m1 = [origin[0] + Math.cos(ang1) * r1 * 0.55, 0.006, s * (0.003 + Math.sin(ang1) * r1 * 0.55)];
+        const t0 = [origin[0] + Math.cos(ang0) * r0, 0.003, s * (0.003 + Math.sin(ang0) * r0)];
+        const t1 = [origin[0] + Math.cos(ang1) * r1, 0.003, s * (0.003 + Math.sin(ang1) * r1)];
+        tri(m, origin, m0, m1, inner, -14, reach);
+        tri(m, m0, t0, t1, colOf(u0), -14, reach);
+        tri(m, m0, t1, m1, colOf(u1), -14, reach);
+      }
+    };
+    fan([0.012, 0.002, s * 0.003], 0.38, 1.92, (u) => (0.068 - 0.016 * u) * (0.94 + 0.06 * Math.sin(u * 18)), (u) => (u < 0.25 || u > 0.85 ? edge : mid));
+    fan([-0.004, 0.001, s * 0.003], 1.55, 2.82, (u) => (0.048 - 0.01 * u) * (0.92 + 0.08 * Math.sin(u * 15)), (u) => (u > 0.72 ? edge : mid));
   }
   return m.done();
 }
-/** A dragonfly: a long bright abdomen and four clear wings held flat. */
+/** A dragonfly: compound-eye head, armored thorax, segmented iridescent abdomen, and four slender veined wings. */
 function dragonfly(variant, q) {
   const m = new Mesh();
-  const col = [[0.1, 0.4, 0.8], [0.15, 0.6, 0.2], [0.75, 0.12, 0.08]][variant];
-  m.tube([{ p: [0.03, 0, 0], r: 0.008 }, { p: [0.0, 0, 0], r: 0.007 }, { p: [-0.07, 0, 0], r: 0.003 }], 4, col, -14, () => 0);
-  ball(m, [0.038, 0.002, 0], [0.008, 0.008, 0.01], [0.15, 0.2, 0.25], -14, 0, 2, 4);
-  const wing = [0.7, 0.75, 0.8];
-  for (const s of [-1, 1]) for (const x of [0.018, 0.0]) {
-    tri(m, [x + 0.006, 0.004, s * 0.004], [x + 0.004, 0.004, s * 0.065], [x - 0.008, 0.004, s * 0.06], wing, -14, (p) => (Math.abs(p[2]) > 0.005 ? 1 : 0));
-    tri(m, [x + 0.006, 0.004, s * 0.004], [x - 0.008, 0.004, s * 0.06], [x - 0.008, 0.004, s * 0.004], wing, -14, (p) => (Math.abs(p[2]) > 0.005 ? 1 : 0));
+  const col = [[0.08, 0.48, 0.92], [0.12, 0.68, 0.24], [0.82, 0.14, 0.06]][variant];
+  const dark = mul(col, 0.38);
+  // Sculpted segmented abdomen & thorax.
+  m.tube([
+    { p: [0.028, 0.001, 0], r: 0.0075 }, { p: [0.012, 0.004, 0], r: 0.0095 }, { p: [-0.004, 0.001, 0], r: 0.0055 },
+    { p: [-0.024, 0, 0], r: 0.0042 }, { p: [-0.048, -0.001, 0], r: 0.0036 }, { p: [-0.072, -0.002, 0], r: 0.003 }, { p: [-0.084, -0.002, 0], r: 0.0014 },
+  ], q === 0 ? 8 : 4, col, -14, () => 0, 1, (p, u) => (Math.sin(u * 38) > 0.55 ? dark : col));
+  // Large wraparound compound eyes.
+  for (const s of [-1, 1]) ball(m, [0.036, 0.003, s * 0.005], [0.0085, 0.0085, 0.0075], [0.08, 0.22, 0.28], -14, 0, q === 0 ? 5 : 2, q === 0 ? 8 : 4);
+  const wing = [0.76, 0.84, 0.92], vein = [0.32, 0.36, 0.4];
+  const segs = q === 0 ? 5 : 2;
+  for (const s of [-1, 1]) for (const [x0, len, sweep] of [[0.016, 0.074, 0.006], [0.002, 0.068, -0.008]]) {
+    const reach = (p) => Math.min(1, Math.abs(p[2]) / len);
+    for (let i = 0; i < segs; i++) {
+      const u0 = i / segs, u1 = (i + 1) / segs;
+      const w0 = 0.011 * Math.sin(Math.PI * Math.min(1, 0.14 + u0 * 0.84)), w1 = 0.011 * Math.sin(Math.PI * Math.min(1, 0.14 + u1 * 0.84));
+      const z0 = s * (0.005 + len * u0), z1 = s * (0.005 + len * u1), c0 = x0 + sweep * u0, c1 = x0 + sweep * u1;
+      const colW = i === segs - 1 ? vein : wing;
+      tri(m, [c0 + w0 * 0.4, 0.005, z0], [c1 + w1 * 0.4, 0.005, z1], [c0 - w0, 0.004, z0], colW, -14, reach);
+      tri(m, [c0 - w0, 0.004, z0], [c1 + w1 * 0.4, 0.005, z1], [c1 - w1, 0.004, z1], colW, -14, reach);
+    }
   }
   return m.done();
 }
@@ -1341,52 +1473,76 @@ function beetle(variant, q) {
   }
   return m.done();
 }
-/** Deep sea fish with lights of their own: an anglerfish, a lanternfish, a dragonfish. */
+/** Deep sea fish with lights of their own: sculpted anglerfish with fang jaw, lanternfish, and dragonfish. */
 function deepFish(variant, q) {
   const m = new Mesh();
   const lure = [0.35, 0.95, 1.0];
   if (variant === 0) {
-    ball(m, [0, 0, 0], [0.3, 0.24, 0.2], [0.05, 0.04, 0.04], -8, 0, q === 0 ? 5 : 3, q === 0 ? 8 : 5);
-    tri(m, [0.28, -0.02, -0.16], [0.4, -0.15, 0], [0.28, -0.02, 0.16], [0.12, 0.05, 0.05], -8, 0);
-    tri(m, [-0.25, 0, 0], [-0.48, 0.16, 0], [-0.48, -0.16, 0], [0.04, 0.035, 0.035], -8, 0);
-    m.tube([{ p: [0.15, 0.22, 0], r: 0.008 }, { p: [0.32, 0.4, 0], r: 0.006 }, { p: [0.46, 0.34, 0], r: 0.005 }], 3, [0.06, 0.05, 0.05], -8, () => 0);
-    ball(m, [0.47, 0.32, 0], [0.035, 0.035, 0.035], lure, -17, 0, 3, 5, 2.5);
+    // Sculpted bulbous anglerfish body tapering cleanly to a rayed caudal tail.
+    turned(m, (t, a) => {
+      const x = 0.28 - 0.62 * t, r = (0.24 * Math.sin(Math.PI * Math.min(1, t ** 0.65)) + 0.025) * (1 - 0.35 * t);
+      return [x, Math.sin(a) * r * 0.95, Math.cos(a) * r * 0.82];
+    }, q === 0 ? 14 : 6, q === 0 ? 14 : 6, (t, a) => (Math.sin(a) < -0.2 ? [0.035, 0.03, 0.032] : [0.065, 0.05, 0.048]), -8, () => 0);
+    // Underbite jaw arch with curved needle fangs.
+    m.tube([{ p: [0.16, -0.06, -0.14], r: 0.024 }, { p: [0.35, -0.12, -0.08], r: 0.02 }, { p: [0.42, -0.13, 0], r: 0.022 }, { p: [0.35, -0.12, 0.08], r: 0.02 }, { p: [0.16, -0.06, 0.14], r: 0.024 }], q === 0 ? 7 : 4, [0.08, 0.04, 0.04], -8, () => 0);
+    if (q === 0) for (let i = -3; i <= 3; i++) {
+      const ang = i * 0.34, z = Math.sin(ang) * 0.11, x = 0.39 - Math.abs(i) * 0.028;
+      m.tube([{ p: [x, -0.11, z], r: 0.008 }, { p: [x - 0.01, -0.015, z * 0.88], r: 0.0015 }], 4, [0.76, 0.72, 0.62], -8, () => 0);
+    }
+    // Rayed tail fin & pectoral fins.
+    for (let i = -2; i <= 2; i++) tri(m, [-0.3, 0, 0], [-0.52, i * 0.075 + 0.03, 0.005 * i], [-0.52, i * 0.075 - 0.03, -0.005 * i], [0.045, 0.038, 0.04], -8, 0);
+    for (const s of [-1, 1]) {
+      tri(m, [0.02, -0.04, s * 0.16], [-0.08, 0.02, s * 0.28], [-0.1, -0.1, s * 0.25], [0.05, 0.04, 0.04], -8, 0);
+      if (q === 0) ball(m, [0.22, 0.08, s * 0.125], [0.022, 0.022, 0.014], [0.22, 0.34, 0.36], -8, 0, 4, 6);
+    }
+    m.tube([{ p: [0.15, 0.21, 0], r: 0.009 }, { p: [0.33, 0.4, 0], r: 0.006 }, { p: [0.48, 0.33, 0], r: 0.004 }], q === 0 ? 6 : 3, [0.06, 0.05, 0.05], -8, () => 0);
+    ball(m, [0.49, 0.31, 0], [0.038, 0.038, 0.038], lure, -17, 0, 5, 8, 2.6);
     return m.done();
   }
   if (variant === 1) {
-    fishBody(m, q, 0.8, 0.13, 0.07, (p) => (p[1] > 0.04 ? [0.08, 0.09, 0.12] : [0.4, 0.42, 0.45]));
-    tri(m, [-0.34, 0, 0], [-0.5, 0.12, 0], [-0.5, -0.12, 0], [0.1, 0.1, 0.12], -8, 0);
-    if (q === 0) for (let i = 0; i < 7; i++) ball(m, [0.3 - i * 0.09, -0.08, 0.04], [0.012, 0.012, 0.012], lure, -17, 0, 2, 4, 1.5);
+    fishBody(m, q, 0.82, 0.135, 0.075, (p) => (p[1] > 0.04 ? [0.07, 0.09, 0.13] : [0.42, 0.46, 0.52]));
+    tri(m, [-0.35, 0, 0], [-0.54, 0.15, 0], [-0.46, 0, 0], [0.1, 0.11, 0.14], -8, 0);
+    tri(m, [-0.35, 0, 0], [-0.46, 0, 0], [-0.54, -0.15, 0], [0.1, 0.11, 0.14], -8, 0);
+    tri(m, [0.04, 0.11, 0], [-0.12, 0.19, 0], [-0.16, 0.08, 0], [0.09, 0.1, 0.12], -8, 0);
+    if (q === 0) for (const s of [-1, 1]) {
+      ball(m, [0.3, 0.03, s * 0.052], [0.024, 0.024, 0.01], [0.15, 0.25, 0.32], -8, 0, 4, 6);
+      for (let i = 0; i < 8; i++) ball(m, [0.28 - i * 0.08, -0.075, s * 0.045], [0.011, 0.011, 0.011], lure, -17, 0, 3, 5, 1.6);
+    }
     return m.done();
   }
-  fishBody(m, q, 1.6, 0.09, 0.06, () => [0.03, 0.03, 0.04]);
-  m.tube([{ p: [0.7, -0.08, 0], r: 0.005 }, { p: [0.72, -0.3, 0], r: 0.004 }], 3, [0.05, 0.05, 0.05], -8, () => 0);
-  ball(m, [0.72, -0.32, 0], [0.025, 0.025, 0.025], [1.0, 0.35, 0.3], -17, 0, 2, 4, 2);
-  if (q === 0) for (let i = 0; i < 9; i++) ball(m, [0.6 - i * 0.14, -0.06, 0.04], [0.01, 0.01, 0.01], lure, -17, 0, 2, 4, 1.2);
+  fishBody(m, q, 1.65, 0.095, 0.062, () => [0.028, 0.03, 0.04]);
+  tri(m, [-0.74, 0, 0], [-0.96, 0.13, 0], [-0.88, 0, 0], [0.04, 0.04, 0.05], -8, 0);
+  tri(m, [-0.74, 0, 0], [-0.88, 0, 0], [-0.96, -0.13, 0], [0.04, 0.04, 0.05], -8, 0);
+  m.tube([{ p: [0.72, -0.07, 0], r: 0.0055 }, { p: [0.76, -0.22, 0], r: 0.0045 }, { p: [0.72, -0.34, 0], r: 0.0035 }], 4, [0.05, 0.05, 0.05], -8, () => 0);
+  ball(m, [0.72, -0.36, 0], [0.028, 0.028, 0.028], [1.0, 0.32, 0.25], -17, 0, 4, 6, 2.2);
+  if (q === 0) for (const s of [-1, 1]) for (let i = 0; i < 9; i++) ball(m, [0.6 - i * 0.14, -0.055, s * 0.042], [0.01, 0.01, 0.01], lure, -17, 0, 3, 5, 1.3);
   return m.done();
 }
-/** On the sea floor: a sea star, a brittle star, or an urchin. */
+/** On the sea floor: a sculpted five-armed sea star, a sinuous brittle star, or a spined sea urchin. */
 function seaStar(variant, q) {
   const r = rng(variant * 13 + 1), m = new Mesh();
   if (variant === 2) {
-    const col = [0.15, 0.05, 0.12];
-    ball(m, [0, 0.05, 0], [0.07, 0.05, 0.07], col, -3, 0, 3, 6);
-    if (q === 0) for (let i = 0; i < 40; i++) {
-      const d = norm([r() - 0.5, r() * 0.8, r() - 0.5]);
-      m.tube([{ p: add([0, 0.05, 0], mul(d, 0.06)), r: 0.004 }, { p: add([0, 0.05, 0], mul(d, 0.17)), r: 0.001 }], 3, col, -1, () => 0);
+    const col = [0.16, 0.045, 0.14];
+    ball(m, [0, 0.05, 0], [0.072, 0.052, 0.072], col, -3, 0, q === 0 ? 6 : 3, q === 0 ? 12 : 6);
+    for (let i = 0; i < (q === 0 ? 52 : 16); i++) {
+      const y = 0.05 + 0.9 * (i / (q === 0 ? 52 : 16)), a = i * 2.39996, w = Math.sqrt(Math.max(0, 1 - y * y));
+      const d = norm([Math.cos(a) * w, y, Math.sin(a) * w]);
+      m.tube([{ p: add([0, 0.05, 0], mul(d, 0.06)), r: 0.0042 }, { p: add([0, 0.05, 0], mul(d, 0.18 + 0.04 * r())), r: 0.0009 }], 3, col, -1, () => 0);
     }
     return m.done();
   }
-  const col = variant === 0 ? pick(r, [[0.85, 0.35, 0.1], [0.5, 0.15, 0.45]]) : [0.45, 0.38, 0.32];
+  const col = variant === 0 ? pick(r, [[0.88, 0.34, 0.08], [0.58, 0.14, 0.42], [0.18, 0.46, 0.82]]) : [0.46, 0.38, 0.32];
   const thin = variant === 1;
-  ball(m, [0, 0.02, 0], thin ? [0.04, 0.015, 0.04] : [0.06, 0.03, 0.06], col, -3, 0, 3, 6);
+  ball(m, [0, 0.022, 0], thin ? [0.042, 0.016, 0.042] : [0.068, 0.036, 0.068], col, -3, 0, q === 0 ? 6 : 3, q === 0 ? 12 : 6);
+  const segs = q === 0 ? 7 : 3;
   for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * 6.28, len = thin ? 0.3 : 0.16, path = [];
-    for (let k = 0; k <= 3; k++) {
-      const t = k / 3, curl = thin ? Math.sin(t * 2.5 + i) * 0.4 : 0;
-      path.push({ p: [Math.cos(a + curl * t) * len * t, 0.02 - 0.01 * t, Math.sin(a + curl * t) * len * t], r: (thin ? 0.008 : 0.032) * (1 - 0.75 * t) + 0.002 });
+    const a = (i / 5) * 6.283 + 0.12 * (r() - 0.5), len = thin ? 0.32 : 0.185, path = [];
+    for (let k = 0; k <= segs; k++) {
+      const t = k / segs, curl = thin ? Math.sin(t * 3.2 + i * 1.4) * 0.45 : Math.sin(t * 1.8 + i) * 0.12;
+      const rad = (thin ? 0.0085 : 0.038 * (1 - 0.8 * t ** 0.85)) * (1 - 0.4 * (thin ? t : 0)) + 0.002;
+      path.push({ p: [Math.cos(a + curl * t) * len * t, 0.024 - 0.014 * t + (thin ? 0 : 0.004 * Math.sin(t * 18)), Math.sin(a + curl * t) * len * t], r: rad });
     }
-    m.tube(path, q === 0 ? 4 : 3, col, -3, () => 0);
+    m.tube(path, q === 0 ? 7 : 3, col, -3, () => 0, 1, (p, u) => mul(col, 0.78 + 0.34 * (1 - u)));
   }
   return m.done();
 }
@@ -1441,39 +1597,87 @@ export function buildPlant(kind, variant, q) {
 const TILE = 512;
 const DRAWN = 256; // tiles are laid out on a 256 grid and drawn at twice that
 
-function drawLeaf(g, x, y, angle, len, wide, light) {
+function drawLeaf(g, x, y, angle, len, wide, light, style = 'serrated') {
   g.save();
   g.translate(x, y); g.rotate(angle);
-  const l = Math.round(95 + 150 * light);
-  // No two leaves on a twig are the same green: some lean yellow, some blue.
+  const l = Math.round(92 + 154 * light);
+  // Natural botanical chroma spread: sunlit warm yellow-greens to deep shaded blue-greens.
   const warm = Math.sin(x * 12.9898 + y * 78.233) * 0.5 + 0.5;
-  const red = 0.74 + 0.22 * warm, blue = 0.62 + 0.2 * (1 - warm);
+  const red = style === 'needle' ? 0.56 + 0.2 * warm : 0.72 + 0.25 * warm;
+  const blue = style === 'needle' ? 0.66 + 0.24 * (1 - warm) : 0.58 + 0.22 * (1 - warm);
   const shape = () => {
     g.beginPath();
-    g.moveTo(0, 0);
-    g.bezierCurveTo(wide, -len * 0.3, wide * 0.8, -len * 0.8, 0, -len);
-    g.bezierCurveTo(-wide * 0.8, -len * 0.8, -wide, -len * 0.3, 0, 0);
+    if (style === 'lobed' && wide > 3) {
+      // Sculpted oak-like lobed leaf silhouette.
+      const lobes = 5;
+      g.moveTo(0, 0);
+      for (let i = 1; i <= lobes * 2; i++) {
+        const t = i / (lobes * 2), env = Math.sin(Math.PI * Math.pow(t, 0.85));
+        const rW = wide * env * (i % 2 ? 1.12 : 0.64);
+        g.lineTo(rW, -len * t);
+      }
+      g.lineTo(0, -len);
+      for (let i = lobes * 2 - 1; i >= 1; i--) {
+        const t = i / (lobes * 2), env = Math.sin(Math.PI * Math.pow(t, 0.85));
+        const rW = wide * env * (i % 2 ? 1.12 : 0.64);
+        g.lineTo(-rW, -len * t);
+      }
+      g.closePath();
+    } else if (style === 'serrated' && wide > 3.2) {
+      // Finely serrated beech/birch/elm margin.
+      const teeth = 7;
+      g.moveTo(0, 0);
+      for (let i = 1; i <= teeth * 2; i++) {
+        const t = i / (teeth * 2), env = Math.sin(Math.PI * Math.pow(t, 0.78));
+        const rW = wide * env * (i % 2 ? 1.05 : 0.88);
+        g.lineTo(rW, -len * t);
+      }
+      g.lineTo(0, -len);
+      for (let i = teeth * 2 - 1; i >= 1; i--) {
+        const t = i / (teeth * 2), env = Math.sin(Math.PI * Math.pow(t, 0.78));
+        const rW = wide * env * (i % 2 ? 1.05 : 0.88);
+        g.lineTo(-rW, -len * t);
+      }
+      g.closePath();
+    } else if (style === 'lance' || style === 'needle') {
+      g.moveTo(0, 0);
+      g.quadraticCurveTo(wide * 0.9, -len * 0.35, 0, -len);
+      g.quadraticCurveTo(-wide * 0.9, -len * 0.35, 0, 0);
+    } else {
+      g.moveTo(0, 0);
+      g.bezierCurveTo(wide * 1.06, -len * 0.28, wide * 0.84, -len * 0.78, 0, -len);
+      g.bezierCurveTo(-wide * 0.84, -len * 0.78, -wide * 1.06, -len * 0.28, 0, 0);
+    }
   };
-  // A dark rim under each leaf reads as the shade it casts on the leaves below.
-  if (wide > 2) { g.save(); g.translate(0.8, 1.3); g.fillStyle = 'rgba(52,74,40,0.9)'; shape(); g.fill(); g.restore(); }
-  // Darker toward the stalk and one edge, lighter toward the tip, as a curved blade catches light.
-  const fill = g.createLinearGradient(-wide * 0.6, 0, wide * 0.5, -len);
-  fill.addColorStop(0, `rgb(${Math.round(l * red * 0.72)},${Math.round(l * 0.78)},${Math.round(l * blue * 0.7)})`);
-  fill.addColorStop(1, `rgb(${Math.round(l * red)},${l},${Math.round(l * blue)})`);
+  // Soft ambient occlusion cast onto lower leaves in the cluster.
+  if (wide > 2) { g.save(); g.translate(0.9, 1.4); g.fillStyle = 'rgba(38,56,28,0.88)'; shape(); g.fill(); g.restore(); }
+  // Multi-stop leaf lamina shading: deep petiole base, warm sunlit outer blade, slight fold contrast across midrib.
+  const fill = g.createLinearGradient(-wide * 0.65, 0, wide * 0.55, -len);
+  fill.addColorStop(0, `rgb(${Math.round(l * red * 0.66)},${Math.round(l * 0.74)},${Math.round(l * blue * 0.64)})`);
+  fill.addColorStop(0.55, `rgb(${Math.round(l * red * 0.94)},${Math.round(l * 0.96)},${Math.round(l * blue * 0.88)})`);
+  fill.addColorStop(1, `rgb(${Math.min(255, Math.round(l * red * 1.08))},${Math.min(255, Math.round(l * 1.05))},${Math.round(l * blue * 0.92)})`);
   g.fillStyle = fill;
   shape();
   g.fill();
-  if (wide > 2.5) {
+  if (wide > 2.4) {
     g.save(); shape(); g.clip();
-    g.strokeStyle = 'rgba(255,255,225,0.22)'; g.lineWidth = Math.max(0.4, wide * 0.045);
-    for (let k = 1; k <= 5; k++) for (const side of [-1, 1]) {
-      const at = -len * (0.1 + 0.15 * k);
-      g.beginPath(); g.moveTo(0, at); g.lineTo(side * wide, at - len * 0.16); g.stroke();
+    // Fold shading across the midrib (one half catches slightly more skylight than the other).
+    g.fillStyle = 'rgba(20,38,16,0.14)';
+    g.fillRect(-wide * 1.2, -len, wide * 1.2, len);
+    // Curved pinnate secondary veins arching gracefully toward the leaf margin.
+    const veins = style === 'tropical' ? 8 : 6;
+    g.strokeStyle = style === 'tropical' ? 'rgba(245,255,210,0.34)' : 'rgba(250,255,220,0.24)';
+    g.lineWidth = Math.max(0.45, wide * (style === 'tropical' ? 0.055 : 0.042));
+    for (let k = 1; k <= veins; k++) for (const side of [-1, 1]) {
+      const at = -len * (0.08 + (0.82 * k) / (veins + 1));
+      g.beginPath(); g.moveTo(0, at); g.quadraticCurveTo(side * wide * 0.55, at - len * 0.07, side * wide * 1.05, at - len * 0.19); g.stroke();
     }
+    // Subtle translucent sunlit leaf rim.
+    g.strokeStyle = 'rgba(235,255,180,0.16)'; g.lineWidth = 0.8; shape(); g.stroke();
     g.restore();
   }
-  g.strokeStyle = 'rgba(255,255,235,0.4)'; g.lineWidth = Math.max(0.5, wide * 0.07);
-  g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -len * 0.92); g.stroke();
+  g.strokeStyle = 'rgba(245,252,215,0.44)'; g.lineWidth = Math.max(0.5, wide * 0.075);
+  g.beginPath(); g.moveTo(0, 1.2); g.lineTo(0, -len * 0.94); g.stroke();
   g.restore();
 }
 
@@ -1489,15 +1693,15 @@ function twig(g, r, x, y, angle, len, depth, leaf) {
   while (len > leaf.gap && !inCrown(x + Math.sin(angle) * len, y - Math.cos(angle) * len, r)) len *= 0.85;
   if (len <= leaf.gap) return;
   const ex = x + Math.sin(angle) * len, ey = y - Math.cos(angle) * len;
-  g.strokeStyle = 'rgb(150,128,100)'; g.lineWidth = 1 + depth * 1.3;
+  g.strokeStyle = leaf.wood ?? 'rgb(138,114,86)'; g.lineWidth = 1 + depth * 1.25;
   g.beginPath(); g.moveTo(x, y); g.lineTo(ex, ey); g.stroke();
   const steps = Math.ceil(len / leaf.gap);
   for (let i = 1; i <= steps; i++) {
     const t = i / steps, px = x + (ex - x) * t, py = y + (ey - y) * t;
     if (!inCrown(px, py, r)) continue;
-    for (const side of [-1, 1]) if (r() < leaf.chance) drawLeaf(g, px, py, angle + side * (leaf.angle + (r() - 0.5) * 0.5), leaf.len * (0.7 + 0.6 * r()), leaf.wide * (0.7 + 0.6 * r()), r());
+    for (const side of [-1, 1]) if (r() < leaf.chance) drawLeaf(g, px, py, angle + side * (leaf.angle + (r() - 0.5) * 0.5), leaf.len * (0.7 + 0.6 * r()), leaf.wide * (0.7 + 0.6 * r()), r(), leaf.style);
   }
-  if (leaf.tip && inCrown(ex, ey, r)) drawLeaf(g, ex, ey, angle + (r() - 0.5) * 0.4, leaf.len, leaf.wide, r());
+  if (leaf.tip && inCrown(ex, ey, r)) drawLeaf(g, ex, ey, angle + (r() - 0.5) * 0.4, leaf.len, leaf.wide, r(), leaf.style);
   if (depth > 0) for (let k = 0; k < leaf.forks; k++) {
     const t = 0.3 + 0.7 * r();
     twig(g, r, x + (ex - x) * t, y + (ey - y) * t, angle + (r() < 0.5 ? -1 : 1) * (0.45 + 0.5 * r()), len * (0.5 + 0.25 * r()), depth - 1, leaf);
@@ -1507,43 +1711,45 @@ function twig(g, r, x, y, angle, len, depth, leaf) {
 function drawTile(g, tile) {
   const r = rng(1000 + tile * 37);
   const cx = DRAWN / 2, by = DRAWN - 6;
-  if (tile === 0) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.62, 150 + 50 * r(), 2, { gap: 10, chance: 0.8, angle: 0.95, len: 21, wide: 7.5, tip: true, forks: 4 });
-  if (tile === 1) for (let k = 0; k < 5; k++) twig(g, r, cx, by, (k - 2) * 0.36, 190 - 30 * Math.abs(k - 2), 1, { gap: 2.6, chance: 0.98, angle: 1.0, len: 15, wide: 1.5, tip: false, forks: 4 });
+  if (tile === 0) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.62, 150 + 50 * r(), 2, { gap: 9.5, chance: 0.84, angle: 0.95, len: 22, wide: 8.0, tip: true, forks: 4, style: k % 2 ? 'lobed' : 'serrated' });
+  if (tile === 1) for (let k = 0; k < 5; k++) twig(g, r, cx, by, (k - 2) * 0.36, 190 - 30 * Math.abs(k - 2), 1, { gap: 2.3, chance: 0.98, angle: 0.98, len: 16, wide: 1.55, tip: false, forks: 4, style: 'needle', wood: 'rgb(122,86,62)' });
   if (tile === 2) {
-    g.strokeStyle = 'rgb(190,200,140)'; g.lineWidth = 5;
+    g.strokeStyle = 'rgb(185,198,132)'; g.lineWidth = 4.6;
     g.beginPath(); g.moveTo(cx, DRAWN); g.lineTo(cx, 0); g.stroke();
-    for (let y = DRAWN - 4; y > 4; y -= 6.5) for (const side of [-1, 1]) drawLeaf(g, cx, y, side * (1.15 + 0.1 * r()), (DRAWN / 2 - 8) * (0.75 + 0.25 * Math.sin((y / DRAWN) * 3.1)) * (0.9 + 0.2 * r()), 5.5, r());
+    for (let y = DRAWN - 4; y > 4; y -= 6.0) for (const side of [-1, 1]) drawLeaf(g, cx, y, side * (1.15 + 0.1 * r()), (DRAWN / 2 - 7) * (0.75 + 0.25 * Math.sin((y / DRAWN) * 3.1)) * (0.9 + 0.2 * r()), 5.4, r(), 'lance');
   }
   if (tile === 3) {
-    g.strokeStyle = 'rgb(170,190,130)'; g.lineWidth = 3;
+    g.strokeStyle = 'rgb(165,188,122)'; g.lineWidth = 2.8;
     g.beginPath(); g.moveTo(cx, DRAWN); g.lineTo(cx, 6); g.stroke();
-    for (let y = DRAWN - 14; y > 8; y -= 11) {
+    for (let y = DRAWN - 14; y > 8; y -= 10.5) {
       const reach = (DRAWN / 2 - 10) * Math.min(1, (y / DRAWN) * 1.6 + 0.08) * Math.min(1, (DRAWN - y) / 40 + 0.25);
       for (const side of [-1, 1]) {
-        for (let s = 6; s < reach; s += 6.5) drawLeaf(g, cx + side * s, y - s * 0.22, side * 0.25, 10 * (1 - (s / reach) * 0.6) + 3, 3.6, r());
+        for (let s = 6; s < reach; s += 6.0) drawLeaf(g, cx + side * s, y - s * 0.22, side * 0.25, 10.5 * (1 - (s / reach) * 0.6) + 3, 3.6, r(), 'serrated');
         g.beginPath(); g.lineWidth = 1.2; g.moveTo(cx, y); g.lineTo(cx + side * reach, y - reach * 0.22); g.stroke();
       }
     }
   }
-  if (tile === 4) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.5, 150 + 50 * r(), 2, { gap: 5, chance: 0.95, angle: 1.2, len: 11, wide: 3.2, tip: false, forks: 3 });
-  if (tile === 5) for (let b = 0; b < 30; b++) {
-    const lean = (r() - 0.5) * 1.3, h = DRAWN * (0.5 + 0.48 * r()), w = 3 + 4 * r();
-    const x0 = cx + (r() - 0.5) * 60, tipx = x0 + lean * h * 0.7;
-    const l = Math.round(150 + 100 * r());
+  if (tile === 4) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.5, 150 + 50 * r(), 2, { gap: 4.8, chance: 0.95, angle: 1.2, len: 11.5, wide: 3.1, tip: false, forks: 3, style: 'lance' });
+  if (tile === 5) for (let b = 0; b < 34; b++) {
+    const lean = (r() - 0.5) * 1.35, h = DRAWN * (0.48 + 0.5 * r()), w = 2.6 + 3.6 * r();
+    const x0 = cx + (r() - 0.5) * 66, tipx = x0 + lean * h * 0.72;
+    const l = Math.round(145 + 105 * r()), straw = r() > 0.82;
     const grad = g.createLinearGradient(0, DRAWN, 0, DRAWN - h);
-    grad.addColorStop(0, `rgb(${Math.round(l * 0.6)},${Math.round(l * 0.7)},${Math.round(l * 0.45)})`);
-    grad.addColorStop(1, `rgb(${Math.round(l * 0.95)},${l},${Math.round(l * 0.7)})`);
+    grad.addColorStop(0, straw ? `rgb(${Math.round(l * 0.78)},${Math.round(l * 0.66)},${Math.round(l * 0.34)})` : `rgb(${Math.round(l * 0.56)},${Math.round(l * 0.68)},${Math.round(l * 0.4)})`);
+    grad.addColorStop(1, straw ? `rgb(${Math.min(255, Math.round(l * 1.05))},${Math.round(l * 0.9)},${Math.round(l * 0.5)})` : `rgb(${Math.round(l * 0.94)},${l},${Math.round(l * 0.64)})`);
     g.fillStyle = grad;
     g.beginPath(); g.moveTo(x0 - w, DRAWN); g.quadraticCurveTo(x0 - w * 0.4 + lean * h * 0.2, DRAWN - h * 0.6, tipx, DRAWN - h);
     g.quadraticCurveTo(x0 + w * 0.4 + lean * h * 0.2, DRAWN - h * 0.6, x0 + w, DRAWN); g.fill();
+    g.strokeStyle = 'rgba(245,255,215,0.28)'; g.lineWidth = 0.7;
+    g.beginPath(); g.moveTo(x0, DRAWN); g.quadraticCurveTo(x0 + lean * h * 0.2, DRAWN - h * 0.6, tipx, DRAWN - h); g.stroke();
   }
-  if (tile === 6) for (let k = 0; k < 9; k++) {
-    const a = (k - 4) * 0.36 + (r() - 0.5) * 0.2, stem = 50 + 60 * r();
+  if (tile === 6) for (let k = 0; k < 10; k++) {
+    const a = (k - 4.5) * 0.34 + (r() - 0.5) * 0.18, stem = 48 + 60 * r();
     const x = cx + Math.sin(a) * stem, y = by - Math.cos(a) * stem;
-    g.strokeStyle = 'rgb(150,150,110)'; g.lineWidth = 2.5; g.beginPath(); g.moveTo(cx, by); g.lineTo(x, y); g.stroke();
-    drawLeaf(g, x, y, a + (r() - 0.5) * 0.5, 95 + 30 * r(), 30 + 10 * r(), r());
+    g.strokeStyle = 'rgb(138,142,98)'; g.lineWidth = 2.6; g.beginPath(); g.moveTo(cx, by); g.lineTo(x, y); g.stroke();
+    drawLeaf(g, x, y, a + (r() - 0.5) * 0.45, 96 + 32 * r(), 31 + 10 * r(), r(), 'tropical');
   }
-  if (tile === 7) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.55, 140 + 60 * r(), 3, { gap: 14, chance: 0.4, angle: 0.8, len: 11, wide: 3.5, tip: true, forks: 3 });
+  if (tile === 7) for (let k = 0; k < 4; k++) twig(g, r, cx, by, (k - 1.5) * 0.55, 140 + 60 * r(), 3, { gap: 13, chance: 0.46, angle: 0.8, len: 11.5, wide: 3.6, tip: true, forks: 3, style: 'serrated' });
 }
 
 /** The alpha below which the plant shader drops a pixel of a leaf card. */

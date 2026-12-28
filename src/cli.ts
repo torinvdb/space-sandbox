@@ -16,7 +16,9 @@ import { bakeRegion, type Coast } from './core/region.ts';
 import { CREATURE_FORMAT, ROLES, checkRole, creatureFile, removeCreature, roleOf, worldOf, writeCreature } from './creature.ts';
 import { runDoctor } from './doctor.ts';
 import { DEFAULTS, validateRecipe, type Recipe } from './recipe.ts';
-import { ANIMALS, TRAITS, animal, evolve, fitness, randomCreature, readGenome, type Genome } from '../viewer/sim/genome.js';
+import { ANIMALS, TRAITS, animal, evolve, express, fitness, randomCreature, readGenome, type Genome } from '../viewer/sim/genome.js';
+import { buildBeast } from '../viewer/beasts.js';
+import { exportGlb } from '../viewer/gltf.js';
 import { systemEvents } from '../viewer/sim/smallbodies.js';
 import { SYSTEM_DEFAULTS, buildSystem, validateSystemRecipe, type StarSystem, type SystemRecipe } from './core/system.ts';
 import { planetHistory, regionHistory } from './life.ts';
@@ -84,7 +86,8 @@ Creatures:
       --evolve <n>               Let it adapt to that planet for n generations. --seed <n> gives another line.
       --place [--role <role>]    Let it live on that planet as grazer, heavy, hunter, flyer or swimmer. Default: what it is made for
       --remove <role>            Give that role back to the planet's own animals.
-      --out <file>               Save the creature.
+      --out <file>               Save the creature JSON.
+      --glb <file>               Export the creature mesh as a glTF 2.0 binary (.glb).
 
 Star systems:
   events <system> [options]      List dated events: comets at their closest, meteor showers.
@@ -450,6 +453,11 @@ function creature(args: string[]) {
   if (generations) genome = evolve(genome, world, { generations, seed: option(args, '--seed') ?? '1' }).creature;
   const out = option(args, '--out');
   if (out) writeCreature(out, genome);
+  const glb = option(args, '--glb');
+  if (glb) {
+    mkdirSync(dirname(resolve(glb)), { recursive: true });
+    writeFileSync(glb, exportGlb(buildBeast(express(genome), 0), { name: genome.name, scale: genome.size }));
+  }
   let placed: { role: string; file: string } | undefined;
   if (args.includes('--place')) {
     const role = option(args, '--role') ?? roleOf(genome);
@@ -463,7 +471,7 @@ function creature(args: string[]) {
   const now = fitness(genome, world), round = (v: number) => Number(v.toPrecision(3));
   return {
     ok: true, creature: genome, massKg: round(now.massKg), topSpeedKmh: round(now.speedMs * 3.6), fit: round(now.fit), reasons: Object.fromEntries(Object.entries(now.reasons).map(([k, v]) => [k, round(v)])),
-    ...(dir ? { planet: dir, world } : {}), ...(generations ? { generations, fitBefore: round(before) } : {}), ...(out ? { file: out } : {}), ...(placed ? { placed } : {}),
+    ...(dir ? { planet: dir, world } : {}), ...(generations ? { generations, fitBefore: round(before) } : {}), ...(out ? { file: out } : {}), ...(glb ? { glb } : {}), ...(placed ? { placed } : {}),
   };
 }
 

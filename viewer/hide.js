@@ -31,8 +31,8 @@ export function coatOf(plan, s, eyes) {
   const lay = (x, y, z, n) => [x * n, (y - z) * n];
   /** A lion's mane: how much of it covers a point. Its back edge runs out in locks. */
   const mane = hunter && marks === 'mane' && !plan.swim ? (x, y, z) => clamp((x - plan.length * 0.25 + 0.03 * Math.sin(y * 43 + z * 31) + 0.022 * Math.sin(y * 97 - z * 61 + x * 20)) * 9) * clamp((s.poll[0] + 0.05 - x + 0.35 * (s.poll[1] - y)) * 14) * clamp((y - 0.5) * 8) : null;
-  // Fair hair frames the face and darkens toward the shoulders and the breast.
-  const maneHair = (x, y, z) => mul(mix(mul(plan.coat, 0.6), mul(dark, 0.55), 0.25 + 0.75 * clamp((s.poll[0] - x) * 2.2 + (s.poll[1] - y) * 1.9)), 1 + 0.22 * Math.sin(y * 71 + z * 53 + x * 17) * Math.sin(y * 29 - z * 37));
+  // Fair golden hair frames the face and transitions smoothly to rich warm umber across the shoulders and breast.
+  const maneHair = (x, y, z) => mul(mix(mul(plan.coat, 0.74), mul(dark, 0.62), 0.18 + 0.82 * clamp((s.poll[0] - x) * 1.9 + (s.poll[1] - y) * 1.65)), 1 + 0.11 * Math.sin(y * 53 + z * 41 + x * 13) * Math.sin(y * 23 - z * 29));
   /** Where a bird with a bare neck and legs has no feathers, 0 to 1. */
   const naked = marks === 'bare' && s.legs.length ? (x, y, limb) => Math.max(clamp((limb - 0.35) * 5) * clamp((plan.back - g * 1.15 - y) * 12), clamp((y - s.spine[0][1] - (s.spine[1][1] - s.spine[0][1]) * 0.35) * 14) * clamp((x - plan.length * 0.47) * 16)) : null;
   /** How strongly the pattern marks a point, 0 to 1, and the colour it has there. limb is the share of the point that is leg. */
@@ -67,6 +67,14 @@ export function coatOf(plan, s, eyes) {
     if (!naked) c = mix(c, under, 0.85 * (1 - 0.9 * limb) * clamp((keel + 0.02 - y + stain) * 7) * clamp((y - 0.36) * 9 + (s.legs.length ? 0 : 9)));
     if (s.legs.length && !naked) c = mix(c, under, 0.8 * clamp((0.62 - y) * 6) * clamp((y - 0.34) * 9) * clamp((g * 0.38 - z) * 25));
     if (furry) c = mix(c, mul(plan.coat, 0.62), clamp((y - plan.back + 0.05) * 14) * clamp(1.6 - z * 24));
+    // Five curved lateral gill slits behind the head on sharks.
+    if (head === 'shark' && z > g * 0.25) {
+      const gx = x - (s.poll[0] - plan.length * 0.14), gy = y - (plan.back - g * 0.95);
+      if (gx > -0.18 && gx < 0.08 && Math.abs(gy) < g * 0.46) {
+        const slit = Math.sin((gx + 0.18) * 125) * clamp(1 - Math.abs(gy) / (g * 0.44));
+        if (slit > 0.72) c = mix(c, [0.04, 0.045, 0.055], 0.72 * clamp((slit - 0.72) * 5));
+      }
+    }
     const [ink, share] = mark(x, y, z, c, limb); c = mix(c, ink, share);
     if (furry && (marks !== 'plain' && marks !== 'stripes' && !hunter || heavy)) c = mix(c, dark, 0.6 * clamp((0.3 - y) * 6));
     // Pale throat and lips, a dark bridge to the nose, a pale ring round the eye with a dark corner.

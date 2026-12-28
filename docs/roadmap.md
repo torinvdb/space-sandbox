@@ -29,7 +29,7 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - Water moves by a shallow-water model on the patch grid, 5 m to a cell. Rivers are held near their baked level by springs, and rain runs off far faster than real rain. There are no waterfalls.
 - Clouds on the ground view are one layer of volumes with a bank of low cloud under it and a sheet of cirrus above. There are no rain shafts under single clouds. The planet view has three layers. March steps show as a fine dither, most at low `quality`.
 - Lightning casts no shadows. Thunder has the right delay for its distance but does not echo off hills.
-- The moon seen from the ground has no phases.
+- The moon seen from the ground renders spherical solar phases and procedural maria albedo, though it does not cast directional phase-modulated lunar shadows.
 - Local lights (vents, glowing animals, fireflies, the lamp) cast no shadows, and only the eight nearest are used at a time.
 - The ground view has only been run in a software renderer. Its speed on a real graphics card is not measured.
 - Weather is simulated in the viewers on a 128 by 64 grid, about 300 km a cell on an Earth-sized world. Fronts and storm spirals below that size are drawn, not simulated.
@@ -39,7 +39,7 @@ Each phase ends at a gate that is checked with pictures and numbers. No phase st
 - Turtles, rays, sharks, octopuses, reef fish, crabs, insects and jellyfish follow fixed paths. Grazers, predators, birds and schooling fish near the eye move by themselves, but they do not steer round trees or rocks.
 - A kill seen on the ground is real to the slow simulation, which removes the animal and feeds the pack. The slow simulation also makes its own kills, which are not acted out.
 - Animals have the outer shape of muscle over bone, not a layer of simulated muscle. Skin does not slide, and fat, moult and antler growth are left out. Only the nearest six carry layered fur.
-- Skin follows at most three bones, blended by matrix. A joint bent far loses a little of its thickness, and muscles do not bulge as they work.
+- Skin follows at most three bones using Dual-Quaternion Skinning to preserve joint volume, though simulated muscle bulge and sliding fascia are not yet modelled.
 - Limb proportions are measured for nine species. The other animals, and every random one, take theirs from a scale between a slow heavy animal and a runner. Horns and coat patterns are drawn from the planet's seed and can sit on a body that has other horns on Earth.
 - A hunter's success is not set directly. It follows from speed, turning, stamina and how soon it is seen, and was only compared with field studies in rough terms.
 - Drinking, the daily rest and hunts run on the view's own clock, a few minutes apart, so there is something to see. Thirst has no effect on the slow simulation.

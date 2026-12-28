@@ -8,7 +8,7 @@ export const BONES: string[];
 export const LEGS: string[];
 export const CODE: number;
 export function packShade(shade: number, bone: number, share: number): number;
-export const SCALES: number, FEATHERED: number, SCALED: number, HIDE: number, BARE: number, FURRED: number, SHELLS: number;
+export const SCALES: number, FEATHERED: number, SCALED: number, HIDE: number, HAIR_CARD: number, BARE: number, FURRED: number, SHELLS: number;
 export const LEG_BONES: number, WING_BONES: number, WINGS: number, MOST_LIMBS: number;
 export const BONE_COUNT: number;
 export function froude(speed: number, shoulderM: number): number;

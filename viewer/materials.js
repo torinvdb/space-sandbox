@@ -202,84 +202,102 @@ fn look(p: vec2f) -> Look {
 `;
 // How each surface is made. l is the point being drawn, p its place on the tile, t the tint of the world's minerals.
 const MAKE = {
-  // Turf seen from above: crumbly earth, a mat of dead blades, and short green shoots.
+  // Turf seen from above: crumbly humus earth, warm dry thatch, moss pockets, and dense multi-tone green shoots.
   turf: /* wgsl */ `
-    let heap = rough(p, 6, 4, 10u); l.h = 0.16 * heap + 0.1 * crumbs(p, 70, 11u); l.c = vec3f(0.075, 0.055, 0.035) * (0.6 + 0.7 * grit);
-    for (var k = 0u; k < 7u; k++) { strands(&l, p, 22 + i32(k) * 2, 20u + k, 0.13, 0.0024, 0.95, 0.12 + 0.09 * f32(k) + 0.14 * heap, 0.12, vec3f(0.36, 0.28, 0.145), vec3f(0.12, 0.09, 0.05)); }
-    for (var k = 0u; k < 7u; k++) { strands(&l, p, 26 + i32(k) * 2, 40u + k, 0.085, 0.0027, 0.3 + 0.7 * smoothstep(0.35, 0.65, wave(p, vec2i(9), 50u)), 0.42 + 0.06 * f32(k) + 0.12 * heap, 0.16, vec3f(0.16, 0.21, 0.06), vec3f(0.05, 0.095, 0.022)); }`,
-  // The forest floor: black mould, broken bits, then leaves on leaves, and twigs that fell last.
+    let heap = rough(p, 6, 4, 10u); let damp = smoothstep(0.62, 0.28, heap);
+    l.h = 0.16 * heap + 0.11 * crumbs(p, 72, 11u); l.c = vec3f(0.068, 0.048, 0.03) * (0.58 + 0.72 * grit) * (1.0 - 0.22 * damp); l.rough = mix(0.88, 0.68, damp);
+    for (var k = 0u; k < 7u; k++) { strands(&l, p, 22 + i32(k) * 2, 20u + k, 0.13, 0.0024, 0.95, 0.12 + 0.09 * f32(k) + 0.14 * heap, 0.12, vec3f(0.38, 0.29, 0.14), vec3f(0.11, 0.082, 0.045)); }
+    for (var k = 0u; k < 7u; k++) { strands(&l, p, 26 + i32(k) * 2, 40u + k, 0.09, 0.0027, 0.34 + 0.66 * smoothstep(0.32, 0.64, wave(p, vec2i(9), 50u)), 0.42 + 0.06 * f32(k) + 0.12 * heap, 0.16, vec3f(0.175, 0.235, 0.062), vec3f(0.045, 0.095, 0.02)); }
+    l.rough = mix(l.rough, 0.58, smoothstep(0.55, 0.85, l.h));`,
+  // The forest floor: rich damp leaf mould, decayed fragments, layered curled veined leaves, and fallen twigs.
   'leaf litter': /* wgsl */ `
-    let heap = rough(p, 5, 3, 60u); l.h = 0.1 * heap + 0.06 * crumbs(p, 120, 61u); l.c = vec3f(0.04, 0.029, 0.02) * (0.6 + 0.8 * grit);
-    leaves(&l, p, 60, 62u, 0.035, 0.9, 0.12, 0.08); leaves(&l, p, 28, 63u, 0.075, 0.95, 0.2 + 0.1 * heap, 0.15); leaves(&l, p, 24, 64u, 0.085, 0.95, 0.3 + 0.14 * heap, 0.18);
-    leaves(&l, p, 21, 65u, 0.1, 0.85, 0.42 + 0.16 * heap, 0.2);
-    strands(&l, p, 9, 66u, 0.24, 0.0042, 0.35, 0.62, 0.22, vec3f(0.17, 0.13, 0.095), vec3f(0.06, 0.045, 0.032));
-    leaves(&l, p, 15, 67u, 0.11, 0.5, 0.6 + 0.14 * heap, 0.2); strands(&l, p, 24, 68u, 0.05, 0.0016, 0.3, 0.75, 0.1, vec3f(0.2, 0.15, 0.1), vec3f(0.07, 0.05, 0.035));`,
-  // Sand: grains of several minerals, faint wind ripples, a few small stones.
+    let heap = rough(p, 5, 3, 60u); l.h = 0.1 * heap + 0.07 * crumbs(p, 128, 61u); l.c = vec3f(0.036, 0.025, 0.017) * (0.58 + 0.82 * grit); l.rough = 0.72;
+    leaves(&l, p, 62, 62u, 0.036, 0.92, 0.12, 0.08); leaves(&l, p, 28, 63u, 0.078, 0.95, 0.2 + 0.1 * heap, 0.15); leaves(&l, p, 24, 64u, 0.088, 0.95, 0.3 + 0.14 * heap, 0.18);
+    leaves(&l, p, 20, 65u, 0.105, 0.88, 0.42 + 0.16 * heap, 0.21);
+    strands(&l, p, 9, 66u, 0.25, 0.0044, 0.38, 0.62, 0.22, vec3f(0.18, 0.135, 0.095), vec3f(0.058, 0.042, 0.028));
+    leaves(&l, p, 14, 67u, 0.115, 0.56, 0.6 + 0.14 * heap, 0.21); strands(&l, p, 24, 68u, 0.055, 0.0017, 0.34, 0.76, 0.1, vec3f(0.22, 0.16, 0.1), vec3f(0.068, 0.048, 0.032));`,
+  // Sand: asymmetric wind-carved aeolian ripples, dark heavy-mineral troughs, and sparkling quartz grains.
   sand: /* wgsl */ `
-    let bend = 1.4 * wave(p, vec2i(4), 100u) + 0.5 * wave(p, vec2i(12), 101u); let ripple = 0.5 + 0.5 * sin(6.2831853 * (p.x * 14.0 + p.y * 3.0 + bend));
-    l.h = 0.3 + 0.34 * ripple * ripple + 0.16 * rough(p, 8, 3, 102u) + 0.09 * (fine - 0.5);
-    l.c = vec3f(0.54, 0.45, 0.32) * (0.86 + 0.14 * l.h) * (0.9 + 0.2 * rough(p, 16, 3, 103u)); let mineral = rand4(vec2i(p * 1024.0), vec2i(1024), 104u);
-    l.c *= 0.86 + 0.28 * mineral.x; l.c = mix(l.c, vec3f(0.13, 0.11, 0.1), 0.55 * step(0.93, mineral.y)); l.c = mix(l.c, vec3f(0.8, 0.76, 0.7), 0.5 * step(0.94, mineral.z)); l.rough = 0.72;
+    let bend = 1.45 * wave(p, vec2i(4), 100u) + 0.55 * wave(p, vec2i(12), 101u); let phase = fract(p.x * 14.0 + p.y * 3.0 + bend);
+    let ripple = smoothstep(0.0, 0.68, phase) * (1.0 - smoothstep(0.68, 1.0, phase));
+    l.h = 0.24 + 0.42 * pow(ripple, 0.85) + 0.16 * rough(p, 8, 3, 102u) + 0.09 * (fine - 0.5);
+    l.c = vec3f(0.56, 0.47, 0.335) * (0.84 + 0.2 * l.h) * (0.9 + 0.2 * rough(p, 16, 3, 103u)); let mineral = rand4(vec2i(p * 1024.0), vec2i(1024), 104u);
+    l.c *= 0.85 + 0.3 * mineral.x; l.c = mix(l.c, vec3f(0.12, 0.10, 0.09), 0.58 * step(0.92, mineral.y) * (1.15 - 0.5 * ripple)); l.c = mix(l.c, vec3f(0.86, 0.82, 0.75), 0.58 * step(0.935, mineral.z));
+    l.rough = mix(0.74, 0.24, step(0.955, mineral.w));
     stones(&l, p, 34, 105u, 0.05, 0.3, 0.7, 0.9, vec3f(1.1, 1.0, 0.85)); l.c *= t;`,
-  // Soil: clods of every size, pebbles half buried, root hairs and bits of straw.
+  // Soil: multi-scale humus clods, damp hollows, half-buried pebbles, rootlets and straw bits.
   soil: /* wgsl */ `
-    let heap = rough(p, 7, 4, 120u); l.h = 0.26 * heap + 0.3 * crumbs(p, 26, 121u) * smoothstep(0.4, 0.7, wave(p, vec2i(6), 122u)) + 0.22 * crumbs(p, 64, 123u) + 0.1 * crumbs(p, 150, 124u) + 0.05 * fine;
-    l.c = mix(vec3f(0.19, 0.128, 0.077), vec3f(0.36, 0.26, 0.165), clamp(l.h * 1.25, 0.0, 1.0)) * (0.82 + 0.36 * rough(p, 24, 3, 125u)) * (0.9 + 0.2 * fine); l.rough = 0.88;
-    stones(&l, p, 48, 126u, 0.2, 0.16, 0.8, 0.55, vec3f(0.95, 0.86, 0.75)); stones(&l, p, 19, 127u, 0.12, 0.2, 0.9, 0.5, vec3f(0.95, 0.86, 0.75));
-    strands(&l, p, 14, 128u, 0.12, 0.0013, 0.35, 0.5, 0.12, vec3f(0.4, 0.31, 0.18), vec3f(0.16, 0.11, 0.07)); l.c *= t;`,
-  // Rock: crystals, pits, hairline cracks and lichen.
+    let heap = rough(p, 7, 4, 120u); l.h = 0.26 * heap + 0.32 * crumbs(p, 26, 121u) * smoothstep(0.38, 0.68, wave(p, vec2i(6), 122u)) + 0.22 * crumbs(p, 64, 123u) + 0.11 * crumbs(p, 160, 124u) + 0.05 * fine;
+    let damp = smoothstep(0.42, 0.14, l.h);
+    l.c = mix(vec3f(0.17, 0.115, 0.068), vec3f(0.36, 0.255, 0.16), clamp(l.h * 1.25, 0.0, 1.0)) * (0.82 + 0.36 * rough(p, 24, 3, 125u)) * (0.9 + 0.2 * fine) * (1.0 - 0.25 * damp);
+    l.rough = mix(0.88, 0.42, damp);
+    stones(&l, p, 48, 126u, 0.22, 0.16, 0.8, 0.55, vec3f(0.95, 0.86, 0.75)); stones(&l, p, 19, 127u, 0.12, 0.2, 0.9, 0.5, vec3f(0.95, 0.86, 0.75));
+    strands(&l, p, 14, 128u, 0.12, 0.0013, 0.38, 0.5, 0.12, vec3f(0.42, 0.32, 0.18), vec3f(0.15, 0.1, 0.065)); l.c *= t;`,
+  // Rock: fractured stone slabs, fine mineral crystal facets, pale quartz veins, weathered pits, and crustose lichen.
   rock: /* wgsl */ `
-    let broad = rough(p, 4, 6, 140u); let warp = 0.05 * (vec2f(rough(p, 6, 3, 141u), rough(p, 6, 3, 142u)) - 0.5);
-    let crystal = cells(p, vec2i(210), 143u); let c1 = cells(p + warp, vec2i(4), 144u); let c2 = cells(p + warp * 0.7, vec2i(11), 145u);
-    let crack = max((1.0 - smoothstep(0.0, 0.03, c1.edge)) * smoothstep(0.42, 0.62, wave(p, vec2i(7), 151u)), 0.6 * (1.0 - smoothstep(0.0, 0.045, c2.edge)) * step(0.45, wave(p, vec2i(5), 146u)));
-    let pit = smoothstep(0.66, 0.8, wave(p, vec2i(70), 147u)); l.h = 0.45 * broad + 0.22 * c1.id.x + 0.1 * c2.id.x + 0.1 * grit + 0.03 * crystal.id.x - 0.22 * crack - 0.12 * pit;
-    l.c = mix(vec3f(0.2, 0.19, 0.18), vec3f(0.34, 0.325, 0.3), rough(p, 7, 4, 148u)) * (0.72 + 0.56 * crystal.id.x); l.c = mix(l.c, vec3f(0.5, 0.48, 0.45), 0.6 * step(0.9, crystal.id.y)); l.c = mix(l.c, vec3f(0.05), 0.65 * step(crystal.id.y, 0.09));
-    l.c *= (1.0 - 0.6 * crack) * (1.0 - 0.35 * pit); l.rough = 0.66; l.c *= t; lichen(&l, p, 9, 149u, 0.3); lichen(&l, p, 21, 150u, 0.2);`,
-  // Gravel: stones of every size resting on smaller ones.
+    let broad = rough(p, 4, 6, 140u); let warp = 0.055 * (vec2f(rough(p, 6, 3, 141u), rough(p, 6, 3, 142u)) - 0.5);
+    let crystal = cells(p, vec2i(220), 143u); let c1 = cells(p + warp, vec2i(4), 144u); let c2 = cells(p + warp * 0.7, vec2i(11), 145u);
+    let crack = max((1.0 - smoothstep(0.0, 0.034, c1.edge)) * smoothstep(0.4, 0.62, wave(p, vec2i(7), 151u)), 0.65 * (1.0 - smoothstep(0.0, 0.048, c2.edge)) * step(0.44, wave(p, vec2i(5), 146u)));
+    let vein = (1.0 - smoothstep(0.0, 0.018, abs(rough(p + warp * 1.3, 3, 4, 152u) - 0.5))) * smoothstep(0.52, 0.74, wave(p, vec2i(6), 153u));
+    let pit = smoothstep(0.65, 0.8, wave(p, vec2i(72), 147u)); l.h = 0.44 * broad + 0.23 * c1.id.x + 0.11 * c2.id.x + 0.1 * grit + 0.035 * crystal.id.x + 0.04 * vein - 0.25 * crack - 0.13 * pit;
+    l.c = mix(vec3f(0.19, 0.182, 0.172), vec3f(0.35, 0.33, 0.3), rough(p, 7, 4, 148u)) * (0.7 + 0.58 * crystal.id.x);
+    l.c = mix(l.c, vec3f(0.54, 0.51, 0.47), 0.62 * step(0.89, crystal.id.y)); l.c = mix(l.c, vec3f(0.045), 0.68 * step(crystal.id.y, 0.095));
+    l.c = mix(l.c, vec3f(0.62, 0.59, 0.54), vein * 0.55);
+    l.c *= (1.0 - 0.64 * crack) * (1.0 - 0.38 * pit);
+    l.rough = clamp(0.66 - 0.2 * step(0.88, crystal.id.y) - 0.18 * vein + 0.2 * pit, 0.34, 0.92);
+    l.c *= t; lichen(&l, p, 9, 149u, 0.32); lichen(&l, p, 21, 150u, 0.22);`,
+  // Gravel: layered river and scree stones of varied mineral types over gritty sand.
   gravel: /* wgsl */ `
     l.h = 0.06 * rough(p, 8, 3, 160u) + 0.08 * crumbs(p, 160, 161u); l.c = vec3f(0.11, 0.095, 0.08) * (0.6 + 0.8 * grit);
-    stones(&l, p, 90, 162u, 0.95, 0.06, 0.18, 0.5, vec3f(0.9)); stones(&l, p, 52, 163u, 0.9, 0.08, 0.34, 0.5, vec3f(0.95)); stones(&l, p, 27, 164u, 0.75, 0.1, 0.62, 0.45, vec3f(1.0)); stones(&l, p, 13, 165u, 0.5, 0.12, 0.95, 0.4, vec3f(1.0));
-    l.c *= t; lichen(&l, p, 16, 166u, 0.12);`,
-  // Snow: a wind crust over soft grains.
+    stones(&l, p, 90, 162u, 0.95, 0.06, 0.18, 0.52, vec3f(0.9)); stones(&l, p, 52, 163u, 0.92, 0.08, 0.34, 0.5, vec3f(0.95)); stones(&l, p, 27, 164u, 0.78, 0.1, 0.62, 0.45, vec3f(1.0)); stones(&l, p, 13, 165u, 0.52, 0.12, 0.95, 0.42, vec3f(1.0));
+    l.c *= t; lichen(&l, p, 16, 166u, 0.14);`,
+  // Snow: wind-sculpted sastrugi drifts, cool blue shadowed troughs, and sparkling ice crystal micro-facets.
   snow: /* wgsl */ `
-    let crust = rough(p + vec2f(0.0, 0.06 * wave(p, vec2i(5), 180u)), 5, 4, 181u); let ridge = wave(p + 0.03 * wave(p, vec2i(8), 182u), vec2i(6, 26), 183u);
-    l.h = 0.45 * crust + 0.35 * ridge + 0.12 * grit + 0.08 * fine; l.c = vec3f(0.84, 0.87, 0.92) * (0.95 + 0.05 * l.h + 0.04 * (fine - 0.5)); l.rough = 0.6 - 0.3 * step(0.93, rand4(vec2i(p * 1024.0), vec2i(1024), 184u).x);`,
-  // Mud: slick and lumpy, with half-sunk leaves and worm casts.
+    let crust = rough(p + vec2f(0.0, 0.07 * wave(p, vec2i(5), 180u)), 5, 4, 181u); let ridge = pow(wave(p + 0.035 * wave(p, vec2i(8), 182u), vec2i(5, 24), 183u), 0.78);
+    let glint = rand4(vec2i(p * 1024.0), vec2i(1024), 184u);
+    l.h = 0.44 * crust + 0.38 * ridge + 0.11 * grit + 0.07 * fine;
+    l.c = mix(vec3f(0.76, 0.83, 0.94), vec3f(0.9, 0.92, 0.95), smoothstep(0.25, 0.78, l.h)) * (0.96 + 0.04 * (fine - 0.5));
+    l.rough = mix(0.62, 0.14, step(0.92, glint.x));`,
+  // Mud: glossy waterlogged puddle basins, lumpy clay mounds, half-sunk leaves and twigs.
   mud: /* wgsl */ `
-    let heap = rough(p, 6, 5, 200u); l.h = 0.5 * heap + 0.16 * crumbs(p, 44, 201u) * smoothstep(0.45, 0.65, heap) + 0.05 * fine;
-    l.c = mix(vec3f(0.07, 0.052, 0.036), vec3f(0.165, 0.125, 0.085), l.h * 1.5) * (0.85 + 0.3 * grit); l.rough = mix(0.22, 0.6, smoothstep(0.3, 0.6, heap));
-    leaves(&l, p, 14, 202u, 0.08, 0.14, 0.4, 0.1); strands(&l, p, 12, 203u, 0.12, 0.0016, 0.2, 0.45, 0.1, vec3f(0.26, 0.2, 0.12), vec3f(0.09, 0.07, 0.045)); l.c *= mix(vec3f(1.0), t, 0.7);`,
-  // Moss: cushions of small starry shoots, brown underneath, with a leaf or two caught on top.
+    let heap = rough(p, 6, 5, 200u); let puddle = smoothstep(0.36, 0.24, heap);
+    l.h = max(0.24, 0.52 * heap + 0.18 * crumbs(p, 44, 201u) * smoothstep(0.42, 0.65, heap) + 0.05 * fine);
+    l.c = mix(vec3f(0.055, 0.042, 0.03), vec3f(0.165, 0.125, 0.085), clamp(l.h * 1.45, 0.0, 1.0)) * (0.85 + 0.3 * grit) * (1.0 - 0.28 * puddle);
+    l.rough = mix(mix(0.22, 0.72, smoothstep(0.34, 0.68, heap)), 0.07, puddle);
+    leaves(&l, p, 14, 202u, 0.08, 0.15, 0.4, 0.1); strands(&l, p, 12, 203u, 0.12, 0.0016, 0.22, 0.45, 0.1, vec3f(0.26, 0.2, 0.12), vec3f(0.09, 0.07, 0.045)); l.c *= mix(vec3f(1.0), t, 0.7);`,
+  // Moss: lush velvety cushions of starry bryophyte shoots with deep peat crevices and golden sunlit tips.
   moss: /* wgsl */ `
-    let cushion = cells(p + 0.03 * (vec2f(wave(p, vec2i(9), 220u), wave(p, vec2i(9), 221u)) - 0.5), vec2i(11), 222u); let hump = sqrt(max(0.0, 1.0 - cushion.d * cushion.d * 1.1));
+    let cushion = cells(p + 0.03 * (vec2f(wave(p, vec2i(9), 220u), wave(p, vec2i(9), 221u)) - 0.5), vec2i(11), 222u); let hump = sqrt(max(0.0, 1.0 - cushion.d * cushion.d * 1.12));
     var star = 0.0; var tone = 0.0;
     for (var k = 0u; k < 2u; k++) {
-      let s = cells(p, vec2i(100 + i32(k) * 34), 223u + k); let a = atan2(s.off.y, s.off.x); let ray = 0.5 + 0.5 * cos(a * 7.0 + s.id.x * 6.0);
+      let s = cells(p, vec2i(104 + i32(k) * 36), 223u + k); let a = atan2(s.off.y, s.off.x); let ray = 0.5 + 0.5 * cos(a * 7.0 + s.id.x * 6.0);
       let high = max(0.0, 1.0 - s.d * (1.05 + 0.75 * (1.0 - ray))) * (0.55 + 0.45 * s.id.y); if (high > star) { star = high; tone = s.id.z; }
     }
-    l.h = 0.5 * hump * (0.55 + 0.45 * cushion.id.x) + 0.42 * star; let warm = rough(p, 5, 3, 226u);
-    l.c = mix(vec3f(0.028, 0.032, 0.012), mix(vec3f(0.07, 0.125, 0.022), vec3f(0.2, 0.235, 0.048), clamp(tone * 0.6 + warm * 0.6 - 0.1, 0.0, 1.0)), smoothstep(0.08, 0.62, star)) * (0.75 + 0.4 * hump); l.rough = 0.95;
+    l.h = 0.52 * hump * (0.55 + 0.45 * cushion.id.x) + 0.42 * star; let warm = rough(p, 5, 3, 226u);
+    l.c = mix(vec3f(0.024, 0.03, 0.01), mix(vec3f(0.065, 0.13, 0.02), vec3f(0.22, 0.26, 0.05), clamp(tone * 0.6 + warm * 0.62 - 0.08, 0.0, 1.0)), smoothstep(0.08, 0.6, star)) * (0.72 + 0.44 * hump); l.rough = 0.94;
     leaves(&l, p, 9, 227u, 0.08, 0.22, 0.72, 0.16);`,
-  // The sea floor: rippled shell sand, broken coral and shells, worm casts and a film of algae in the troughs.
+  // The sea floor: bright wave-rippled carbonate reef sand, pink/cream coral rubble, shells, and subtle algae troughs.
   'sea floor': /* wgsl */ `
-    let bend = 1.6 * wave(p, vec2i(4), 240u) + 0.6 * wave(p, vec2i(10), 241u); let r = 0.5 + 0.5 * sin(6.2831853 * (p.x * 3.0 + p.y * 10.0 + bend)); let crest = 1.0 - pow(1.0 - r, 1.7);
-    l.h = 0.12 + 0.3 * crest + 0.12 * rough(p, 10, 3, 242u) + 0.03 * fine; let mineral = rand4(vec2i(p * 1024.0), vec2i(1024), 243u);
-    l.c = vec3f(0.6, 0.545, 0.43) * (0.8 + 0.3 * crest) * (0.82 + 0.36 * mineral.x); l.c = mix(l.c, vec3f(0.42, 0.24, 0.2), 0.5 * step(0.95, mineral.y)); l.c = mix(l.c, vec3f(0.24, 0.24, 0.12), 0.5 * smoothstep(0.5, 0.75, wave(p, vec2i(7), 244u)) * (1.0 - crest)); l.rough = 0.8;
+    let bend = 1.65 * wave(p, vec2i(4), 240u) + 0.65 * wave(p, vec2i(10), 241u); let r = 0.5 + 0.5 * sin(6.2831853 * (p.x * 3.0 + p.y * 10.0 + bend)); let crest = 1.0 - pow(1.0 - r, 1.9);
+    l.h = 0.1 + 0.34 * crest + 0.12 * rough(p, 10, 3, 242u) + 0.03 * fine; let mineral = rand4(vec2i(p * 1024.0), vec2i(1024), 243u);
+    l.c = vec3f(0.68, 0.635, 0.525) * (0.8 + 0.32 * crest) * (0.84 + 0.32 * mineral.x); l.c = mix(l.c, vec3f(0.62, 0.32, 0.34), 0.55 * step(0.94, mineral.y)); l.c = mix(l.c, vec3f(0.24, 0.26, 0.14), 0.42 * smoothstep(0.52, 0.76, wave(p, vec2i(7), 244u)) * (1.0 - crest)); l.rough = 0.76;
     let worm = cells(p, vec2i(12), 245u); if (worm.id.x < 0.16 && worm.d < 0.24) { l.h += 0.35 * (1.0 - worm.d / 0.24) * (0.7 + 0.3 * sin(worm.d * 160.0 + 3.0 * atan2(worm.off.y, worm.off.x))); }
-    stones(&l, p, 40, 246u, 0.12, 0.2, 0.7, 0.6, vec3f(1.45, 1.35, 1.2)); shells(&l, p, 22, 247u, 0.16); shells(&l, p, 54, 248u, 0.2);
-    strands(&l, p, 14, 249u, 0.07, 0.0055, 0.16, 0.4, 0.34, vec3f(0.62, 0.57, 0.5), vec3f(0.42, 0.36, 0.32)); l.c *= mix(vec3f(1.0), t, 0.5);`,
-  // Bark: long plates split by furrows, their faces cracked across and flaking.
+    stones(&l, p, 38, 246u, 0.14, 0.2, 0.72, 0.62, vec3f(1.5, 1.4, 1.28)); shells(&l, p, 22, 247u, 0.18); shells(&l, p, 52, 248u, 0.22);
+    strands(&l, p, 14, 249u, 0.07, 0.0055, 0.18, 0.4, 0.34, vec3f(0.68, 0.63, 0.56), vec3f(0.46, 0.4, 0.35)); l.c *= mix(vec3f(1.0), t, 0.45);`,
+  // Bark: deeply furrowed vertical plates with cross-cracked scales, subtle moss-tinted crevices, and pale lichen.
   bark: /* wgsl */ `
-    let warp = vec2f(0.05 * (rough(p, 5, 3, 260u) - 0.5), 0.0); let a = cells(p + warp, vec2i(16, 5), 261u); let b = cells(p + warp * 1.4, vec2i(34, 14), 262u);
-    let furrow = smoothstep(0.03, 0.4, a.edge); let flake = smoothstep(0.0, 0.16, b.edge); let fibre = wave(p + warp, vec2i(230, 16), 263u);
-    l.h = 0.62 * furrow * (0.75 + 0.35 * a.id.x) + 0.2 * flake * b.id.x * furrow + 0.08 * fibre + 0.05 * grit;
-    l.c = vec3f(0.25) * mix(vec3f(0.34, 0.31, 0.29), vec3f(1.16, 1.13, 1.1), furrow) * (0.72 + 0.44 * fibre) * (0.76 + 0.44 * b.id.y) * (0.72 + 0.28 * flake); l.rough = 0.92; let q = l; lichen(&l, p, 10, 264u, 0.24); l.c = mix(q.c, l.c, 0.6);`,
-  // Rotten wood: soft fibres, broken into cubes where fungus has eaten it, and damp green at the edges.
+    let warp = vec2f(0.055 * (rough(p, 5, 3, 260u) - 0.5), 0.0); let a = cells(p + warp, vec2i(16, 5), 261u); let b = cells(p + warp * 1.4, vec2i(36, 15), 262u);
+    let furrow = smoothstep(0.025, 0.38, a.edge); let flake = smoothstep(0.0, 0.16, b.edge); let fibre = wave(p + warp, vec2i(240, 18), 263u);
+    let crossCrack = smoothstep(0.02, 0.1, abs(fract(p.y * 19.0 + 0.35 * wave(p, vec2i(14), 265u)) - 0.5));
+    l.h = 0.6 * furrow * (0.75 + 0.35 * a.id.x) + 0.22 * flake * b.id.x * furrow * (0.75 + 0.25 * crossCrack) + 0.08 * fibre + 0.05 * grit;
+    l.c = vec3f(0.25) * mix(vec3f(0.28, 0.27, 0.22), vec3f(1.2, 1.15, 1.1), furrow) * (0.7 + 0.46 * fibre) * (0.76 + 0.44 * b.id.y) * (0.7 + 0.3 * flake) * (0.88 + 0.12 * crossCrack);
+    l.rough = 0.92; let q = l; lichen(&l, p, 10, 264u, 0.26); l.c = mix(q.c, l.c, 0.62);`,
+  // Rotten wood: splintered soft fibres, cubical brown-rot fissures, rich heartwood tones, and velvety damp green moss.
   'rotten wood': /* wgsl */ `
-    let warp = vec2f(0.03 * (rough(p, 6, 3, 280u) - 0.5), 0.0); let fibre = wave(p + warp, vec2i(120, 6), 281u); let cube = cells(p + warp, vec2i(22, 13), 282u); let eaten = smoothstep(0.4, 0.62, rough(p, 4, 3, 283u));
-    let gap = 1.0 - smoothstep(0.02, 0.14, cube.edge); l.h = 0.4 + 0.3 * (fibre - 0.5) + eaten * (0.25 * cube.id.x - 0.35 * gap) + 0.06 * grit;
-    l.c = vec3f(0.25) * mix(vec3f(1.05, 0.95, 0.85), vec3f(0.95, 0.56, 0.36), eaten) * (0.62 + 0.7 * fibre) * (1.0 - 0.65 * gap * eaten); l.rough = 0.9;
-    let green = smoothstep(0.52, 0.7, rough(p, 5, 4, 284u)); l.c = mix(l.c, vec3f(0.11, 0.18, 0.04) * (0.5 + 0.9 * grit), green * 0.75); l.h += 0.14 * green * grit;`,
+    let warp = vec2f(0.032 * (rough(p, 6, 3, 280u) - 0.5), 0.0); let fibre = wave(p + warp, vec2i(128, 6), 281u); let cube = cells(p + warp, vec2i(22, 13), 282u); let eaten = smoothstep(0.38, 0.62, rough(p, 4, 3, 283u));
+    let gap = 1.0 - smoothstep(0.02, 0.15, cube.edge); l.h = 0.4 + 0.3 * (fibre - 0.5) + eaten * (0.26 * cube.id.x - 0.38 * gap) + 0.06 * grit;
+    l.c = vec3f(0.25) * mix(vec3f(1.06, 0.95, 0.84), vec3f(0.96, 0.54, 0.33), eaten) * (0.6 + 0.72 * fibre) * (1.0 - 0.68 * gap * eaten); l.rough = 0.9;
+    let green = smoothstep(0.5, 0.7, rough(p, 5, 4, 284u)); l.c = mix(l.c, vec3f(0.11, 0.19, 0.04) * (0.5 + 0.9 * grit), green * 0.78); l.h += 0.15 * green * grit;`,
 };
 const SHAPE = COMMON + /* wgsl */ `
 fn at(x: i32, y: i32) -> f32 { let m = i32(job.size) - 1; return heights[u32((y & m) * i32(job.size) + (x & m))]; }
