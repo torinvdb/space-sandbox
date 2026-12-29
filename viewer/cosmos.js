@@ -1,12 +1,14 @@
 // One continuous view from the neighbourhood of a star, out of its galaxy, to the pattern the galaxies make.
 import { DISC_WGSL, MAP_WGSL, POST_WGSL, SPRITE_WGSL } from './cosmos-shaders.js';
 import { offerStream, textureToRgba } from './embed.js';
+import { createPerfHud } from './perf.js';
 import { layClusters, layGalaxies, layStars, SUN_RADIUS } from './sim/universe.js';
 
 const $ = (id) => document.getElementById(id), params = new URLSearchParams(location.search), num = (k, d) => (params.has(k) ? Number(params.get(k)) : d);
 const fail = (m) => { window.__error = m; $('error').textContent = m; $('error').style.display = 'flex'; throw new Error(m); };
 const adapter = await navigator.gpu?.requestAdapter(); if (!adapter) fail('This view needs WebGPU. Use a current Chrome, Edge or Safari.');
 const device = await adapter.requestDevice(), canvas = $('view'), offscreen = params.has('offscreen');
+const perf = createPerfHud({ kind: 'cosmos', adapter });
 if (params.get('ui') === '0') $('panel').style.display = $('note').style.display = 'none';
 const HDR = 'rgba16float', format = offscreen ? 'rgba8unorm' : navigator.gpu.getPreferredCanvasFormat(), context = offscreen ? null : canvas.getContext('webgpu');
 context?.configure({ device, format, alphaMode: 'opaque' });
@@ -102,6 +104,7 @@ function frame(now) {
   if (state.flight) { zoomTo(state.d * Math.exp(dt * 0.75)); state.yaw += dt * 0.03; if (state.d >= LIMITS[1]) state.flight = 0; }
   const r = offscreen ? 1 : Math.min(devicePixelRatio, 2), w = Math.round(canvas.clientWidth * r), h = Math.round(canvas.clientHeight * r); if (!offscreen && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
   draw(w, h);
+  perf.tick(now, { w, h, scale: r, detail: 'full', lod: 1 });
   // With no window, wait for each picture, so slow ones do not pile up.
   const next = () => { window.__frames = (window.__frames ?? 0) + 1; requestAnimationFrame(frame); };
   if (offscreen) device.queue.onSubmittedWorkDone().then(next); else next();

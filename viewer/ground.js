@@ -1,5 +1,6 @@
 import { CRAG_LODS, cragCells, gridIndex, pickCrags } from './crag.js';
-import { hidePanels, keepDetail, nextFrame, offerPictures, offerStream, renderScale, rest, textureToCanvas, textureToRgba } from './embed.js';
+import { detailProfile, hidePanels, keepDetail, nextFrame, offerPictures, offerStream, renderScale, rest, textureToCanvas, textureToRgba } from './embed.js';
+import { createPerfHud } from './perf.js';
 import { groundPath } from './sim/flight.js';
 import { beetlePose, MAX_BEETLES, POSE_FLOATS, SCALE } from './beetle.js';
 // The ground-level view. Plain WebGPU, no libraries.
@@ -460,7 +461,8 @@ if (worldId) {
 for (const id of ['hour', 'month', 'warming', 'pace', 'clouds', 'ceiling', 'bank', 'cirrus', 'rain', 'wind', 'haze', 'mist', 'exposure', 'shower', 'meteors', 'aurora']) if (params.has(id)) $(id).value = params.get(id);
 // Weather runs by itself unless a still picture or a set weather was asked for.
 $('auto').checked = params.has('auto') ? params.get('auto') === '1' : !offscreen && !['clouds', 'rain', 'wind'].some((k) => params.has(k));
-keepDetail('ground');
+keepDetail('ground')?.addEventListener('change', () => { state.lastPick = null; });
+const perf = createPerfHud({ kind: 'ground', adapter });
 if (params.has('fov')) $('lens').value = params.get('fov');
 if (params.get('ui') === '0') { $('panel').style.display = 'none'; $('note').style.display = 'none'; }
 hidePanels(['panel', 'note']);
@@ -557,9 +559,6 @@ function hash(a, b) {
 }
 const FAR = num('far', 2600);
 const UNDER_RANGE = [35, 110, 260], WOOD_RANGE = [16, 45, 150], ROCK_RANGE = [60, 250, 1500];
-const QUALITY = num('quality', 1);
-// How far off plants keep their detail: 1 is the usual distance, less is quicker to draw.
-const DETAIL = num('detail', 1);
 // Plants beside or behind the eye still throw shadows into the picture from this far.
 const SPARE_FROM = 7, SHADE_REACH = 120, SHADOW_RANGE = 230;
 // How far to the side of the view distant plants are still drawn, as a cosine. A long lens can take a higher one.
@@ -622,21 +621,22 @@ const CLUTTER = {
   11: [[43, 0.35, 0.03, 0.14]],
   12: [[43, 0.4, 0.08, 0.4]],
 };
-function placeClutter(region, buckets) {
-  const cell = 0.9, reach = 22, half = region.size / 2 - 2;
+function placeClutter(region, buckets, clutterScale) {
+  if (clutterScale <= 0) return;
+  const cell = 0.9, reach = 22 * clutterScale, reach2 = reach * reach, half = region.size / 2 - 2;
   const gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell), span = Math.ceil(reach / cell);
   for (let j = -span; j <= span; j++) for (let i = -span; i <= span; i++) {
     const a = gx + i, b = gz + j;
     const x = (a + hash(a * 5 + 3, b)) * cell, z = (b + hash(a, b * 5 + 3)) * cell;
-    const d = Math.hypot(x - state.x, z - state.z);
-    if (d > reach || Math.abs(x) > half || Math.abs(z) > half || region.waterAt(x, z) > -900) continue;
+    const dx = x - state.x, dz = z - state.z, d2 = dx * dx + dz * dz;
+    if (d2 > reach2 || Math.abs(x) > half || Math.abs(z) > half || region.waterAt(x, z) > -900) continue;
     const kinds = CLUTTER[region.cover[region.cellAt(x, z)]];
     if (!kinds) continue;
     let roll = hash(a * 11 - 7, b * 3 + 1);
     for (const [kind, chance, lo, hi] of kinds) {
       if (roll >= chance) { roll -= chance; continue; }
       const scale = lo + (hi - lo) * hash(a + 9, b - 4) ** 2;
-      const key = modelIndex(kind, Math.floor(hash(a - 2, b + 6) * VARIANTS), d < 10 ? 0 : 1);
+      const key = modelIndex(kind, Math.floor(hash(a - 2, b + 6) * VARIANTS), d2 < 100 ? 0 : 1);
       let list = buckets.get(key);
       if (!list) { list = []; buckets.set(key, list); }
       const turn = hash(a, b - 8) * 6.28;
@@ -648,11 +648,11 @@ function placeClutter(region, buckets) {
 }
 
 /** Rock that has come down from a cliff: blocks strewn at its foot, a few large among many small. */
-function placeTalus(region, put) {
-  const cell = 2.6, reach = 110, half = region.size / 2 - 30, gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell), span = Math.ceil(reach / cell), e = Math.max(4, region.size / region.n);
+function placeTalus(region, put, lod) {
+  const cell = 2.6, reach = 110 * Math.max(0.5, lod), reach2 = reach * reach, half = region.size / 2 - 30, gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell), span = Math.ceil(reach / cell), e = Math.max(4, region.size / region.n);
   for (let j = -span; j <= span; j++) for (let i = -span; i <= span; i++) {
-    const a = gx + i, b = gz + j, x = (a + hash(a * 3 + 5, b)) * cell, z = (b + hash(a, b * 3 + 5)) * cell, d = Math.hypot(x - state.x, z - state.z), r = hash(a * 17, b * 7 + 3);
-    if (d > reach || d < 1.5 || Math.abs(x) > half || Math.abs(z) > half || region.waterAt(x, z) > -900) continue;
+    const a = gx + i, b = gz + j, x = (a + hash(a * 3 + 5, b)) * cell, z = (b + hash(a, b * 3 + 5)) * cell, dx = x - state.x, dz = z - state.z, d2 = dx * dx + dz * dz, r = hash(a * 17, b * 7 + 3);
+    if (d2 > reach2 || d2 < 2.25 || Math.abs(x) > half || Math.abs(z) > half || region.waterAt(x, z) > -900) continue;
     const h = region.heightAt(x, z), sx = region.heightAt(x + 2, z) - region.heightAt(x - 2, z), sz = region.heightAt(x, z + 2) - region.heightAt(x, z - 2), slope = Math.hypot(sx, sz) / 4;
     if (slope > 1.1) continue;
     // How steeply the ground rises above this spot, within three cells up the hill.
@@ -661,16 +661,16 @@ function placeTalus(region, put) {
     if (r > 0.12 + fed * 0.6 || fed <= 0) continue;
     // Sizes fall off as a power law, as broken rock does.
     const wide = Math.min(4.2, 0.35 * (0.02 + hash(a - 31, b + 13)) ** -0.62);
-    put(11, Math.floor(hash(a, b + 41) * 3), d < 25 ? 0 : d < 70 ? 1 : 2, x, h - wide * 0.02, z, wide, hash(b, a + 9) * 6.28, -0.5 + 0.7 * hash(a + 2, b));
+    put(11, Math.floor(hash(a, b + 41) * 3), d2 < 625 * lod * lod ? 0 : d2 < 4900 * lod * lod ? 1 : 2, x, h - wide * 0.02, z, wide, hash(b, a + 9) * 6.28, -0.5 + 0.7 * hash(a + 2, b));
   }
 }
 /** Fallen trees and stumps under woodland, where no simulation keeps track of them. */
-function placeDeadwood(region, put) {
-  const cell = 11, reach = 90, half = region.size / 2 - 6, gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell), span = Math.ceil(reach / cell);
+function placeDeadwood(region, put, lod) {
+  const cell = 11, reach = 90 * Math.max(0.5, lod), reach2 = reach * reach, half = region.size / 2 - 6, gx = Math.floor(state.x / cell), gz = Math.floor(state.z / cell), span = Math.ceil(reach / cell);
   for (let j = -span; j <= span; j++) for (let i = -span; i <= span; i++) {
-    const a = gx + i, b = gz + j, x = (a + hash(a * 7 + 1, b)) * cell, z = (b + hash(a, b * 7 + 1)) * cell, d = Math.hypot(x - state.x, z - state.z), r = hash(a * 13, b * 5 + 9);
-    if (d > reach || Math.abs(x) > half || Math.abs(z) > half || region.cover[region.cellAt(x, z)] !== 3 || region.waterAt(x, z) > -900 || r > 0.42) continue;
-    put(r < 0.3 ? 48 : 49, Math.floor(hash(a, b + 77) * 3), d < 18 ? 0 : d < 45 ? 1 : 2, x, region.heightAt(x, z), z, 0.6 + 0.7 * hash(a + 3, b), hash(b, a) * 6.28, hash(a, b), 0);
+    const a = gx + i, b = gz + j, x = (a + hash(a * 7 + 1, b)) * cell, z = (b + hash(a, b * 7 + 1)) * cell, dx = x - state.x, dz = z - state.z, d2 = dx * dx + dz * dz, r = hash(a * 13, b * 5 + 9);
+    if (d2 > reach2 || Math.abs(x) > half || Math.abs(z) > half || region.cover[region.cellAt(x, z)] !== 3 || region.waterAt(x, z) > -900 || r > 0.42) continue;
+    put(r < 0.3 ? 48 : 49, Math.floor(hash(a, b + 77) * 3), d2 < 324 * lod * lod ? 0 : d2 < 2025 * lod * lod ? 1 : 2, x, region.heightAt(x, z), z, 0.6 + 0.7 * hash(a + 3, b), hash(b, a) * 6.28, hash(a, b), 0);
   }
 }
 function placeAnimals(region, buckets, seaLife) {
@@ -840,30 +840,33 @@ function placeAnimals(region, buckets, seaLife) {
 const smooth01 = (v) => { const t = Math.min(1, Math.max(0, v)); return t * t * (3 - 2 * t); };
 // Grass, herbs and seed heads each have ground of their own, so no two metres look alike.
 const patchy = (x, z, sizeM, salt) => { const u = x / sizeM, v = z / sizeM, i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, s = a * a * (3 - 2 * a), t = b * b * (3 - 2 * b), h = (p, q) => hash(p + salt, q - salt); return (h(i, j) * (1 - s) + h(i + 1, j) * s) * (1 - t) + (h(i, j + 1) * (1 - s) + h(i + 1, j + 1) * s) * t; };
+let pickScratch = new Float32Array(0);
 function pickPlants(fwd, view) {
   const region = state.region, { place, look, order, starts, side } = region.plants;
+  const profile = detailProfile(), lod = profile.lod, grassScale = profile.grass;
   const buckets = new Map();
-  const put = (kind, variant, lod, x, y, z, scale, turn, tint) => {
-    const key = modelIndex(kind, variant % VARIANTS, lod);
+  const put = (kind, variant, level, x, y, z, scale, turn, tint) => {
+    const key = modelIndex(kind, variant % VARIANTS, level);
     let b = buckets.get(key);
     if (!b) { b = []; buckets.set(key, b); }
-    b.push(x, y, z, scale, Math.sin(turn), Math.cos(turn), tint, kind < 7 ? [1, -1, 0, 2][lod] : 0);
+    b.push(x, y, z, scale, Math.sin(turn), Math.cos(turn), tint, kind < 7 ? [1, -1, 0, 2][level] : 0);
   };
   const seaLife = region.info.setting?.seabed ?? 0;
   state.beetles = [];
   if (!OFF.has('animals')) placeAnimals(region, buckets, seaLife);
-  if (!OFF.has('clutter') && state.y - region.heightAt(state.x, state.z) < 40) placeClutter(region, buckets);
-  if (!OFF.has('talus') && (!seaLife || region.info.setting.coast)) placeTalus(region, put);
-  if (!state.life && !OFF.has('plants')) placeDeadwood(region, put);
+  if (!OFF.has('clutter') && profile.clutter > 0 && state.y - region.heightAt(state.x, state.z) < 40) placeClutter(region, buckets, profile.clutter);
+  if (!OFF.has('talus') && (!seaLife || region.info.setting.coast)) placeTalus(region, put, lod);
+  if (!state.life && !OFF.has('plants')) placeDeadwood(region, put, lod);
   const half = region.size / 2;
   const fl = Math.hypot(fwd[0], fwd[2]) || 1, fx = fwd[0] / fl, fz = fwd[2] / fl;
   const lookingDown = fwd[1] < -0.75;
+  const maxFar = FAR * profile.far;
   // Squares near the eye go first, so what stands behind is hidden before it is shaded.
   const squares = [];
   for (let cj = 0; cj < side; cj++) for (let ci = 0; ci < side; ci++) {
     const mx = (ci + 0.5) * CHUNK - half - state.x, mz = (cj + 0.5) * CHUNK - half - state.z;
     const d = Math.hypot(mx, mz);
-    if (d > FAR + CHUNK) continue;
+    if (d > maxFar + CHUNK) continue;
     // Skip squares behind the eye or well off to the side.
     if (d > CHUNK * 1.6 && !lookingDown && (mx * fx + mz * fz) / d < (d > 90 + CHUNK ? SIDE : Math.min(SIDE, 0.42))) continue;
     if (!OFF.has('plants')) squares.push([d, cj * side + ci]);
@@ -874,19 +877,20 @@ function pickPlants(fwd, view) {
       const x = place[p * 4], y = place[p * 4 + 1], z = place[p * 4 + 2];
       const dist = Math.hypot(x - state.x, z - state.z, y - state.y);
       const range = kind === 11 ? ROCK_RANGE : kind === 48 || kind === 49 || kind === 51 ? WOOD_RANGE : UNDER_RANGE;
-      if (dist > (kind < 7 ? FAR : range[2])) continue;
+      if (dist > (kind < 7 ? maxFar : range[2] * Math.max(0.5, lod))) continue;
       // Past the middle distance, draw every other bush: the ground colour carries the rest.
-      if (kind >= 7 && kind !== 11 && dist > range[1] * 1.4 && (p & 1)) continue;
+      if (kind >= 7 && kind !== 11 && dist > range[1] * Math.max(0.5, lod) * 1.4 && (p & 1)) continue;
       // Far trees thin out the same way, and the ones that stay are drawn a little larger to close the gaps.
-      const thin = kind < 7 && dist > 500 * Math.max(0.6, DETAIL) ? (dist > 1100 * Math.max(0.6, DETAIL) ? 3 : 1) : 0;
+      const thinScale = Math.max(0.35, lod);
+      const thin = kind < 7 && dist > 500 * thinScale ? (dist > 1100 * thinScale ? 3 : 1) : 0;
       if (p & thin) continue;
       const variant = look[p * 4 + 1], scale = place[p * 4 + 3] * (thin === 3 ? 1.6 : thin ? 1.3 : 1);
       // Broadleaved trees and bushes are marked so that they turn and drop their leaves.
       const turn = (look[p * 4 + 2] / 255) * 6.283, tint = look[p * 4 + 3] / 255 + (kind === 0 || kind === 5 || (kind === 51 && variant === 0) ? 2 : 0);
       if (kind < 7) {
-        for (const lod of treeLevels(dist / DETAIL, PICK_STEP / DETAIL)) put(kind, variant, lod, x, y, z, scale, turn, tint);
+        for (const lvl of treeLevels(dist / lod, PICK_STEP / lod)) put(kind, variant, lvl, x, y, z, scale, turn, tint);
       } else {
-        put(kind, variant, dist < range[0] * DETAIL ? (SPARED.has(kind) && dist > SPARE_FROM ? 3 : 0) : dist < range[1] * DETAIL ? 1 : 2, x, y, z, scale, turn, tint);
+        put(kind, variant, dist < range[0] * lod ? (SPARED.has(kind) && dist > SPARE_FROM ? 3 : 0) : dist < range[1] * lod ? 1 : 2, x, y, z, scale, turn, tint);
       }
     }
   }
@@ -904,13 +908,14 @@ function pickPlants(fwd, view) {
     return stand * (k === 2 ? 0.5 + 0.5 * (region.moist[cell] / 255) : k === 3 ? (state.life?.ready ? 0.14 + 0.45 * state.life.open(x, z) : 0.14) : k === 4 ? 0.1 : k === 8 ? 0.25 : 0);
   };
   if (state.region.recipe.atmosphere !== 'none' && !OFF.has('grass')) {
-    const near = 24, stepN = 0.34;
+    const near = 24 * grassScale, near2 = near * near, stepN = 0.34;
     const gx0 = Math.floor((state.x - near) / stepN), gz0 = Math.floor((state.z - near) / stepN), span = Math.ceil((near * 2) / stepN);
     for (let j = 0; j < span; j++) for (let i = 0; i < span; i++) {
       const gi = gx0 + i, gj = gz0 + j;
       const x = (gi + hash(gi, gj)) * stepN, z = (gj + hash(gj + 91, gi)) * stepN;
-      const d = Math.hypot(x - state.x, z - state.z);
-      if (d > near) continue;
+      const dx = x - state.x, dz = z - state.z, d2 = dx * dx + dz * dz;
+      if (d2 > near2) continue;
+      const d = Math.sqrt(d2);
       const r = hash(gi * 7 + 3, gj * 13 + 5);
       if (seaBed === 3 && r < 0.16 && region.waterAt(x, z) > region.heightAt(x, z) + 1.4) {
         if (r > 0.004 + 0.156 * reefLife(region, x, z)) continue;
@@ -932,10 +937,11 @@ function pickPlants(fwd, view) {
       put(wet ? 20 : flower ? 17 : herb ? 46 : seeding ? 47 : 15, Math.floor(r * 97) % VARIANTS, d < 9 ? 0 : 1, x, region.heightAt(x, z), z, (0.7 + 0.9 * hash(gi, gj + 77) * chance) * (herb ? 0.95 : tall) + (flower ? 0.2 : 0), r * 80, hash(gi - 9, gj));
     }
     // The woodland floor: ferns in the damp, moss and ivy in the shade between, each in drifts of its own.
-    const under = 46, stepU = 0.62, ux = Math.floor((state.x - under) / stepU), uz = Math.floor((state.z - under) / stepU), spanU = Math.ceil((under * 2) / stepU);
+    const under = 46 * grassScale, under2 = under * under, stepU = 0.62, ux = Math.floor((state.x - under) / stepU), uz = Math.floor((state.z - under) / stepU), spanU = Math.ceil((under * 2) / stepU);
     if (!seaBed || region.info.setting.coast) for (let j = 0; j < spanU; j++) for (let i = 0; i < spanU; i++) {
-      const gi = ux + i, gj = uz + j, x = (gi + hash(gi + 411, gj)) * stepU, z = (gj + hash(gj, gi + 607)) * stepU, d = Math.hypot(x - state.x, z - state.z);
-      if (d > under || Math.abs(x) > half - 2 || Math.abs(z) > half - 2) continue;
+      const gi = ux + i, gj = uz + j, x = (gi + hash(gi + 411, gj)) * stepU, z = (gj + hash(gj, gi + 607)) * stepU, dx = x - state.x, dz = z - state.z, d2 = dx * dx + dz * dz;
+      if (d2 > under2 || Math.abs(x) > half - 2 || Math.abs(z) > half - 2) continue;
+      const d = Math.sqrt(d2);
       const cell = region.cellAt(x, z), floor = region.cover[cell], damp = region.moist[cell] / 255;
       if ((floor !== 3 && floor !== 8) || region.waterAt(x, z) > region.heightAt(x, z) - 0.02) continue;
       const r = hash(gi * 3 - 5, gj * 7 + 9), burnt = state.life?.ready ? state.life.stand(x, z) : 1, size = 0.7 + 0.6 * hash(gi, gj - 13);
@@ -946,22 +952,24 @@ function pickPlants(fwd, view) {
       put(kind, Math.floor(r * 997) % VARIANTS, d < (kind === 57 ? 4 : 8) ? 0 : d < 26 ? 1 : 2, x, region.heightAt(x, z), z, size * (kind === 57 ? 1.3 : kind === 58 ? 1.1 : 1), hash(gj, gi) * 6.283, hash(gi - 29, gj));
     }
     // Short new growth fills in between the tufts underfoot.
-    const low = 9, stepL = 0.24, lx = Math.floor((state.x - low) / stepL), lz = Math.floor((state.z - low) / stepL), spanL = Math.ceil((low * 2) / stepL);
+    const low = 9 * grassScale, low2 = low * low, stepL = 0.24, lx = Math.floor((state.x - low) / stepL), lz = Math.floor((state.z - low) / stepL), spanL = Math.ceil((low * 2) / stepL);
     for (let j = 0; j < spanL; j++) for (let i = 0; i < spanL; i++) {
-      const gi = lx + i, gj = lz + j, x = (gi + hash(gi + 211, gj)) * stepL, z = (gj + hash(gj, gi + 307)) * stepL, d = Math.hypot(x - state.x, z - state.z);
-      if (d > low || region.waterAt(x, z) > region.heightAt(x, z)) continue;
+      const gi = lx + i, gj = lz + j, x = (gi + hash(gi + 211, gj)) * stepL, z = (gj + hash(gj, gi + 307)) * stepL, dx = x - state.x, dz = z - state.z, d2 = dx * dx + dz * dz;
+      if (d2 > low2 || region.waterAt(x, z) > region.heightAt(x, z)) continue;
+      const d = Math.sqrt(d2);
       const r = hash(gi * 3 + 17, gj * 19 + 1);
       if (r > grassOn(x, z) * (0.35 + 0.65 * patchy(x, z, 1.7, 71)) * (1 - 0.6 * (d / low) ** 3)) continue;
       const herb = hash(gi + 77, gj - 13) < 0.3 * patchy(x, z, 7, 11);
       put(herb ? 46 : 15, herb ? 1 : Math.floor(r * 83) % VARIANTS, d < 3 ? 0 : 1, x, region.heightAt(x, z), z, (herb ? 0.5 : 0.32) + 0.3 * hash(gj, gi + 7), r * 90, hash(gi - 29, gj));
     }
-    const far = 150, stepF = 0.85;
+    const far = 150 * Math.max(0.5, grassScale), far2 = far * far, nearMin2 = (near * 0.75) ** 2, stepF = 0.85;
     const fx0 = Math.floor((state.x - far) / stepF), fz0 = Math.floor((state.z - far) / stepF), spanF = Math.ceil((far * 2) / stepF);
     for (let j = 0; j < spanF; j++) for (let i = 0; i < spanF; i++) {
       const gi = fx0 + i, gj = fz0 + j;
       const x = (gi + hash(gi, gj + 1000)) * stepF, z = (gj + hash(gj + 1091, gi)) * stepF;
-      const dx = x - state.x, dz = z - state.z, d = Math.hypot(dx, dz);
-      if (d > far || d < near * 0.75) continue;
+      const dx = x - state.x, dz = z - state.z, d2 = dx * dx + dz * dz;
+      if (d2 > far2 || d2 < nearMin2) continue;
+      const d = Math.sqrt(d2);
       if (d > 30 && (dx * fx + dz * fz) / d < 0.5) continue;
       const r = hash(gi * 5 + 1, gj * 11 + 7);
       const wet = region.waterAt(x, z) > region.heightAt(x, z) + 0.4;
@@ -981,13 +989,17 @@ function pickPlants(fwd, view) {
   }
   let total = 0;
   for (const b of buckets.values()) total += b.length;
-  const data = new Float32Array(total);
+  if (pickScratch.length < total) pickScratch = new Float32Array(Math.max(total, (total * 1.35) | 0));
+  const data = pickScratch;
   const draws = [], wide = view.tanHalf * view.aspect, sw = Math.hypot(1, wide), sh = Math.hypot(1, view.tanHalf), { right, up } = view;
+  const shadowReach2 = (SHADOW_RANGE * (lod < 0.6 ? 0.75 : 1.25)) ** 2;
+  const shadeReach2 = (SHADE_REACH * Math.max(0.6, lod)) ** 2;
   // Whether a plant may show in the picture, allowing for the eye to move and turn until the next choice.
   const inView = (b, i, kind) => {
     const dx = b[i] - state.x, dy = b[i + 1] + (kind < 7 ? 8 * b[i + 3] : 0) - state.y, dz = b[i + 2] - state.z;
+    const zDot = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
     const reach = (kind < 7 ? 22 : 3) * Math.max(1, b[i + 3]) + PICK_STEP + 0.12 * Math.hypot(dx, dy, dz);
-    return dx * fwd[0] + dy * fwd[1] + dz * fwd[2] > -reach && Math.abs(dx * right[0] + dy * right[1] + dz * right[2]) - (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) * wide < reach * sw && Math.abs(dx * up[0] + dy * up[1] + dz * up[2]) - (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) * view.tanHalf < reach * sh;
+    return zDot > -reach && Math.abs(dx * right[0] + dy * right[1] + dz * right[2]) - zDot * wide < reach * sw && Math.abs(dx * up[0] + dy * up[1] + dz * up[2]) - zDot * view.tanHalf < reach * sh;
   };
   // Under closed crowns next to nothing shows of the trees far off, so every other one is enough.
   const hidden = region.canopyAt(state.x, state.z) > 0.35 && state.y - region.heightAt(state.x, state.z) < 5;
@@ -996,22 +1008,24 @@ function pickPlants(fwd, view) {
   // list: they only throw shadows, and those too far away for that are left out.
   for (const [key, b] of [...buckets].sort((a, c) => NEAREST[a[0] % LODS] - NEAREST[c[0] % LODS])) {
     const kind = Math.floor(key / LODS / VARIANTS), first = at / 8, rest = [], moves = kind === 22 || (kind >= 31 && kind <= 42) || (kind >= 52 && kind <= 54);
-    const lod = key % LODS;
+    const level = key % LODS;
     let cast = 0;
-    for (let i = 0; i < b.length; i += hidden && kind < 7 && lod === 2 ? 16 : 8) {
+    for (let i = 0; i < b.length; i += hidden && kind < 7 && level === 2 ? 16 : 8) {
+      const dx = b[i] - state.x, dz = b[i + 2] - state.z, d2 = dx * dx + dz * dz;
       if (moves || inView(b, i, kind)) {
         for (let k = 0; k < 8; k++) data[at + k] = b[i + k];
         at += 8;
-        if (Math.hypot(b[i] - state.x, b[i + 2] - state.z) < 1.6 * SHADOW_RANGE) cast = at / 8 - first;
-      } else if (kind < 7 && Math.hypot(b[i] - state.x, b[i + 2] - state.z) < SHADE_REACH) rest.push(i);
+        if (d2 < shadowReach2) cast = at / 8 - first;
+      } else if (kind < 7 && d2 < shadeReach2) rest.push(i);
     }
     const count = at / 8 - first;
     for (const i of rest) { for (let k = 0; k < 8; k++) data[at + k] = b[i + k]; at += 8; }
-    if (at / 8 > first) draws.push({ model: modelAt(key), first, count, cast: rest.length ? at / 8 - first : cast, shade: modelAt((kind < 7 || SPARED.has(kind)) && lod === 0 ? key + 3 : key) });
+    if (at / 8 > first) draws.push({ model: modelAt(key), first, count, cast: rest.length ? at / 8 - first : cast, shade: modelAt((kind < 7 || SPARED.has(kind)) && level === 0 ? key + 3 : key) });
   }
-  if (!state.instanceBuffer || state.instanceBuffer.size < data.byteLength) {
+  const uploadBytes = at * 4;
+  if (!state.instanceBuffer || state.instanceBuffer.size < uploadBytes) {
     state.instanceBuffer?.destroy();
-    state.instanceBuffer = device.createBuffer({ size: Math.max(1 << 20, data.byteLength * 1.5 | 0) & ~3, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    state.instanceBuffer = device.createBuffer({ size: Math.max(1 << 20, (uploadBytes * 1.5) | 0) & ~3, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
   }
   device.queue.writeBuffer(state.instanceBuffer, 0, data, 0, at);
   state.draws = draws;
@@ -1133,7 +1147,8 @@ let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   const region = state.region;
-  const dpr = Math.min(2, window.devicePixelRatio || 1) * renderScale();
+  const profile = detailProfile();
+  const dpr = Math.min(2, window.devicePixelRatio || 1) * profile.scale;
   const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const web = state.web, face = web && web.face < 6 ? web.face : -1;
@@ -1280,7 +1295,7 @@ function frame(now) {
     cover, rain, wind, state.flash, hasAir, 1, planetR, Math.min(1, rain * 2.5) * (1 - snowShare),
     1, 1, 1, hasAir ? mist : 0, region.size, region.n, range, state.meshStep, flow.dir[0], flow.dir[1], state.grid, overcast,
     cloudBase, cloudDeep, storm, groundAt(state.x, state.z), ...light, state.bolt ? Math.min(1.5, state.flash) : 0,
-    Math.round(96 * QUALITY), Math.round(20 * QUALITY), nearP, farP, ...state.land.tone, region.country.length ? -1e9 : state.land.low - 2,
+    Math.round(96 * profile.quality), Math.round(20 * profile.quality), nearP, farP, ...state.land.tone, region.country.length ? -1e9 : state.land.low - 2,
     waterTop, under ? 1 : 0, region.info.setting?.seabed ?? 0, farLand ? region.size * 0.9 : 0], 32);
 
   // The moon stands where the sun will be in twelve hours, and lights the night when it is up.
@@ -1306,14 +1321,14 @@ function frame(now) {
   lit.forEach((l, i) => uniforms.set([l.x, l.y, l.z, l.r, l.col[0] * l.power, l.col[1] * l.power, l.col[2] * l.power, 0], 104 + i * 8));
   uniforms.set([
     flow.air[0], flow.air[1], flow.speed, flow.gustiness,
-    flow.waves.hs, flow.waves.length, flow.waves.phase, DETAIL,
+    flow.waves.hs, flow.waves.length, flow.waves.phase, profile.lod,
     flow.tide[0], flow.tide[1], flow.drift[0], flow.drift[1],
     flow.water[0], flow.water[1], flow.waves.dir[0], flow.waves.dir[1],
     flow.cloud[0], flow.cloud[1], flow.lake.hs, flow.lake.length,
   ], 168);
   state.flow = flow;
   // The fine ground mesh, centred on the eye, while the eye is near the ground.
-  const detailOn = !OFF.has('relief') && state.y - region.heightAt(state.x, state.z) < 60;
+  const detailOn = profile.relief && !OFF.has('relief') && state.y - region.heightAt(state.x, state.z) < 60;
   const snap = (v) => Math.round(v / DETAIL_STEP) * DETAIL_STEP;
   state.detailOn = detailOn;
   uniforms.set([snap(state.x), snap(state.z), detailOn ? ((DETAIL_SIDE - 1) / 2) * DETAIL_STEP : 0, DETAIL_STEP], 188);
@@ -1523,6 +1538,7 @@ function frame(now) {
   device.queue.submit([encoder.finish()]);
   if (face >= 0) { web.face++; Object.assign(state, web.away); state.lastPick = null; device.queue.onSubmittedWorkDone().then(() => nextFrame(frame)); return; }
   state.copy?.done(); state.copy = null;
+  perf.tick(now, { w, h, scale: profile.scale, detail: profile.name, lod: profile.lod, drawn: window.__drawn });
   // Wait for the graphics card before starting the next frame, so slow machines do not fall behind.
   device.queue.onSubmittedWorkDone().then(() => { if (!offscreen || (state.local !== 'loading' && (!state.life || state.life.ready))) window.__frames = (window.__frames || 0) + 1; nextFrame(frame); });
 }

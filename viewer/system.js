@@ -2,7 +2,8 @@
 // Bodies move on Kepler orbits or under full N-body gravity (sim/orbit.js).
 // Rocky worlds use the same baked colour maps as the planet view.
 import { loadPlanet } from './data.js';
-import { embedded, hidePanels, keepDetail, nextFrame, offerPictures, offerStream, renderScale, rest, tell, textureToCanvas, textureToRgba } from './embed.js';
+import { detailName, embedded, hidePanels, keepDetail, nextFrame, offerPictures, offerStream, renderScale, rest, tell, textureToCanvas, textureToRgba } from './embed.js';
+import { createPerfHud } from './perf.js';
 import { starColour } from './sim/starlight.js';
 import { AU_KM, G, Sim, SUN_EARTH_MASSES, centreMass, keplerState, period } from './sim/orbit.js';
 import { cometFacts, createDeepSpace } from './deepspace.js';
@@ -36,6 +37,7 @@ const format = offscreen ? 'rgba8unorm' : navigator.gpu.getPreferredCanvasFormat
 if (context) context.configure({ device, format, alphaMode: 'opaque' });
 if (params.get('ui') === '0') for (const id of ['panel', 'info', 'note', 'labels', 'time']) $(id).style.display = 'none';
 keepDetail('system');
+const perf = createPerfHud({ kind: 'system', adapter });
 hidePanels(['panel', 'info', 'note']);
 if (params.get('ui') === 'labels') for (const id of ['panel', 'info', 'note', 'time']) $(id).style.display = 'none';
 
@@ -729,6 +731,7 @@ function frame(now) {
   if (hole && (hole.horizonKm * 14) / AU_KM / hole.away > 0.02) lines = 0;
   if (lines) device.queue.writeBuffer(lineBuffer, 0, lineData, 0, lines * 5);
 
+  perf.tick(now, { w, h, scale: renderScale(), detail: detailName(), lod: 1 });
   window.__frames = (window.__frames || 0) + 1;
   state.pending = { draws, lines };
   if (!context) return;
