@@ -1,8 +1,8 @@
 // What a full-screen viewer shares with the studio page around it. The studio sets embed=1,
 // calls window.__view, and hears back through messages on the same origin.
 
-const params = new URLSearchParams(location.search);
-export const embedded = params.get('embed') === '1' && window.parent !== window;
+const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
+export const embedded = typeof window !== 'undefined' && params.get('embed') === '1' && window.parent !== window;
 
 /** Tells the studio that something happened in this view. */
 export function tell(type, data = {}) {
@@ -16,18 +16,72 @@ export function hidePanels(ids) {
   for (const id of ids) document.getElementById(id).style.display = 'none';
 }
 
-const DETAIL = { full: 1, balanced: 0.75, fast: 0.5 };
+/**
+ * Detail presets control both render resolution (`scale`) and scene geometry/shader budgets
+ * (`lod` for plant/tree swap distances, `quality` for cloud raymarching, `grass`/`clutter`
+ * reach, and `relief` for the close-up ground mesh).
+ */
+export const DETAIL_PRESETS = {
+  full: { scale: 1, lod: 1, quality: 1, grass: 1, clutter: 1, far: 1, relief: true },
+  balanced: { scale: 0.75, lod: 0.68, quality: 0.75, grass: 0.72, clutter: 0.7, far: 0.8, relief: true },
+  fast: { scale: 0.5, lod: 0.30, quality: 0.5, grass: 0.40, clutter: 0, far: 0.55, relief: false },
+};
+
+const isPreset = (v) => typeof v === 'string' && Object.prototype.hasOwnProperty.call(DETAIL_PRESETS, v);
+const posNum = (v) => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+/** Pure resolver for render/LOD/quality settings from a preset name and optional URL parameters. */
+export function resolveDetail(presetName, query = params) {
+  const name = isPreset(presetName) ? presetName : 'full';
+  const base = DETAIL_PRESETS[name];
+  const scale = posNum(query.get('scale')) ?? base.scale;
+  // Plant LOD distance uses its own `lod` param so `?detail=fast` never turns it into NaN.
+  // A numeric `?detail=0.6` is still honoured for backwards compatibility.
+  const lod = posNum(query.get('lod')) ?? (!isPreset(query.get('detail')) ? posNum(query.get('detail')) : null) ?? base.lod;
+  const quality = posNum(query.get('quality')) ?? base.quality;
+  return { name, scale, lod, quality, grass: base.grass, clutter: base.clutter, far: base.far, relief: base.relief };
+}
+
 /** Remembers the detail chosen for this kind of view on this machine. */
 export function keepDetail(kind) {
   const el = document.getElementById('detail'), key = `detail-${kind}`;
-  el.value = params.get('detail') ?? localStorage.getItem(key) ?? (kind === 'ground' && params.get('offscreen') !== '1' ? 'balanced' : 'full');
-  if (!el.value) el.value = 'full';
+  if (!el) return null;
+  const fromUrl = params.get('detail');
+  const fromStore = localStorage.getItem(key);
+  const fallback = kind === 'ground' && params.get('offscreen') !== '1' ? 'balanced' : 'full';
+  el.value = isPreset(fromUrl) ? fromUrl : isPreset(fromStore) ? fromStore : fallback;
   el.addEventListener('change', () => localStorage.setItem(key, el.value));
+  return el;
 }
+
+/** Active detail preset name ('full', 'balanced', or 'fast'). */
+export function detailName() {
+  const v = document.getElementById('detail')?.value;
+  return isPreset(v) ? v : isPreset(params.get('detail')) ? params.get('detail') : 'full';
+}
+
+/** Active resolved detail profile for the current frame. */
+export function detailProfile() {
+  return resolveDetail(detailName(), params);
+}
+
 /** Share of the screen's pixels to draw, along each side. scale in the address wins over the control. */
 export function renderScale() {
-  if (params.has('scale')) return Number(params.get('scale'));
-  return DETAIL[document.getElementById('detail')?.value] ?? 1;
+  return detailProfile().scale;
+}
+
+/** Plant/tree LOD distance multiplier. `lod` in the address wins; never NaN when `detail=fast`. */
+export function lodScale() {
+  return detailProfile().lod;
+}
+
+/** Cloud/shader quality multiplier. `quality` in the address wins over the preset. */
+export function qualityScale() {
+  return detailProfile().quality;
 }
 
 let resting = false, waiting = null;

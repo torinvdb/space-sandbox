@@ -72,3 +72,32 @@ pre:empty { display: none; }
 .timeline .tl-pick { margin: 0; white-space: nowrap; }
 .timeline .tl-pick select { width: auto; }
 @media (max-width: 900px) { .timeline .tl-track { order: 9; flex-basis: 100%; } }
+
+/* Live performance telemetry & frame-time sparkline HUD. */
+#perfHud {
+  position: fixed; top: 16px; right: 16px; z-index: 25; width: 214px;
+  padding: 7px 9px; background: rgba(4, 12, 18, 0.80); border: 1px solid rgba(95, 240, 255, 0.24);
+  font: 11px/1.4 var(--mono, ui-monospace, Menlo, Consolas, monospace); color: #cdeff8;
+  backdrop-filter: blur(6px); user-select: none;
+}
+#perfHud.perf-lower { top: auto; bottom: 78px; }
+#perfHud.collapsed { width: auto; }
+.embedded.bare #perfHud { display: none; }
+#perfHud .perf-head { display: flex; align-items: center; gap: 8px; }
+#perfHud .perf-fps { font-weight: 700; font-size: 12px; letter-spacing: 0.04em; color: #5ff0ff; }
+#perfHud .perf-fps[data-tone="warn"] { color: #ffb040; }
+#perfHud .perf-fps[data-tone="bad"] { color: #ff5e6c; }
+#perfHud .perf-ms { color: rgba(180, 224, 236, 0.78); font-size: 10px; margin-right: auto; }
+#perfHud .perf-btn {
+  padding: 1px 6px !important; font-size: 9px !important; line-height: 1.5;
+  background: rgba(95, 240, 255, 0.08) !important; border: 1px solid rgba(95, 240, 255, 0.3) !important;
+  color: #cdeff8 !important; cursor: pointer;
+}
+#perfHud .perf-btn:hover { background: rgba(95, 240, 255, 0.2) !important; }
+#perfHud .perf-body { margin-top: 6px; }
+#perfHud #perfGraph { display: block; width: 100%; height: 38px; border: 1px solid rgba(95, 240, 255, 0.14); }
+#perfHud .perf-rows { margin-top: 5px; display: flex; flex-direction: column; gap: 2px; font-size: 10px; }
+#perfHud .perf-row { display: flex; justify-content: space-between; gap: 8px; }
+#perfHud .perf-row span { color: rgba(130, 185, 200, 0.8); text-transform: uppercase; letter-spacing: 0.08em; }
+#perfHud .perf-row b { font-weight: 500; color: #e2f9ff; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 148px; }
+#perfHud .perf-row em { font-style: normal; color: rgba(175, 215, 228, 0.68); font-weight: 400; }

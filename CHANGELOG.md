@@ -4,6 +4,10 @@ All notable changes to **space-sandbox** are documented here.
 
 ## Unreleased
 
+- Made the Detail selector (Full, Balanced, Fast) scale plant and tree swap distances, grass and clutter reach, close-up ground relief, and cloud raymarching alongside render resolution, fixed the URL parameter collision where `detail=fast` produced `NaN`, and reduced per-frame allocation and culling overhead in the ground viewer.
+- Added an on-screen performance telemetry HUD with live FPS, frame-time sparkline, triangle and draw counts, resolution, detail/LOD readout, GPU info, and one-click spec report copy across the WebGPU viewers.
+- Added lightweight `npm audit` vulnerability scanning to CI and configured weekly Dependabot updates for npm and GitHub Actions.
+
 - Upgraded procedural creature geometry with spatial-accelerated signed-distance meshing, volume-preserving Taubin smoothing, sculpted orbital eye sockets, eyelids, nasal bridges, whiskers, tapered tails, shark gill slits, and feathered local-UV mane/tail/plume hair cards with transferred smooth normals.
 - Replaced linear skinning with Dual-Quaternion Skinning (DQS) for creatures in both the Creature Lab and ground viewer, eliminating joint pinching and galloping shoulder-chest skin drag.
 - Upgraded biomechanical locomotion with smoother foreleg swing and pastern break-over, stance suspension cushioning, spinal counter-rotation, and compact swept-back folded wings.

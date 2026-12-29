@@ -1,4 +1,5 @@
-import { embedded, hidePanels, keepDetail, nextFrame, offerPictures, offerStream, renderScale, rest, tell, textureToCanvas, textureToRgba } from './embed.js';
+import { detailName, embedded, hidePanels, keepDetail, nextFrame, offerPictures, offerStream, renderScale, rest, tell, textureToCanvas, textureToRgba } from './embed.js';
+import { createPerfHud } from './perf.js';
 import { cellOfDirection } from './cubesphere.js';
 import { direction, ease, landingHour, localHour, planetPath, sunLonFor, wrap } from './sim/flight.js';
 import { surfaceInfo } from './materials.js';
@@ -171,6 +172,7 @@ $('planet').value = first;
 $('planet').addEventListener('change', () => { choose($('planet').value); loadPlaces($('planet').value); });
 for (const id of ['sun', 'season', 'air', 'airHeight', 'clouds', 'relief', 'exposure', 'pace', 'aurora']) if (params.has(id)) $(id).value = params.get(id);
 keepDetail('planet');
+const perf = createPerfHud({ kind: 'planet', adapter });
 if (params.get('ui') === '0') for (const id of ['panel', 'note', 'labels']) $(id).style.display = 'none';
 hidePanels(['panel', 'note']);
 await choose(first);
@@ -401,6 +403,7 @@ function frame(now) {
   pass.draw(3);
   pass.end();
   device.queue.submit([encoder.finish()]);
+  perf.tick(now, { w, h, scale: renderScale(), detail: detailName(), lod: 1 });
   window.__frames = (window.__frames || 0) + 1;
 }
 
